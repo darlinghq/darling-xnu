@@ -36,6 +36,7 @@
 #ifdef DARLING
 extern int mach_init(const char** applep);
 extern void sigexc_setup(void);
+extern void crash_report_enable(const char* envp[]);
 #else
 extern int mach_init(void);
 #endif
@@ -99,6 +100,7 @@ __libkernel_init(_libkernel_functions_t fns,
 	sigexc_setup();
 	psynch_inproc_init(envp);
 	mach_sq_init(envp);
+	crash_report_enable(envp);
 #else
 	mach_init();
 #endif
