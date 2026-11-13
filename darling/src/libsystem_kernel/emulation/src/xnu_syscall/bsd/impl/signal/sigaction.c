@@ -198,6 +198,7 @@ static void handler_linux_to_bsd_wrapper(int linux_signum, struct linux_siginfo*
 	linux_sigset_t mask;
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* LINUX_SIG_BLOCK */, NULL, &mask, sizeof(mask));
 	sigexc_run_app_handler(linux_signum, info, (struct linux_ucontext*) ctxt, &mask);
+	restart_if_in_restartable_range((struct linux_ucontext*) ctxt);
 	dserver_rpc_interrupt_exit();
 };
 

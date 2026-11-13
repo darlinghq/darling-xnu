@@ -74,6 +74,10 @@ void sigexc_altstack_will_change(void);
 struct linux_stack;
 void sigexc_altstack_app_view(struct linux_stack* stack);
 
+struct linux_ucontext;
+// xnu forces the restartable-ranges check on every sigreturn: call it with the frame a handler returns to.
+void restart_if_in_restartable_range(struct linux_ucontext* ctxt);
+
 void sigexc_thread_setup(void);
 void sigexc_thread_exit(void);
 
