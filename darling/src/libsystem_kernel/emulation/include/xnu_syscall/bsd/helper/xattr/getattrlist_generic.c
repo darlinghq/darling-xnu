@@ -76,6 +76,12 @@
 #define VOL_CAP_FMT_FAST_STATFS         0x00000400
 #define VOL_CAP_FMT_2TB_FILESIZE        0x00000800
 #define VOL_CAP_FMT_64BIT_OBJECT_IDS    0x00020000
+// Document ids (ATTR_CMN_DOCUMENT_ID of a UF_TRACKED item) and write generation
+// counts (ATTR_CMN_GEN_COUNT) are answered the way APFS answers them. File
+// Provider's -[FPFSVolume setupForPath:error:] refuses a volume that does not
+// report them (ENODEV), and fileproviderd then disables every replicated domain.
+#define VOL_CAP_FMT_DOCUMENT_ID         0x00080000
+#define VOL_CAP_FMT_WRITE_GENERATION_COUNT 0x00100000
 #define VOL_CAP_INT_ATTRLIST            0x00000002
 #define VOL_CAP_INT_ALLOCATE            0x00000040
 #define VOL_CAP_INT_ADVLOCK             0x00000100
@@ -92,7 +98,8 @@ static void volume_capabilities(uint32_t caps[8])
 {
 	uint32_t format = VOL_CAP_FMT_SPARSE_FILES | VOL_CAP_FMT_CASE_SENSITIVE |
 		VOL_CAP_FMT_CASE_PRESERVING | VOL_CAP_FMT_FAST_STATFS |
-		VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_64BIT_OBJECT_IDS;
+		VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_64BIT_OBJECT_IDS |
+		VOL_CAP_FMT_DOCUMENT_ID | VOL_CAP_FMT_WRITE_GENERATION_COUNT;
 	uint32_t interfaces = VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_ADVLOCK |
 		VOL_CAP_INT_FLOCK | VOL_CAP_INT_USERACCESS | VOL_CAP_INT_EXTENDED_ATTR |
 		VOL_CAP_INT_CLONE | VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL;
