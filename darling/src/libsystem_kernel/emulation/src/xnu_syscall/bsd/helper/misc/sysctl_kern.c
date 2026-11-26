@@ -37,6 +37,7 @@ enum {
 	_KERN_HV_VMM_PRESENT,
 	_KERN_OSVARIANT_STATUS,
 	_KERN_OSRELEASETYPE,
+	_KERN_BOOTARGS,
 
 	_KERN_SEMMNS = 1000,
 };
@@ -67,6 +68,7 @@ static sysctl_handler(handle_osrevision);
 static sysctl_handler(handle_hv_vmm_present);
 static sysctl_handler(handle_osvariant_status);
 static sysctl_handler(handle_osreleasetype);
+static sysctl_handler(handle_bootargs);
 static sysctl_handler(handle_secure_kernel);
 
 extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
@@ -105,6 +107,7 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = _KERN_HV_VMM_PRESENT, .type = CTLTYPE_INT, .exttype = "I", .name = "hv_vmm_present", .handler = handle_hv_vmm_present },
 	{ .oid = _KERN_OSVARIANT_STATUS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "osvariant_status", .handler = handle_osvariant_status },
 	{ .oid = _KERN_OSRELEASETYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osreleasetype", .handler = handle_osreleasetype },
+	{ .oid = _KERN_BOOTARGS, .type = CTLTYPE_STRING, .exttype = "S", .name = "bootargs", .handler = handle_bootargs },
 	{ .oid = _KERN_SECURE_KERNEL, .type = CTLTYPE_INT, .exttype = "I", .name = "secure_kernel", .handler = handle_secure_kernel },
 	{ .oid = KERN_SYSV, .type = CTLTYPE_NODE, .exttype = "", .name = "sysv", .subctls = sysctls_kern_sysv },
 	{ .oid = -1 }
@@ -577,5 +580,15 @@ static sysctl_handler(handle_osvariant_status)
 static sysctl_handler(handle_osreleasetype)
 {
 	copyout_string("User", (char*) old, oldlen);
+	return 0;
+}
+
+// kern.bootargs: the boot arguments of the running kernel. XNU registers it as an OID_AUTO node
+// (bsd/kern/kern_sysctl.c: SYSCTL_PROC(_kern, OID_AUTO, bootargs, ...)), so it is reached by name, and a
+// process that checks them (or archives them in a crash report) gets an empty string rather than ENOENT
+// under Darling, where the container is started without boot arguments.
+static sysctl_handler(handle_bootargs)
+{
+	copyout_string("", (char*) old, oldlen);
 	return 0;
 }
