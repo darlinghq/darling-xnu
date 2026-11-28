@@ -327,10 +327,9 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			return IOCTL_HANDLED;
 		}
 		default:
-		{
-			__simple_printf("Passing thru unhandled ioctl 0x%x on fd %d\n", cmd, fd);
+			// not a terminal request: the Linux ioctl of the same number is what was asked for (device
+			// ioctls such as DRM ones have no BSD translation)
 			return IOCTL_PASS;
-		}
 	}
 }
 
