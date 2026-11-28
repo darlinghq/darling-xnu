@@ -53,15 +53,28 @@ static long select_getsockopt(int fd, int level, int name, void* value, unsigned
 #endif
 }
 
+// Descriptors known not to be never-connected TCP sockets: anything else (a pipe, a file, another kind of socket),
+// and TCP sockets that have exchanged segments, which never become never-connected again. Saves the TCP_INFO
+// probe on each ready descriptor of each call. close() clears the bit; a descriptor replaced in another way (dup2)
+// keeps it, and is then reported as Linux reports it, as before this filtering existed.
+static unsigned long select_not_unconnected[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))];
+
 static int tcp_never_connected(int fd)
 {
+	const unsigned long bit = 1UL << (fd % (8 * sizeof(unsigned long)));
+	unsigned long* word = &select_not_unconnected[fd / (8 * sizeof(unsigned long))];
+	if (__atomic_load_n(word, __ATOMIC_RELAXED) & bit)
+		return 0;
+
 	struct select_tcp_info info;
 	unsigned int len = sizeof(info);
 
 	memset(&info, 0, sizeof(info));
-	if (select_getsockopt(fd, LINUX_SOL_TCP, LINUX_TCP_INFO, &info, &len) < 0 || len < sizeof(info))
-		return 0;
-	return info.state == LINUX_TCP_CLOSE && info.segs_out == 0 && info.segs_in == 0;
+	int never = select_getsockopt(fd, LINUX_SOL_TCP, LINUX_TCP_INFO, &info, &len) >= 0 && len >= sizeof(info) &&
+		info.state == LINUX_TCP_CLOSE && info.segs_out == 0 && info.segs_in == 0;
+	if (!never)
+		__atomic_fetch_or(word, bit, __ATOMIC_RELAXED);
+	return never;
 }
 
 // The waits watching never-connected sockets for close(): the sockets, and the eventfd close() writes to.
@@ -75,6 +88,9 @@ static volatile int select_watch_count;
 
 void select_fd_closed(int fd)
 {
+	if (fd >= 0 && fd < SELECT_FILTER_MAX_FDS)
+		__atomic_fetch_and(&select_not_unconnected[fd / (8 * sizeof(unsigned long))],
+				~(1UL << (fd % (8 * sizeof(unsigned long)))), __ATOMIC_RELAXED);
 	if (select_watch_count == 0)
 		return;
 	libsimple_lock_lock(&select_watches_lock);
@@ -199,16 +215,11 @@ static long sys_select_common(int nfds, void* rfds, void* wfds, void* efds, stru
 	if (!(nfds > 0 && nfds <= SELECT_FILTER_MAX_FDS && (rfds || wfds)))
 		return sys_pselect_common(nfds, rfds, wfds, efds, (timeout != NULL) ? &ts : NULL, NULL, cancelable);
 
-	// The kernel advances its copy of the timeout while waiting; keep our own deadline for repeated waits.
-	long long start = timeout != NULL ? select_monotonic_ns() : 0;
-	bool deadline_valid = timeout != NULL && start >= 0;
+	// A second wait gets the rest of the time. The deadline is taken when the first wait returns with nothing but
+	// never-connected sockets, which Linux reports at once, so its start is not measured: that keeps the clock out
+	// of every other call.
+	bool deadline_valid = false;
 	long long deadline = 0;
-	if (deadline_valid)
-	{
-		deadline = select_saturating_add(start,
-				select_saturating_add(select_seconds_to_ns(timeout->tv_sec),
-					(long long)timeout->tv_usec * 1000LL));
-	}
 
 	// The waits use sets of our own, never the caller's: a watch adds the eventfd to the read set and may raise the
 	// number of descriptors waited on, and the caller's sets may be only as large as nfds needs. The kernel reads and
@@ -278,6 +289,14 @@ static long sys_select_common(int nfds, void* rfds, void* wfds, void* efds, stru
 					}
 				}
 			}
+		}
+		if (timeout != NULL && !deadline_valid)
+		{
+			long long start = select_monotonic_ns();
+			deadline_valid = start >= 0;
+			deadline = select_saturating_add(start,
+					select_saturating_add(select_seconds_to_ns(timeout->tv_sec),
+						(long long)timeout->tv_usec * 1000LL));
 		}
 		if (deadline_valid)
 		{
