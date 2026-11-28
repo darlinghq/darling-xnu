@@ -582,7 +582,11 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 	}
 	char buf[50];
 	__simple_sprintf(buf, "/proc/self/fd/%d", fd);
-	int rv = LINUX_SYSCALL(__NR_readlink, buf, out, outsize - 1);
+	#if defined(__NR_readlink)
+		int rv = LINUX_SYSCALL(__NR_readlink, buf, out, outsize - 1);
+	#else
+		int rv = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, buf, out, outsize - 1);
+	#endif
 	LINUX_SYSCALL(__NR_close, fd);
 	if (rv <= 0 || rv >= outsize - 1)
 		return VCH_FALLBACK;
