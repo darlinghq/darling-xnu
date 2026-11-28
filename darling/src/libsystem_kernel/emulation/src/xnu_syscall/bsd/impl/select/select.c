@@ -196,6 +196,9 @@ static long sys_select_common(int nfds, void* rfds, void* wfds, void* efds, stru
 		ts.tv_nsec = (long)timeout->tv_usec * 1000L;
 	}
 
+	if (!(nfds > 0 && nfds <= SELECT_FILTER_MAX_FDS && (rfds || wfds)))
+		return sys_pselect_common(nfds, rfds, wfds, efds, (timeout != NULL) ? &ts : NULL, NULL, cancelable);
+
 	// The kernel advances its copy of the timeout while waiting; keep our own deadline for repeated waits.
 	long long start = timeout != NULL ? select_monotonic_ns() : 0;
 	bool deadline_valid = timeout != NULL && start >= 0;
@@ -207,41 +210,44 @@ static long sys_select_common(int nfds, void* rfds, void* wfds, void* efds, stru
 					(long long)timeout->tv_usec * 1000LL));
 	}
 
-	// The sets asked for, to wait again with. The kernel's fd_set uses unsigned long words.
-	unsigned char in_r[SELECT_FILTER_MAX_FDS / 8], in_w[SELECT_FILTER_MAX_FDS / 8], in_e[SELECT_FILTER_MAX_FDS / 8];
-	unsigned char empty_r[SELECT_FILTER_MAX_FDS / 8];
-	int filter = nfds > 0 && nfds <= SELECT_FILTER_MAX_FDS && (rfds || wfds);
+	// The waits use sets of our own, never the caller's: a watch adds the eventfd to the read set and may raise the
+	// number of descriptors waited on, and the caller's sets may be only as large as nfds needs. The kernel reads and
+	// writes fd_set in unsigned long words; so does the copy back.
+	unsigned long in_r[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))] = { 0 };
+	unsigned long in_w[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))] = { 0 };
+	unsigned long in_e[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))] = { 0 };
+	unsigned long out_r[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))];
+	unsigned long out_w[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))];
+	unsigned long out_e[SELECT_FILTER_MAX_FDS / (8 * sizeof(unsigned long))];
 	unsigned long set_bytes = ((nfds + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long))) *
 		sizeof(unsigned long);
-	int removed[SELECT_WATCH_FDS], nremoved = 0, watch = -1, wait_nfds = nfds;
+	int removed[SELECT_WATCH_FDS], nremoved = 0, watch = -1, wake = -1, wait_nfds = nfds;
 	int ret;
 
-	if (filter)
-	{
-		if (rfds) memcpy(in_r, rfds, set_bytes);
-		if (wfds) memcpy(in_w, wfds, set_bytes);
-		if (efds) memcpy(in_e, efds, set_bytes);
-	}
+	if (rfds) memcpy(in_r, rfds, set_bytes);
+	if (wfds) memcpy(in_w, wfds, set_bytes);
+	if (efds) memcpy(in_e, efds, set_bytes);
 	for (;;)
 	{
-		ret = sys_pselect_common(wait_nfds, rfds, wfds, efds,
-				(timeout != NULL) ? &ts : NULL, NULL, cancelable);
-		if (ret > 0 && watch >= 0)
+		memcpy(out_r, in_r, sizeof(out_r));
+		memcpy(out_w, in_w, sizeof(out_w));
+		memcpy(out_e, in_e, sizeof(out_e));
+		if (wake >= 0)
+			out_r[wake / (8 * sizeof(unsigned long))] |= 1UL << (wake % (8 * sizeof(unsigned long)));
+
+		ret = sys_pselect_common(wait_nfds, (rfds || wake >= 0) ? out_r : NULL, wfds ? out_w : NULL,
+				efds ? out_e : NULL, (timeout != NULL) ? &ts : NULL, NULL, cancelable);
+		if (ret > 0 && wake >= 0 && fd_isset(out_r, wake))
 		{
 			// A watched socket was closed: Darwin's select() fails with EBADF.
-			int wake = select_watches[watch].wake;
-			void* r = rfds ? rfds : empty_r;
-			if (fd_isset(r, wake))
-			{
-				ret = errno_linux_to_bsd(-LINUX_EBADF);
-				break;
-			}
+			ret = errno_linux_to_bsd(-LINUX_EBADF);
+			break;
 		}
-		if (ret <= 0 || !filter)
+		if (ret <= 0)
 			break;
 
-		int left = filter_never_connected(nfds, rfds, wfds, rfds ? in_r : NULL, wfds ? in_w : NULL, ret,
-				removed, &nremoved);
+		int left = filter_never_connected(nfds, rfds ? out_r : NULL, wfds ? out_w : NULL, rfds ? in_r : NULL,
+				wfds ? in_w : NULL, ret, removed, &nremoved);
 		if (left > 0 || (timeout != NULL && ts.tv_sec == 0 && ts.tv_nsec == 0))
 		{
 			ret = left;
@@ -250,32 +256,28 @@ static long sys_select_common(int nfds, void* rfds, void* wfds, void* efds, stru
 
 		// Nothing else was ready: wait again for the rest of the time, without those sockets but woken by
 		// close().
-		if (rfds) memcpy(rfds, in_r, set_bytes);
-		if (wfds) memcpy(wfds, in_w, set_bytes);
-		if (efds) memcpy(efds, in_e, set_bytes);
 		if (watch < 0 && nremoved > 0 && (watch = watch_start(removed, nremoved)) >= 0)
 		{
-			int wake = select_watches[watch].wake;
+			wake = select_watches[watch].wake;
 			if (wake >= SELECT_FILTER_MAX_FDS)
 			{
 				watch_end(watch);
-				watch = -1;
+				watch = wake = -1;
 			}
 			else
 			{
-				if (!rfds)
+				if (wake + 1 > wait_nfds)
+					wait_nfds = wake + 1;
+				// A close() before the watch was in place has no wake-up to give.
+				for (int i = 0; i < nremoved; i++)
 				{
-					memset(empty_r, 0, sizeof(empty_r));
-					rfds = empty_r;
+					if (LINUX_SYSCALL(__NR_fcntl, removed[i], 1 /* F_GETFD */, 0) < 0)
+					{
+						ret = errno_linux_to_bsd(-LINUX_EBADF);
+						goto done;
+					}
 				}
-				wait_nfds = wake + 1 > nfds ? wake + 1 : nfds;
 			}
-		}
-		if (watch >= 0)
-		{
-			unsigned char* r = rfds;
-			int wake = select_watches[watch].wake;
-			r[wake / 8] |= 1 << (wake % 8);
 		}
 		if (deadline_valid)
 		{
@@ -287,18 +289,18 @@ static long sys_select_common(int nfds, void* rfds, void* wfds, void* efds, stru
 			ts.tv_nsec = (long)(remaining % 1000000000LL);
 		}
 	}
-	if (watch >= 0)
+	if (ret >= 0)
 	{
 		// The eventfd is no bit of the caller's.
-		if (rfds && ret >= 0)
-		{
-			int wake = select_watches[watch].wake;
-			((unsigned char*) rfds)[wake / 8] &= ~(1 << (wake % 8));
-		}
-		if (rfds == empty_r)
-			rfds = NULL;
-		watch_end(watch);
+		if (wake >= 0)
+			out_r[wake / (8 * sizeof(unsigned long))] &= ~(1UL << (wake % (8 * sizeof(unsigned long))));
+		if (rfds) memcpy(rfds, out_r, set_bytes);
+		if (wfds) memcpy(wfds, out_w, set_bytes);
+		if (efds) memcpy(efds, out_e, set_bytes);
 	}
+done:
+	if (watch >= 0)
+		watch_end(watch);
 
 	return ret;
 }
