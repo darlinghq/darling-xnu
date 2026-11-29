@@ -235,7 +235,7 @@ static bool parse_smaps_firstline(
 	uint64_t* vst_ino,
 	char* vip_path
 );
-static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize);
+static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes);
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -256,7 +256,12 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		// Usage example: https://github.com/fhunleth/android_external_lsof/blob/master/dialects/darwin/libproc/dproc.c
 		case PROC_PIDREGIONPATHINFO:
 		{
-			return _proc_pidinfo_regionpathinfo(pid, arg, buffer, bufsize);
+			return _proc_pidinfo_regionpathinfo(pid, arg, buffer, bufsize, false);
+		}
+		case PROC_PIDREGIONPATHINFO2:
+		{
+			// Darwin's ...INFO2 answers only regions backed by a vnode.
+			return _proc_pidinfo_regionpathinfo(pid, arg, buffer, bufsize, true);
 		}
 		case PROC_PIDT_SHORTBSDINFO:
 		{
@@ -595,7 +600,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	return fd;
 };
 
-static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize)
+static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes)
 {
 	struct rdline_buffer buf;
 	int fd;
@@ -632,6 +637,13 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 			{
 				if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
 				{
+					if (only_vnodes && my_rpi.prp_vip.vip_path[0] != '/')
+					{
+						// PROC_PIDREGIONPATHINFO2 reports only vnode-backed regions, so a
+						// region whose mapping has no path is not the answer: keep looking.
+						memset(&my_rpi, 0, sizeof(my_rpi));
+						continue;
+					}
 					foundRegion = true;
 				}
 			}
@@ -649,7 +661,8 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	}
 
 	memcpy(buffer, &my_rpi, sizeof(my_rpi));
-	return foundRegion ? 1 : -ESRCH;
+	// Darwin reports "no such region" as EINVAL for the ...INFO2 flavor and ESRCH otherwise.
+	return foundRegion ? 1 : (only_vnodes ? -EINVAL : -ESRCH);
 }
 
 static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, int32_t buffer_size) {
