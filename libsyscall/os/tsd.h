@@ -56,6 +56,16 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #endif
 
+#if defined(DARLING) && defined(__arm64__)
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern long sys_thread_get_rseq_cpu_id_offset(void);
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 extern void _thread_set_tsd_base(void *tsd_base);
 
 __attribute__((always_inline))
@@ -98,6 +108,17 @@ _os_cpu_number(void)
 		__asm__ volatile ("rdtscp" : "=a" (lo), "=d" (hi), "=c" (aux));
 		(void) lo; (void) hi;
 		return aux & 0xfff;
+	}
+#elif defined(__arm64__)
+	// glibc registers rseq for every thread, so the kernel keeps its cpu_id
+	// current in the thread control block; it is negative until registered.
+	long rseq_offset = sys_thread_get_rseq_cpu_id_offset();
+	if (__builtin_expect(rseq_offset != 0, 1)) {
+		int cpu = __atomic_load_n(
+			(const int *)((const char *)__builtin_thread_pointer() + rseq_offset),
+			__ATOMIC_RELAXED);
+		if (__builtin_expect(cpu >= 0, 1))
+			return (unsigned int)cpu;
 	}
 #endif
 
