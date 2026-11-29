@@ -36,7 +36,9 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 
-#define AIO_PROCESS_MAX 16 // kern.aioprocmax
+// x86Sim: 256, kern.aioprocmax on macOS 27 (the Mac Apple's simulator runs on; 16 on the 26.7.3 the comment above
+// describes). Safari's media loading keeps more than 16 requests in flight.
+#define AIO_PROCESS_MAX 256 // kern.aioprocmax
 #define AIO_LISTIO_MAX 16
 
 #define XNU_AIO_ALLDONE 0x1
