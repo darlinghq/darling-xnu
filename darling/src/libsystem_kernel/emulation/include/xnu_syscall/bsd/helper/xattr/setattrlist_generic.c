@@ -147,15 +147,21 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	next = (char*) attributeBuffer;
 
 	// Look at everything that will not be applied before changing anything. The attributes follow each other in the
-	// order of their bits; the ones that are applied come first.
+	// order of their bits: the ACL and GUIDs come after every other common attribute set here. (x86Sim: all of those
+	// are skipped, not only the applied ones: installd's -[MIFileManager _bulkSetPropertiesForPath:...] also sets
+	// other attributes with its empty ACL, the ACL was read from the wrong place, its magic did not match, and every
+	// app install failed in staging with EINVAL.)
 	{
 		const char* value = next;
-		if (alist->commonattr & ATTR_CMN_MODTIME)
-			value += sizeof(struct timespec);
-		if (alist->commonattr & ATTR_CMN_ACCTIME)
-			value += sizeof(struct timespec);
-		if (alist->commonattr & ATTR_CMN_ACCESSMASK)
-			value += 4;
+		static const struct { unsigned int bit; unsigned int size; } before[] = {
+			{ ATTR_CMN_CRTIME, sizeof(struct timespec) }, { ATTR_CMN_MODTIME, sizeof(struct timespec) },
+			{ ATTR_CMN_CHGTIME, sizeof(struct timespec) }, { ATTR_CMN_ACCTIME, sizeof(struct timespec) },
+			{ ATTR_CMN_BKUPTIME, sizeof(struct timespec) }, { ATTR_CMN_FNDRINFO, 32 }, { ATTR_CMN_OWNERID, 4 },
+			{ ATTR_CMN_GRPID, 4 }, { ATTR_CMN_ACCESSMASK, 4 }, { ATTR_CMN_FLAGS, 4 },
+		};
+		for (unsigned int i = 0; i < sizeof(before) / sizeof(before[0]); i++)
+			if (alist->commonattr & before[i].bit)
+				value += before[i].size;
 		__SIZE_TYPE__ size = bufferSize;
 		if (alist->commonattr && !attributeBuffer)
 			return -EFAULT;
