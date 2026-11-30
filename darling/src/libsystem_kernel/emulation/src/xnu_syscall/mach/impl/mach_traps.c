@@ -418,9 +418,14 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 	 * (This does not make the mapping copy-on-write the way XNU does; without
 	 * that, VM_PROT_COPY on a read-only shared mapping still differs.) */
 	bool copy = (new_protection & VM_PROT_COPY) != 0;
+	struct dc_maxprot_save saved_entries[8];
+	int saved_count = 0; /* >=0: entries in saved_entries; -1: too many, use saved_max */
 	int saved_max = 0;
 	if (copy) {
-		saved_max = __darling_maxprot_get(address, size);
+		saved_count = __darling_maxprot_save(address, size, saved_entries,
+		    (int)(sizeof(saved_entries) / sizeof(saved_entries[0])));
+		if (saved_count < 0)
+			saved_max = __darling_maxprot_get(address, size); /* >8 caps: fall back to the intersection */
 		__darling_maxprot_forget(address, size);
 	} else if (!__darling_maxprot_allows(address, size, new_protection & VM_PROT_ALL)) {
 		return KERN_PROTECTION_FAILURE;
@@ -435,8 +440,14 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 
 	ret = mprotect((void*)address, size, prot);
 	if (ret == -1) {
-		if (copy)
-			__darling_maxprot_record(address, size, saved_max); /* records nothing if it was uncapped */
+		if (copy) {
+			/* restore each subrange's original cap, so a failed COPY leaves
+			 * the table exactly as it was */
+			if (saved_count >= 0)
+				__darling_maxprot_load(saved_entries, saved_count);
+			else
+				__darling_maxprot_record(address, size, saved_max);
+		}
 		return KERN_FAILURE;
 	}
 

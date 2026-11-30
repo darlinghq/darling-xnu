@@ -222,6 +222,49 @@ int __darling_maxprot_get(unsigned long addr, unsigned long len)
 	return max;
 }
 
+/* Snapshot the caps overlapping [addr, addr+len), clipped to the range, into
+ * out (up to cap). Returns the count, or -1 if more than cap entries overlap.
+ * Lets a VM_PROT_COPY that clears the caps restore exactly the originals,
+ * per subrange, if its own change then fails. */
+int __darling_maxprot_save(unsigned long addr, unsigned long len, struct dc_maxprot_save* out, int cap)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || len == 0)
+		return 0;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	int n = 0;
+	for (int i = 0; i < t->count; i++) {
+		if (t->e[i].start >= end)
+			break;
+		if (t->e[i].end <= start)
+			continue;
+		if (n >= cap) {
+			dc_maxprot_unlock(t);
+			return -1;
+		}
+		out[n].start = t->e[i].start < start ? start : t->e[i].start;
+		out[n].end = t->e[i].end > end ? end : t->e[i].end;
+		out[n].max = t->e[i].max;
+		n++;
+	}
+	dc_maxprot_unlock(t);
+	return n;
+}
+
+/* Re-record saved caps (after __darling_maxprot_save + a failed change). */
+void __darling_maxprot_load(const struct dc_maxprot_save* in, int count)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL)
+		return;
+	dc_maxprot_lock(t);
+	for (int i = 0; i < count; i++)
+		dc_maxprot_set_locked(t, in[i].start, in[i].end, in[i].max);
+	dc_maxprot_unlock(t);
+}
+
 /* The range was unmapped, replaced, or copied (VM_PROT_COPY): its maximum is
  * everything again. */
 void __darling_maxprot_forget(unsigned long addr, unsigned long len)
