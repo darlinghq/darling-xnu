@@ -395,6 +395,28 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 	if (target != 0 && target != mach_task_self())
 		return MACH_SEND_INVALID_DEST;
 
+	/* darling-lol: XNU vm_map_protect semantics for the maximum protection
+	 * (see mman.c). set_maximum used to be ignored: the requested value was
+	 * applied as the current protection and no maximum was kept. */
+	if (set_maximum) {
+		if (new_protection & VM_PROT_COPY)
+			return KERN_INVALID_ARGUMENT;
+		if (size == 0)
+			return KERN_SUCCESS;
+		if (__darling_maxprot_lower(address, size, new_protection & VM_PROT_ALL) != 0)
+			return KERN_PROTECTION_FAILURE;
+		/* the current protection is lowered to fit the new maximum */
+		__darling_maxprot_clamp_current(address, size, new_protection & VM_PROT_ALL);
+		return KERN_SUCCESS;
+	}
+
+	if (new_protection & VM_PROT_COPY) {
+		/* a private copy of the range: its maximum is everything again */
+		__darling_maxprot_forget(address, size);
+	} else if (!__darling_maxprot_allows(address, size, new_protection & VM_PROT_ALL)) {
+		return KERN_PROTECTION_FAILURE;
+	}
+
 	if (new_protection & VM_PROT_READ)
 		prot |= PROT_READ;
 	if (new_protection & VM_PROT_WRITE)
