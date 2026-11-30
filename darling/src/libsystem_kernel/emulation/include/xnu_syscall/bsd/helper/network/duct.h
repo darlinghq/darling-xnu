@@ -52,6 +52,14 @@ _Static_assert(sizeof(struct sockaddr_fixup) == SOCKADDR_FIXUP_LINUX_PATH_MAX + 
 
 unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len);
 int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len);
+
+/* As sockaddr_fixup_from_bsd(), for an address used by one call (bind, connect, sendto, sendmsg). A local
+ * (AF_UNIX) path is a guest path, and its host path can be longer than sun_path where the guest's is not
+ * (Teams binds by a name relative to its container, whose host path is long). Such a path is reached
+ * through a descriptor of its directory instead, as "/proc/self/fd/<n>/<name>"; *dir_fd is that
+ * descriptor, or -1, and the caller gives it to sockaddr_fixup_release() after the call. */
+int sockaddr_fixup_from_bsd_for_call(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len, int* dir_fd);
+void sockaddr_fixup_release(int dir_fd);
 // out_capacity is the size of the caller's buffer at out; nothing is
 // written past it.
 int sockaddr_fixup_from_linux(struct sockaddr_fixup* out, const void* linux_sockaddr, int linux_sockaddr_len, int out_capacity);

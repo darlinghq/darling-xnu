@@ -65,18 +65,22 @@ static long sys_connect_common(int fd, const void* name, int socklen, bool cance
 		return -EINVAL;
 
 	fixed = __builtin_alloca(sockaddr_fixup_size_from_bsd(name, socklen));
-	ret = socklen = sockaddr_fixup_from_bsd(fixed, name, socklen);
+	int dir_fd;
+	ret = socklen = sockaddr_fixup_from_bsd_for_call(fixed, name, socklen, &dir_fd);
 	if (ret < 0)
 		return ret;
 
-	if (((const struct sockaddr*) name)->sa_family != AF_UNSPEC && stream_already_connected(fd))
+	if (((const struct sockaddr*) name)->sa_family != AF_UNSPEC && stream_already_connected(fd)) {
+		sockaddr_fixup_release(dir_fd);
 		return -EISCONN;
+	}
 
 #ifdef __NR_socketcall
 	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { fd, fixed, socklen }));
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_connect, fd, fixed, socklen);
 #endif
+	sockaddr_fixup_release(dir_fd);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
