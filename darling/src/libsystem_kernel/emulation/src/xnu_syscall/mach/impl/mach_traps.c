@@ -410,8 +410,17 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 		return KERN_SUCCESS;
 	}
 
-	if (new_protection & VM_PROT_COPY) {
-		/* a private copy of the range: its maximum is everything again */
+	/* VM_PROT_COPY asks for a private copy, so the range's maximum becomes
+	 * everything again and the new protection may exceed the old maximum. The
+	 * cap is dropped before the change (mprotect itself enforces the cap), but
+	 * saved first and restored if the change fails, so a failed request keeps
+	 * its cap. A plain request must stay within the maximum.
+	 * (This does not make the mapping copy-on-write the way XNU does; without
+	 * that, VM_PROT_COPY on a read-only shared mapping still differs.) */
+	bool copy = (new_protection & VM_PROT_COPY) != 0;
+	int saved_max = 0;
+	if (copy) {
+		saved_max = __darling_maxprot_get(address, size);
 		__darling_maxprot_forget(address, size);
 	} else if (!__darling_maxprot_allows(address, size, new_protection & VM_PROT_ALL)) {
 		return KERN_PROTECTION_FAILURE;
@@ -425,8 +434,11 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 		prot |= PROT_EXEC;
 
 	ret = mprotect((void*)address, size, prot);
-	if (ret == -1)
+	if (ret == -1) {
+		if (copy)
+			__darling_maxprot_record(address, size, saved_max); /* records nothing if it was uncapped */
 		return KERN_FAILURE;
+	}
 
 	return KERN_SUCCESS;
 }

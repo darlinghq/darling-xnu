@@ -81,6 +81,18 @@ static void dc_maxprot_lock(struct dc_maxprot_table* t)
 		__builtin_ia32_pause();
 }
 
+/* darling-lol: after a host fork, only the forking thread survives. If another
+ * thread held the table lock when fork() ran, the child inherits it held and
+ * would spin forever on its next table call. The forking thread is never
+ * itself inside a table call here, so clearing the lock in the child releases
+ * it safely. sys_fork calls this in the child. */
+void __darling_maxprot_after_fork(void)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t != NULL)
+		__atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE);
+}
+
 static void dc_maxprot_unlock(struct dc_maxprot_table* t)
 {
 	__atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE);
@@ -192,6 +204,22 @@ int __darling_maxprot_allows(unsigned long addr, unsigned long len, int prot)
 	int max = dc_maxprot_min_locked(t, start, end);
 	dc_maxprot_unlock(t);
 	return (prot & DC_MAXPROT_ALL & ~max) == 0;
+}
+
+/* The intersection of the maxima over [addr, addr+len), as VM_PROT_* bits
+ * (DC_MAXPROT_ALL where no entry caps). Lets a caller save a cap before
+ * clearing it and put it back if its own change fails. */
+int __darling_maxprot_get(unsigned long addr, unsigned long len)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || __atomic_load_n(&t->count, __ATOMIC_ACQUIRE) == 0 || len == 0)
+		return DC_MAXPROT_ALL;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	int max = dc_maxprot_min_locked(t, start, end);
+	dc_maxprot_unlock(t);
+	return max;
 }
 
 /* The range was unmapped, replaced, or copied (VM_PROT_COPY): its maximum is
