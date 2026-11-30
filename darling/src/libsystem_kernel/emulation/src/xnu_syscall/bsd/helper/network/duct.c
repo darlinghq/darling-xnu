@@ -8,6 +8,18 @@
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
 #include <stddef.h>
+#include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+
+#include <sys/errno.h>
+
+extern char *strrchr(const char *str, int character);
+
+#ifndef LINUX_O_PATH
+#define LINUX_O_PATH 010000000
+#endif
 
 unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len) {
 	unsigned long size = bsd_sockaddr_len;
@@ -51,7 +63,19 @@ static void copy_path(char* dest, __SIZE_TYPE__ dest_size, const struct sockaddr
 }
 
 int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len) {
+	return sockaddr_fixup_from_bsd_for_call(out, bsd_sockaddr, bsd_sockaddr_len, NULL);
+}
+
+void sockaddr_fixup_release(int dir_fd) {
+	if (dir_fd >= 0)
+		LINUX_SYSCALL(__NR_close, dir_fd);
+}
+
+int sockaddr_fixup_from_bsd_for_call(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len, int* dir_fd) {
 	int ret = bsd_sockaddr_len;
+
+	if (dir_fd != NULL)
+		*dir_fd = -1;
 
 	memcpy(out, bsd_sockaddr, bsd_sockaddr_len);
 
@@ -67,6 +91,24 @@ int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr
 		ret = vchroot_expand(&vc);
 		if (ret < 0)
 			return errno_linux_to_bsd(ret);
+
+		// A host path that does not fit was cut short, so two names that differ only at the end (Teams' "..._c"
+		// and "..._d" sockets) became one. Its directory is reached through a descriptor instead.
+		char* slash = strrchr(vc.path, '/');
+		if (dir_fd != NULL && strlen(vc.path) >= sizeof(out->sun_path) && slash != NULL && slash != vc.path) {
+			*slash = '\0';
+			int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, vc.path, LINUX_O_PATH | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
+			*slash = '/';
+			if (dfd < 0)
+				return errno_linux_to_bsd(dfd);
+			int length = __simple_snprintf(out->sun_path, sizeof(out->sun_path), "/proc/self/fd/%d%s", dfd, slash);
+			if (length < 0 || length >= (int) sizeof(out->sun_path)) {
+				LINUX_SYSCALL(__NR_close, dfd);
+				return -ENAMETOOLONG;
+			}
+			*dir_fd = dfd;
+			return (int) (offsetof(struct sockaddr_fixup, sun_path) + strlen(out->sun_path) + 1);
+		}
 
 		strncpy(out->sun_path, vc.path, sizeof(out->sun_path) - 1);
 		out->sun_path[sizeof(out->sun_path) - 1] = '\0';

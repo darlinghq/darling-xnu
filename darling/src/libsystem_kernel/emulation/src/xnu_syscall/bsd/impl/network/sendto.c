@@ -35,13 +35,14 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 	int ret, linux_flags;
 
 	struct sockaddr_fixup* fixed = NULL;
+	int dir_fd = -1;
 
 	if (socklen > 512)
 		return -EINVAL;
 
 	if (sockaddr != NULL) {
 		fixed = __builtin_alloca(sockaddr_fixup_size_from_bsd(sockaddr, socklen));
-		ret = socklen = sockaddr_fixup_from_bsd(fixed, sockaddr, socklen);
+		ret = socklen = sockaddr_fixup_from_bsd_for_call(fixed, sockaddr, socklen, &dir_fd);
 		if (ret < 0)
 			return ret;
 	}
@@ -57,6 +58,7 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 	ret = LINUX_SYSCALL_C(cancelable, __NR_sendto, fd, buffer, length,
 			linux_flags, fixed, socklen);
 #endif
+	sockaddr_fixup_release(dir_fd);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
