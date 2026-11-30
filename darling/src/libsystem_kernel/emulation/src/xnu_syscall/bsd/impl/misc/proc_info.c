@@ -508,8 +508,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
 	char path[64], stat[1024];
 	char *statptr;
 	const char* elem;
-	static int uid = -1;
-	static int gid = -1;
+	int uid, gid;
 
 	struct proc_bsdshortinfo* info = (struct proc_bsdshortinfo*) buffer;
 	if (bufsize < sizeof(*info))
@@ -563,11 +562,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
 	READELEM();
 	info->pbsi_pgid = __simple_atoi(elem, NULL);
 
-	if (uid == -1)
-	{
-		uid = sys_getuid();
-		gid = sys_getgid();
-	}
+	darling_process_uidgid(pid, &uid, &gid);
 	info->pbsi_uid = info->pbsi_ruid = info->pbsi_svuid = uid;
 	info->pbsi_gid = info->pbsi_rgid = info->pbsi_svgid = gid;
 
