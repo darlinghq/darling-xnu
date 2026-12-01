@@ -52,6 +52,11 @@ void mach_driver_init(const char** applep)
 				unsigned long offset = __simple_atoi16(applep[i] + 24, &end);
 				if (end && *end == '\0' && end != applep[i] + 24)
 					sys_thread_set_native_tsd_slot_offset(offset);
+			} else if (strncmp(applep[i], "darling_rseq_cpu_offset=", 24) == 0) {
+				const char* end = NULL;
+				unsigned long offset = __simple_atoi16(applep[i] + 24, &end);
+				if (end && *end == '\0' && end != applep[i] + 24)
+					sys_thread_set_rseq_cpu_id_offset(offset);
 			}
 		}
 	}
