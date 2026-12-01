@@ -56,11 +56,14 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #endif
 
-#if defined(DARLING) && defined(__arm64__)
+#ifdef DARLING
 #ifdef __cplusplus
 extern "C" {
 #endif
+extern int __linux_syscall(int nr, ...);
+#ifdef __arm64__
 extern long sys_thread_get_rseq_cpu_id_offset(void);
+#endif
 #ifdef __cplusplus
 }
 #endif
@@ -73,8 +76,6 @@ static __inline__ unsigned int
 _os_cpu_number(void)
 {
 #ifdef DARLING
-	extern int __linux_syscall(int nr, ...);
-
 #if defined(__x86_64__)
 	// Linux stores (node << 12) | cpu in IA32_TSC_AUX, which RDTSCP returns
 	// without entering the kernel; the vDSO's getcpu() reads it the same way.
