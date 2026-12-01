@@ -2,6 +2,13 @@
 
 #include <libsimple/lock.h>
 
+// The session flags of the public <bsm/audit_session.h>, which is not in this source tree.
+#ifndef AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS
+#define AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS 0x0010
+#define AU_SESSION_FLAG_HAS_TTY            0x0020
+#define AU_SESSION_FLAG_HAS_CONSOLE_ACCESS 0x2000
+#endif
+
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 
@@ -13,12 +20,14 @@
 extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ n);
 
 // global variable because we need to inherit this across child processes
+// LaunchServices aborts if SessionGetInfo(callerSecuritySession) returns noSecuritySession (0), so the initial session
+// has a real, non-sentinel id and the access flags a login session has.
 static auditinfo_addr_t info = {
 	.ai_auid = AU_DEFAUDITID,
 	.ai_mask = {0},
 	.ai_termid = { .at_type = AU_IPv4 },
-	.ai_asid = AU_DEFAUDITSID,
-	.ai_flags = 0,
+	.ai_asid = 100000,
+	.ai_flags = AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS | AU_SESSION_FLAG_HAS_CONSOLE_ACCESS | AU_SESSION_FLAG_HAS_TTY,
 };
 // should be a rw lock but *shrug*
 static libsimple_lock_t info_lock = LIBSIMPLE_LOCK_INITIALIZER;
@@ -43,8 +52,10 @@ long sys_setaudit_addr(struct auditinfo_addr* auditinfo_addr, int length) {
 	memcpy(&info, auditinfo_addr, min(length, sizeof(auditinfo_addr_t)));
 
 	if (info.ai_asid == AU_ASSIGN_ASID) {
-		// generate a new session ID
-		sys_getentropy(&info.ai_asid, sizeof(info.ai_asid));
+		// generate a valid non-sentinel session ID
+		do {
+			sys_getentropy(&info.ai_asid, sizeof(info.ai_asid));
+		} while (info.ai_asid == AU_DEFAUDITSID || info.ai_asid == AU_ASSIGN_ASID || info.ai_asid == (au_asid_t)-2);
 	}
 
 	libsimple_lock_unlock(&info_lock);
