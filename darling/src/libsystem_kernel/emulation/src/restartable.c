@@ -1,6 +1,6 @@
 /* XNU serves the restartable-range interface through MIG, backed by per-task state in the kernel.
- * Darling has no kernel task to interrupt, so the guest implementations validate and record the
- * caller's ranges and keep the single-threaded semantics the objc runtime relies on. */
+ * Darling has no kernel task to interrupt, so the guest implementations validate the caller's ranges,
+ * remember that a registration happened and keep the single-threaded semantics the objc runtime relies on. */
 
 #include <mach/kern_return.h>
 #include <mach/mach_init.h>
@@ -8,9 +8,9 @@
 #include <mach/mach_types.h>
 #include <mach/task.h>
 #include <mach/vm_map.h>
+#include <mach/message.h>
+#include <mach/mig_errors.h>
 #include <stdint.h>
-
-#include <darling/emulation/common/simple.h>
 
 /* xnu osfmk/kern/restartable.h defines this; no Darwin SDK header carries it. */
 typedef struct {
@@ -21,10 +21,10 @@ typedef struct {
 } darling_restartable_range_t;
 
 #define RESTARTABLE_OFFSET_MAX 4096u
-#define RESTARTABLE_RANGE_MAX 1024u
+/* Array bound of the MIG routine (osfmk/mach/restartable.defs); the client stub rejects longer arrays. */
+#define RESTARTABLE_CALL_RANGE_MAX 64u
 
-static darling_restartable_range_t gRanges[RESTARTABLE_RANGE_MAX];
-static uint32_t gRangeCount;
+/* Only one registration is accepted per task, as on a release kernel. */
 static int gRegistered;
 
 static kern_return_t
@@ -81,39 +81,30 @@ task_restartable_ranges_register(task_t task, darling_restartable_range_t *range
 	mach_msg_type_number_t threadCount;
 	kern_return_t kr;
 
+	/* The MIG client stub refuses an over-long array before it sends anything. */
+	if (count > RESTARTABLE_CALL_RANGE_MAX)
+		return MIG_ARRAY_TOO_LARGE;
+	if (task == MACH_PORT_NULL)
+		return MACH_SEND_INVALID_DEST;
 	if (task != mach_task_self())
 		return KERN_FAILURE;
 	if (ranges == NULL || count == 0)
 		return KERN_INVALID_ARGUMENT;
 
-	/* xnu validates the received array before the count limit and the task-state checks; mirror
-	 * that order so rejection codes match. */
 	kr = validateRanges(ranges, count);
 	if (kr != KERN_SUCCESS)
 		return kr;
-	if (count > RESTARTABLE_RANGE_MAX)
-		return KERN_RESOURCE_SHORTAGE;
 
-	if (gRegistered) {
-		__simple_printf("restartable ranges: already registered, rejecting second registration\n");
+	/* Registration is refused once done, and while the task has another thread. */
+	if (gRegistered)
 		return KERN_NOT_SUPPORTED;
-	}
-
 	kr = callingTaskThreadCount(&threadCount);
-	if (kr != KERN_SUCCESS) {
-		__simple_printf("restartable ranges: cannot count threads: %d\n", kr);
+	if (kr != KERN_SUCCESS)
 		return KERN_FAILURE;
-	}
-	if (threadCount != 1) {
-		__simple_printf("restartable ranges: registration with %u threads is not supported\n", threadCount);
+	if (threadCount != 1)
 		return KERN_NOT_SUPPORTED;
-	}
 
-	for (mach_msg_type_number_t i = 0; i < count; i++)
-		gRanges[i] = ranges[i];
-	gRangeCount = count;
 	gRegistered = 1;
-	__simple_printf("restartable ranges: registered %u ranges\n", gRangeCount);
 	return KERN_SUCCESS;
 }
 
@@ -124,18 +115,15 @@ task_restartable_ranges_synchronize(task_t task)
 	mach_msg_type_number_t threadCount;
 	kern_return_t kr;
 
+	if (task == MACH_PORT_NULL)
+		return MACH_SEND_INVALID_DEST;
 	if (task != mach_task_self())
 		return KERN_FAILURE;
 
-	/* xnu resets the PC of every other thread inside a range; with one thread there is none. */
+	/* xnu resets the PC of every other thread that is inside a registered range. Darling cannot do that,
+	 * so with other threads present the call fails instead of reporting that they were restarted. */
 	kr = callingTaskThreadCount(&threadCount);
-	if (kr != KERN_SUCCESS) {
-		__simple_printf("restartable ranges: cannot count threads: %d\n", kr);
+	if (kr != KERN_SUCCESS || threadCount != 1)
 		return KERN_FAILURE;
-	}
-	if (threadCount != 1) {
-		__simple_printf("restartable ranges: synchronize with %u threads is not implemented\n", threadCount);
-		return KERN_FAILURE;
-	}
 	return KERN_SUCCESS;
 }
