@@ -76,6 +76,7 @@ extern char *strchr(const char *s, int c);
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 extern void* memmove(void* dest, const void* src, __SIZE_TYPE__ n);
 extern int memcmp(const void* dest, const void* src, __SIZE_TYPE__ n);
+extern void* memset(void* dest, int c, __SIZE_TYPE__ n);
 
 #define LINUX_S_IFMT 00170000
 #define LINUX_S_IFLNK 0120000
@@ -154,16 +155,6 @@ static inline void icase_unlock(void)
 	__atomic_store_n(&icase_cache_lock, 0, __ATOMIC_RELEASE);
 }
 
-void vchroot_icase_postfork_child(void)
-{
-	for (int s = 0; s < ICASE_CACHE_SETS; s++) {
-		for (int w = 0; w < ICASE_CACHE_WAYS; w++)
-			icase_cache[s][w].valid = false;
-	}
-	icase_cache_clock = 0;
-	__atomic_store_n(&icase_cache_lock, 0, __ATOMIC_RELEASE);
-}
-
 static inline uint32_t icase_hash_key(uint64_t dev, uint64_t ino, const char* name)
 {
 	uint64_t h = 14695981039346656037ULL;
@@ -216,6 +207,263 @@ static inline bool icase_dir_settled(uint64_t mtime_sec)
 	       ((uint64_t)now.tv_sec - mtime_sec) >= 2;
 }
 
+/* Directory index. The per-name cache above holds ICASE_CACHE_SETS * ICASE_CACHE_WAYS answers, so a program that
+ * looks up more distinct names than that in one big directory (thousands of asset files, each spelled differently from
+ * the file) never hits it and scans the directory, 12 getdents calls for 5000 entries, on every lookup. A directory
+ * that has been scanned ICASE_INDEX_AFTER_SCANS times without changing is therefore read once into an index of its
+ * names, which answers every later lookup in it, found or missing, with no system call. It is checked against the
+ * directory's attributes exactly as the per-name cache is, and only settled directories get one. */
+#ifndef ICASE_ARENA_BYTES
+#define ICASE_ARENA_BYTES (4u << 20)
+#endif
+#define ICASE_INDEX_SLOTS 4
+#define ICASE_INDEX_AFTER_SCANS 8
+#define ICASE_SCAN_TRACKED 8
+#define ICASE_NEVER 0xFFFFFFFFu
+
+struct icase_dir_meta {
+	uint64_t dev, ino, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec;
+	int64_t size;
+	uint64_t nlink;
+};
+
+/* The names of one directory in directory order: records {next in chain, name length, name} laid end to end in the
+ * arena, chained by the hash of the name with ASCII case folded. Names that are not ASCII can be equivalent to
+ * several spellings, so they share one chain that every lookup walks. Offsets are into icase_arena; 0 is none. */
+struct icase_dir_index {
+	struct icase_dir_meta meta;
+	uint32_t buckets, nbuckets, nonascii, last_used;
+	bool valid;
+};
+
+struct icase_rec {
+	uint32_t next;
+	uint16_t len;
+	char name[];
+};
+
+static struct icase_dir_index icase_indexes[ICASE_INDEX_SLOTS];
+static char icase_arena[ICASE_ARENA_BYTES] __attribute__((aligned(8)));
+static uint32_t icase_arena_top = 8;
+static struct { struct icase_dir_meta meta; uint32_t scans; } icase_scan_counts[ICASE_SCAN_TRACKED];
+static uint32_t icase_scan_next;
+
+#define ICASE_REC(off) ((struct icase_rec*)(icase_arena + (off)))
+
+static void icase_meta_get(const stat_t* st, struct icase_dir_meta* m)
+{
+	m->dev = (uint64_t)st->st_dev;
+	m->ino = (uint64_t)st->st_ino;
+	stat_get_meta(st, &m->mtime_sec, &m->mtime_nsec, &m->ctime_sec, &m->ctime_nsec, &m->size, &m->nlink);
+}
+
+static inline bool icase_meta_same(const struct icase_dir_meta* a, const struct icase_dir_meta* b)
+{
+	return memcmp(a, b, sizeof(*a)) == 0;
+}
+
+static bool icase_is_ascii(const char* s)
+{
+	for (; *s; s++) {
+		if ((unsigned char)*s >= 0x80)
+			return false;
+	}
+	return true;
+}
+
+static void icase_index_reset_locked(void)
+{
+	for (int i = 0; i < ICASE_INDEX_SLOTS; i++)
+		icase_indexes[i].valid = false;
+	icase_arena_top = 8;
+}
+
+/* Answers a lookup from the index of the directory `meta` describes, with the lock held. false: no usable index (or a
+ * name that is not ASCII), so ask the per-name cache and the directory. */
+static bool icase_index_lookup_locked(const struct icase_dir_meta* meta, const char* comp,
+                                      bool* out_found, char* out_name, uint16_t* out_len)
+{
+	for (int i = 0; i < ICASE_INDEX_SLOTS; i++) {
+		struct icase_dir_index* ix = &icase_indexes[i];
+		if (!ix->valid || ix->meta.dev != meta->dev || ix->meta.ino != meta->ino)
+			continue;
+		if (!icase_meta_same(&ix->meta, meta)) {
+			ix->valid = false;
+			return false;
+		}
+		if (!icase_is_ascii(comp))
+			return false;
+
+		/* the first match in directory order, as a scan would find */
+		uint32_t best = 0;
+		const uint32_t* buckets = (const uint32_t*)(icase_arena + ix->buckets);
+		uint32_t chains[2] = { buckets[icase_hash_key(0, 0, comp) & (ix->nbuckets - 1)], ix->nonascii };
+		for (int c = 0; c < 2; c++) {
+			for (uint32_t o = chains[c]; o; o = ICASE_REC(o)->next) {
+				if ((best == 0 || o < best) && darling_names_equivalent(ICASE_REC(o)->name, comp))
+					best = o;
+			}
+		}
+		ix->last_used = ++icase_cache_clock;
+		*out_found = best != 0;
+		if (best) {
+			*out_len = ICASE_REC(best)->len;
+			memcpy(out_name, ICASE_REC(best)->name, ICASE_REC(best)->len + 1);
+		}
+		return true;
+	}
+	return false;
+}
+
+/* Sets the scan count of the directory (not one marked ICASE_NEVER), with the lock held */
+static void icase_scan_count_set_locked(const struct icase_dir_meta* meta, uint32_t count)
+{
+	for (int i = 0; i < ICASE_SCAN_TRACKED; i++) {
+		if (icase_meta_same(&icase_scan_counts[i].meta, meta) && icase_scan_counts[i].scans != ICASE_NEVER)
+			icase_scan_counts[i].scans = count;
+	}
+}
+
+/* Counts a scan of the directory and says whether it should be indexed now */
+static bool icase_index_wanted(const stat_t* dir_st)
+{
+	struct icase_dir_meta meta;
+	icase_meta_get(dir_st, &meta);
+	if (!icase_dir_settled(meta.mtime_sec) || !icase_trylock_bounded())
+		return false;
+	struct icase_dir_meta* slot = NULL;
+	uint32_t* scans = NULL;
+	for (int i = 0; i < ICASE_SCAN_TRACKED && !slot; i++) {
+		if (icase_meta_same(&icase_scan_counts[i].meta, &meta)) {
+			slot = &icase_scan_counts[i].meta;
+			scans = &icase_scan_counts[i].scans;
+		}
+	}
+	if (!slot) {
+		int i = icase_scan_next++ % ICASE_SCAN_TRACKED;
+		icase_scan_counts[i].meta = meta;
+		icase_scan_counts[i].scans = 0;
+		scans = &icase_scan_counts[i].scans;
+	}
+	bool wanted = false;
+	if (*scans != ICASE_NEVER) {
+		*scans += 1;
+		wanted = *scans >= ICASE_INDEX_AFTER_SCANS;
+	}
+	icase_unlock();
+	return wanted;
+}
+
+/* Reads the directory into an index, replacing the least recently used one. The lock is held while the directory is
+ * read, so lookups from other threads in the meantime scan the directory themselves. The directory's attributes were
+ * taken before it is read: a change in between shows in them at the next lookup, which then drops the index. If the
+ * names do not fit in what is left of the arena, the other indexes are dropped to make room for the next attempt. */
+__attribute__((noinline))
+static bool icase_index_build(const char* parent_dir, const stat_t* dir_st)
+{
+	struct icase_dir_meta meta;
+	icase_meta_get(dir_st, &meta);
+#if defined(__NR_open)
+	int dfd = LINUX_SYSCALL(__NR_open, parent_dir, LINUX_O_RDONLY);
+#else
+	int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, parent_dir, LINUX_O_RDONLY);
+#endif
+	if (dfd < 0)
+		return false;
+	if (!icase_trylock_bounded()) {
+		LINUX_SYSCALL(__NR_close, dfd);
+		return false;
+	}
+
+	char dirents[8192];
+	const uint32_t start = icase_arena_top;
+	uint32_t top = start, nrecs = 0;
+	int dlen;
+	bool ok = true, overflow = false;
+	while (ok && (dlen = LINUX_SYSCALL(__NR_getdents64, dfd, dirents, sizeof(dirents))) != 0) {
+		if (dlen < 0) {
+			ok = false;
+			break;
+		}
+		for (int pos = 0; pos < dlen; ) {
+			struct linux_dirent64* de = (struct linux_dirent64*) &dirents[pos];
+			const size_t len = strlen(de->d_name);
+			const uint32_t size = (uint32_t)((sizeof(struct icase_rec) + len + 1 + 3) & ~(size_t)3);
+			if (len >= ICASE_NAME_MAX || top + size > ICASE_ARENA_BYTES) {
+				ok = false;
+				overflow = true;
+				break;
+			}
+			struct icase_rec* r = ICASE_REC(top);
+			r->next = 0;
+			r->len = (uint16_t)len;
+			memcpy(r->name, de->d_name, len + 1);
+			top += size;
+			nrecs++;
+			pos += de->d_reclen;
+		}
+	}
+	LINUX_SYSCALL(__NR_close, dfd);
+
+	uint32_t nbuckets = 16;
+	while (nbuckets < 2 * nrecs)
+		nbuckets *= 2;
+	if (ok && top + nbuckets * sizeof(uint32_t) > ICASE_ARENA_BYTES)
+		ok = false, overflow = true;
+	if (!ok) {
+		/* Count the scans again, so that a directory that cannot be read, or is read again and again, is not read
+		 * at every lookup */
+		icase_scan_count_set_locked(&meta, overflow && start <= 8 ? ICASE_NEVER : 0);
+		if (overflow && start > 8)
+			icase_index_reset_locked(); // room for a retry once the directory is asked about again
+		icase_unlock();
+		return false;
+	}
+
+	uint32_t* buckets = (uint32_t*)(icase_arena + top);
+	memset(buckets, 0, nbuckets * sizeof(uint32_t));
+	/* the directory's own slot, else a free one, else the least recently used */
+	struct icase_dir_index* ix = NULL;
+	for (int i = 0; i < ICASE_INDEX_SLOTS; i++) {
+		struct icase_dir_index* e = &icase_indexes[i];
+		if (e->valid && e->meta.dev == meta.dev && e->meta.ino == meta.ino) {
+			ix = e;
+			break;
+		}
+		if (!ix || (ix->valid && (!e->valid || e->last_used < ix->last_used)))
+			ix = e;
+	}
+	ix->nonascii = 0;
+	for (uint32_t o = start; o < top; ) {
+		struct icase_rec* r = ICASE_REC(o);
+		uint32_t* head = icase_is_ascii(r->name) ? &buckets[icase_hash_key(0, 0, r->name) & (nbuckets - 1)] : &ix->nonascii;
+		r->next = *head;
+		*head = o;
+		o += (uint32_t)((sizeof(struct icase_rec) + r->len + 1 + 3) & ~(size_t)3);
+	}
+	ix->meta = meta;
+	ix->buckets = top;
+	ix->nbuckets = nbuckets;
+	ix->last_used = ++icase_cache_clock;
+	ix->valid = true;
+	icase_arena_top = top + nbuckets * sizeof(uint32_t);
+	icase_scan_count_set_locked(&meta, 0); // evicted and asked about again: not at once
+	icase_unlock();
+	return true;
+}
+
+void vchroot_icase_postfork_child(void)
+{
+	for (int s = 0; s < ICASE_CACHE_SETS; s++) {
+		for (int w = 0; w < ICASE_CACHE_WAYS; w++)
+			icase_cache[s][w].valid = false;
+	}
+	icase_cache_clock = 0;
+	icase_index_reset_locked();
+	memset(icase_scan_counts, 0, sizeof(icase_scan_counts));
+	__atomic_store_n(&icase_cache_lock, 0, __ATOMIC_RELEASE);
+}
+
 static bool icase_cache_lookup(const stat_t* dir_st, const char* comp,
                                bool* out_found, char* out_name, uint16_t* out_len)
 {
@@ -230,6 +478,12 @@ static bool icase_cache_lookup(const stat_t* dir_st, const char* comp,
 
 	if (!icase_trylock_bounded())
 		return false;
+	struct icase_dir_meta meta;
+	icase_meta_get(dir_st, &meta);
+	if (icase_index_lookup_locked(&meta, comp, out_found, out_name, out_len)) {
+		icase_unlock();
+		return true;
+	}
 	for (int w = 0; w < ICASE_CACHE_WAYS; w++) {
 		struct icase_cache_entry* e = &icase_cache[set][w];
 		if (!e->valid || e->hash != hash || e->dev != dev || e->ino != ino)
@@ -329,9 +583,35 @@ static void icase_cache_insert(const stat_t* dir_st, const char* comp, size_t co
 }
 
 __attribute__((noinline))
+static bool icase_scan_dir_linear(const char* parent_dir, const stat_t* parent_st, int parent_status,
+                                  const char* comp, size_t comp_len,
+                                  char* out_name, size_t out_cap, int* out_len);
+
+/* Not one function with the scan, whose 8 KiB buffer would then sit under the index build's */
 static bool icase_scan_dir(const char* parent_dir, const stat_t* parent_st, int parent_status,
                            const char* comp, size_t comp_len,
                            char* out_name, size_t out_cap, int* out_len)
+{
+	if (parent_status == 0 && icase_is_ascii(comp) && icase_index_wanted(parent_st) && icase_index_build(parent_dir, parent_st)) {
+		bool found = false;
+		char name[ICASE_NAME_MAX];
+		uint16_t len = 0;
+		if (icase_cache_lookup(parent_st, comp, &found, name, &len)) {
+			if (!found || (size_t)len + 2 > out_cap)
+				return false;
+			memcpy(out_name, name, (size_t)len + 1);
+			*out_len = len;
+			return true;
+		}
+	}
+
+	return icase_scan_dir_linear(parent_dir, parent_st, parent_status, comp, comp_len, out_name, out_cap, out_len);
+}
+
+__attribute__((noinline))
+static bool icase_scan_dir_linear(const char* parent_dir, const stat_t* parent_st, int parent_status,
+                                  const char* comp, size_t comp_len,
+                                  char* out_name, size_t out_cap, int* out_len)
 {
 #if defined(__NR_open)
 	int dfd = LINUX_SYSCALL(__NR_open, parent_dir, LINUX_O_RDONLY);
