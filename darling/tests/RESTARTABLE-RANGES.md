@@ -25,4 +25,4 @@ isolated prefix with `DYLD_LIBRARY_PATH` pointing at a directory holding the can
 
 The test does not prove that `synchronize` waits for every acknowledgement before it returns: a version
 that only sent the signals would usually pass too. It prints `PASS restartable-ranges-guest` and exits 0, or `FAIL` lines. A hang ends in a watchdog
-line naming the phase. x86_64 is not covered: the spin routine is arm64 assembly.
+line naming the phase.  covers x86_64 and i386 (spin routine in x86 assembly: four spinners restarted by every call, a signal return inside the range, threads exiting during the call).

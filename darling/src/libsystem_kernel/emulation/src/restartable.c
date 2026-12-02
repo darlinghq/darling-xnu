@@ -15,7 +15,6 @@
 #include <mach/mig_errors.h>
 #include <stdint.h>
 
-#include <darling/emulation/common/simple.h>
 #include <errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/common_at.h>
@@ -373,7 +372,6 @@ syncRound(int n, int pid)
 		if (rv == 0)
 			continue;
 		if (rv != -LINUX_ESRCH) {
-			__simple_printf("restartable ranges: tgkill of thread %d failed: %ld\n", gSyncTid[i], rv);
 			result = KERN_FAILURE;
 		}
 		syncSlotDone(i, SYNC_GONE);
@@ -384,7 +382,6 @@ syncRound(int n, int pid)
 		int rv;
 
 		if (waited >= SYNC_TIMEOUT_MS) {
-			__simple_printf("restartable ranges: %d threads did not acknowledge in %d ms\n", outstanding, SYNC_TIMEOUT_MS);
 			result = KERN_FAILURE;
 			break;
 		}
@@ -435,7 +432,6 @@ task_restartable_ranges_synchronize(task_t task)
 		int count = listThreads(gSyncListed, SYNC_THREAD_MAX, self), n = 0;
 
 		if (count < 0) {
-			__simple_printf("restartable ranges: cannot list the threads of the process (%d)\n", count);
 			result = KERN_FAILURE;
 			break;
 		}
@@ -447,7 +443,6 @@ task_restartable_ranges_synchronize(task_t task)
 			if (known)
 				continue;
 			if (seen == SYNC_THREAD_MAX) {
-				__simple_printf("restartable ranges: more than %d threads\n", SYNC_THREAD_MAX);
 				result = KERN_FAILURE;
 				break;
 			}
