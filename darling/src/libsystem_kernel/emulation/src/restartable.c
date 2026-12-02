@@ -154,12 +154,14 @@ darling_restartable_recovery_pc(uint64_t pc)
 #define SYNC_GONE 2
 #define SYNC_TIMEOUT_MS 10000
 
+static int gSyncProc[SYNC_THREAD_MAX];  /* the same threads, as /proc names them */
 static int gSyncTid[SYNC_THREAD_MAX];   /* the slots of the round in progress */
 static int gSyncState[SYNC_THREAD_MAX];
 static int gSyncCount;
 static int gSyncOutstanding;
 static int gSyncSeen[SYNC_THREAD_MAX];  /* every thread id signalled by this call */
 static int gSyncListed[SYNC_THREAD_MAX];
+static int gSyncListedProc[SYNC_THREAD_MAX]; /* the same threads, named as /proc names them */
 static int gSyncParked[64];             /* threads that blocked the signal with it pending */
 static int gSyncParkedCount;
 static int gSyncLock; /* 0 free, 1 held, 2 held and waited on */
@@ -213,9 +215,65 @@ darling_restartable_sync_interrupted(uint64_t pc)
 	return pc;
 }
 
-/* The thread ids of the process, from /proc/self/task, without the caller's. */
+/* The status file of a thread, as /proc names the thread. Returns the length read, or 0. */
+static long
+readThreadStatus(int procId, char *buf, long size)
+{
+	char path[48] = "/proc/self/task/";
+	int len = 16, digits = 0;
+	char rev[12];
+	long fd, n;
+
+	for (int v = procId; v > 0; v /= 10)
+		rev[digits++] = '0' + v % 10;
+	while (digits)
+		path[len++] = rev[--digits];
+	for (const char *t = "/status"; *t; t++)
+		path[len++] = *t;
+	path[len] = 0;
+
+	fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, path, LINUX_O_RDONLY | LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return 0;
+	n = LINUX_SYSCALL(__NR_read, fd, buf, size - 1);
+	LINUX_SYSCALL(__NR_close, fd);
+	if (n <= 0)
+		return 0;
+	buf[n] = 0;
+	return n;
+}
+
+/* The id the process's own system calls use for the thread (gettid, tgkill): the last number of
+ * the "NSpid:" line of its status file. /proc may be mounted from a pid namespace outside the
+ * process's own, and then names the threads differently from gettid. Without an NSpid line the
+ * two are the same. */
 static int
-listThreads(int *tids, int max, int self)
+threadIdInOwnNamespace(int procId)
+{
+	char buf[4096];
+	long n = readThreadStatus(procId, buf, sizeof(buf));
+
+	for (long i = 0; i + 6 < n; i++) {
+		if (memcmp(buf + i, "NSpid:", 6) != 0 || (i && buf[i - 1] != '\n'))
+			continue;
+
+		int tid = 0;
+
+		for (i += 6; i < n && buf[i] != '\n'; i++) {
+			if (buf[i] == ' ' || buf[i] == '\t')
+				tid = 0;
+			else if (buf[i] >= '0' && buf[i] <= '9')
+				tid = tid * 10 + (buf[i] - '0');
+		}
+		return tid ? tid : procId;
+	}
+	return procId;
+}
+
+/* The threads of the process, from /proc/self/task, without the caller's: tids[] in the process's
+ * own namespace, procIds[] as /proc names them. */
+static int
+listThreads(int *tids, int *procIds, int max, int self)
 {
 	char buf[2048];
 	int count = 0;
@@ -235,16 +293,21 @@ listThreads(int *tids, int max, int self)
 			/* struct linux_dirent64: u64 ino, s64 off, u16 reclen, u8 type, char name[] */
 			unsigned short reclen = *(unsigned short *)(buf + off + 16);
 			const char *name = buf + off + 19;
-			int tid = 0, digits = 0;
+			int procId = 0, digits = 0;
 
 			for (; *name >= '0' && *name <= '9'; name++, digits++)
-				tid = tid * 10 + (*name - '0');
-			if (digits && !*name && tid != self) {
-				if (count == max) {
-					LINUX_SYSCALL(__NR_close, fd);
-					return -2;
+				procId = procId * 10 + (*name - '0');
+			if (digits && !*name) {
+				int tid = threadIdInOwnNamespace(procId);
+
+				if (tid != self) {
+					if (count == max) {
+						LINUX_SYSCALL(__NR_close, fd);
+						return -2;
+					}
+					tids[count] = tid;
+					procIds[count++] = procId;
 				}
-				tids[count++] = tid;
 			}
 			off += reclen;
 		}
@@ -287,30 +350,14 @@ statusMask(const char *buf, long n, const char *name, int nameLen)
  * the handler also blocks the signal, but there it is no longer pending, and it must be waited
  * for: its handler is about to rewrite the PC. */
 static int
-threadBlocksSyncSignal(int tid)
+threadBlocksSyncSignal(int procId)
 {
-	char path[48] = "/proc/self/task/", buf[4096];
-	int len = 16, digits = 0;
-	char rev[12];
-	long fd, n;
+	char buf[4096];
+	long n = readThreadStatus(procId, buf, sizeof(buf));
 	unsigned long long bit = 1ull << (SIGNAL_RESTARTABLE_SYNC - 1);
 
-	for (int v = tid; v > 0; v /= 10)
-		rev[digits++] = '0' + v % 10;
-	while (digits)
-		path[len++] = rev[--digits];
-	for (const char *t = "/status"; *t; t++)
-		path[len++] = *t;
-	path[len] = 0;
-
-	fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, path, LINUX_O_RDONLY | LINUX_O_CLOEXEC, 0);
-	if (fd < 0)
-		return 0;
-	n = LINUX_SYSCALL(__NR_read, fd, buf, sizeof(buf) - 1);
-	LINUX_SYSCALL(__NR_close, fd);
 	if (n <= 0)
 		return 0;
-	buf[n] = 0;
 	return (statusMask(buf, n, "SigBlk:", 7) & bit) && (statusMask(buf, n, "SigPnd:", 7) & bit);
 }
 
@@ -324,7 +371,7 @@ reapUnreachableThreads(int pid)
 			continue;
 		if (LINUX_SYSCALL(__NR_tgkill, pid, gSyncTid[i], 0) == -LINUX_ESRCH) {
 			syncSlotDone(i, SYNC_GONE);
-		} else if (threadBlocksSyncSignal(gSyncTid[i])) {
+		} else if (threadBlocksSyncSignal(gSyncProc[i])) {
 			if (gSyncParkedCount < (int)(sizeof(gSyncParked) / sizeof(gSyncParked[0])))
 				gSyncParked[gSyncParkedCount++] = gSyncTid[i];
 			syncSlotDone(i, SYNC_GONE);
@@ -336,12 +383,12 @@ reapUnreachableThreads(int pid)
  * still is. Signalling it again would queue one more real-time signal per call, never consumed,
  * against the user's pending-signal limit. */
 static int
-stillParked(int tid)
+stillParked(int tid, int procId)
 {
 	for (int i = 0; i < gSyncParkedCount; i++) {
 		if (gSyncParked[i] != tid)
 			continue;
-		if (threadBlocksSyncSignal(tid))
+		if (threadBlocksSyncSignal(procId))
 			return 1;
 		gSyncParked[i] = gSyncParked[--gSyncParkedCount];
 		return 0;
@@ -364,7 +411,7 @@ syncRound(int n, int pid)
 	for (int i = 0; i < n; i++) {
 		long rv;
 
-		if (stillParked(gSyncTid[i])) {
+		if (stillParked(gSyncTid[i], gSyncProc[i])) {
 			syncSlotDone(i, SYNC_GONE);
 			continue;
 		}
@@ -429,7 +476,7 @@ task_restartable_ranges_synchronize(task_t task)
 	 * from returning. A thread skipped by every listing is still missed; that takes the same
 	 * unlucky exit race in each pass. */
 	for (int pass = 0; pass < SYNC_PASSES && result == KERN_SUCCESS; pass++) {
-		int count = listThreads(gSyncListed, SYNC_THREAD_MAX, self), n = 0;
+		int count = listThreads(gSyncListed, gSyncListedProc, SYNC_THREAD_MAX, self), n = 0;
 
 		if (count < 0) {
 			result = KERN_FAILURE;
@@ -447,6 +494,7 @@ task_restartable_ranges_synchronize(task_t task)
 				break;
 			}
 			gSyncSeen[seen] = gSyncListed[i];
+			gSyncProc[n] = gSyncListedProc[i];
 			gSyncTid[n++] = gSyncListed[i];
 			seen++;
 		}
