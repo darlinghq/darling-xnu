@@ -25,20 +25,23 @@ struct tsd_entry {
 static struct tsd_entry tsd_table[TSD_TABLE_SIZE];
 
 /* Optional native-loader-owned ELF TLS slot. Older loaders omit the apple
- * metadata, retaining table lookup and the cached-instruction trap fallback. */
-static unsigned long native_tsd_slot_offset = ~0UL;
+ * metadata, retaining table lookup and the cached-instruction trap fallback.
+ * Exported so that os/tsd.h can read the slot where it is used. */
+__attribute__((visibility("default")))
+unsigned long __darling_tsd_slot_offset = ~0UL;
 unsigned long sys_thread_get_native_tsd_slot_offset(void) {
-    return native_tsd_slot_offset;
+    return __atomic_load_n(&__darling_tsd_slot_offset, __ATOMIC_RELAXED);
 }
 static void publish_native_tsd_slot(void* base) {
-    if (native_tsd_slot_offset != ~0UL)
-        __atomic_store_n((void**)((uintptr_t)__builtin_thread_pointer() + native_tsd_slot_offset), base, __ATOMIC_RELEASE);
+    unsigned long offset = __atomic_load_n(&__darling_tsd_slot_offset, __ATOMIC_RELAXED);
+    if (offset != ~0UL)
+        __atomic_store_n((void**)((uintptr_t)__builtin_thread_pointer() + offset), base, __ATOMIC_RELEASE);
 }
 void sys_thread_set_native_tsd_slot_offset(unsigned long offset) {
     // The cache's LDR unsigned immediate is an aligned 12-bit count of words.
     if (offset < 16 || offset > 32760 || (offset & 7))
         return;
-    native_tsd_slot_offset = offset;
+    __atomic_store_n(&__darling_tsd_slot_offset, offset, __ATOMIC_RELAXED);
     publish_native_tsd_slot(sys_thread_get_tsd_base());
 }
 
@@ -70,16 +73,8 @@ static inline long current_tid(void)
 	return (long)__builtin_thread_pointer();
 }
 
-/* There is deliberately no global "last lookup" cache: a tid/base pair kept in
- * two shared variables can be torn by another thread between the two reads,
- * handing this thread another thread's TSD (errno, pthread_self, pthread keys,
- * thread-local variables). current_tid() costs no syscall, so the table lookup
- * (usually one probe) is cheap enough on its own.
- *
- * Each entry is only ever read and written by its own thread; the only shared
- * step is claiming an empty slot, which uses compare-and-swap. */
-__attribute__((visibility("default")))
-void* sys_thread_get_tsd_base(void)
+/* The table lookup: the base this copy of the library was given for the calling thread, or the zero page. */
+static void* tsd_table_lookup(void)
 {
 	long tid = current_tid();
 	unsigned int i = tsd_hash(tid);
@@ -97,6 +92,32 @@ void* sys_thread_get_tsd_base(void)
 			break;
 	}
 	return tsd_zero_page;
+}
+
+/* There is deliberately no global "last lookup" cache: a tid/base pair kept in
+ * two shared variables can be torn by another thread between the two reads,
+ * handing this thread another thread's TSD (errno, pthread_self, pthread keys,
+ * thread-local variables).
+ *
+ * Once the loader has given us its TLS slot, the base is one load from the
+ * thread pointer: it is the value tsd_set() published for this thread, and the
+ * one the shared cache's rewritten TPIDRRO_EL0 reads see. The slot is zero in a
+ * new thread, whose TLS block glibc clears, until the thread sets its base, and
+ * then the table (which reaches the zero page) is the answer as it always was.
+ * Without the slot, the table's lookup (usually one probe) is what is left.
+ *
+ * Each table entry is only ever read and written by its own thread; the only
+ * shared step is claiming an empty slot, which uses compare-and-swap. */
+__attribute__((visibility("default")))
+void* sys_thread_get_tsd_base(void)
+{
+	unsigned long offset = __atomic_load_n(&__darling_tsd_slot_offset, __ATOMIC_RELAXED);
+	if (offset != ~0UL) {
+		void* base = __atomic_load_n((void* const*)((uintptr_t)__builtin_thread_pointer() + offset), __ATOMIC_RELAXED);
+		if (base)
+			return base;
+	}
+	return tsd_table_lookup();
 }
 
 static void tsd_set(long tid, void* base)
