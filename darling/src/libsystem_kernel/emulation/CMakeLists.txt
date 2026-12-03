@@ -205,6 +205,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/shared_region_check_np.c
 	src/xnu_syscall/bsd/impl/misc/syscall.c
 	src/xnu_syscall/bsd/impl/misc/sysctl.c
+	src/xnu_syscall/bsd/impl/misc/thread_selfcounts.c
 	src/xnu_syscall/bsd/impl/misc/thread_selfid.c
 	src/xnu_syscall/bsd/impl/misc/thread_selfusage.c
 	src/xnu_syscall/bsd/impl/mman/madvise.c
