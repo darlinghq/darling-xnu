@@ -25,13 +25,15 @@ struct tsd_entry {
 static struct tsd_entry tsd_table[TSD_TABLE_SIZE];
 
 /* Optional native-loader-owned ELF TLS slot. Older loaders omit the apple
- * metadata, retaining table lookup and the cached-instruction trap fallback. */
-static unsigned long native_tsd_slot_offset = ~0UL;
+ * metadata, retaining table lookup and the cached-instruction trap fallback.
+ * Exported so that os/tsd.h can read the slot where it is used. */
+__attribute__((visibility("default")))
+unsigned long __darling_tsd_slot_offset = ~0UL;
 unsigned long sys_thread_get_native_tsd_slot_offset(void) {
-    return __atomic_load_n(&native_tsd_slot_offset, __ATOMIC_RELAXED);
+    return __atomic_load_n(&__darling_tsd_slot_offset, __ATOMIC_RELAXED);
 }
 static void publish_native_tsd_slot(void* base) {
-    unsigned long offset = __atomic_load_n(&native_tsd_slot_offset, __ATOMIC_RELAXED);
+    unsigned long offset = __atomic_load_n(&__darling_tsd_slot_offset, __ATOMIC_RELAXED);
     if (offset != ~0UL)
         __atomic_store_n((void**)((uintptr_t)__builtin_thread_pointer() + offset), base, __ATOMIC_RELEASE);
 }
@@ -39,7 +41,7 @@ void sys_thread_set_native_tsd_slot_offset(unsigned long offset) {
     // The cache's LDR unsigned immediate is an aligned 12-bit count of words.
     if (offset < 16 || offset > 32760 || (offset & 7))
         return;
-    __atomic_store_n(&native_tsd_slot_offset, offset, __ATOMIC_RELAXED);
+    __atomic_store_n(&__darling_tsd_slot_offset, offset, __ATOMIC_RELAXED);
     publish_native_tsd_slot(sys_thread_get_tsd_base());
 }
 
@@ -109,7 +111,7 @@ static void* tsd_table_lookup(void)
 __attribute__((visibility("default")))
 void* sys_thread_get_tsd_base(void)
 {
-	unsigned long offset = __atomic_load_n(&native_tsd_slot_offset, __ATOMIC_RELAXED);
+	unsigned long offset = __atomic_load_n(&__darling_tsd_slot_offset, __ATOMIC_RELAXED);
 	if (offset != ~0UL) {
 		void* base = __atomic_load_n((void* const*)((uintptr_t)__builtin_thread_pointer() + offset), __ATOMIC_RELAXED);
 		if (base)
