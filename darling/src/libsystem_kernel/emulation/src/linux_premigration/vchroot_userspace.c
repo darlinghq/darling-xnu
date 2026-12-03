@@ -1260,6 +1260,16 @@ after_icase:;
 								ctxt->current_root = prefix_path;
 								ctxt->current_root_len = prefix_path_len;
 							}
+							// ... except one whose target is itself a /Volumes/SystemRoot path: a Darwin program wrote it
+							// (the host root never has a /Volumes/SystemRoot), and it names the file as that program sees
+							// it. It is resolved the same way, through the prefix, which leads to the real root again;
+							// taken as a host path it would not exist. Test: darling/tests/vchroot-systemroot-symlink.c
+							else if (link[0] == '/' && ctxt->current_root_len == 0 &&
+								strncasecmp_l(link, EXIT_PATH, sizeof(EXIT_PATH) - 1, LC_C_LOCALE) == 0 &&
+								(link[sizeof(EXIT_PATH) - 1] == '/' || link[sizeof(EXIT_PATH) - 1] == '\0')) {
+								ctxt->current_root = prefix_path;
+								ctxt->current_root_len = prefix_path_len;
+							}
 
 							rv = vchroot_run(link, ctxt);
 

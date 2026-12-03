@@ -14,6 +14,7 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/linux_premigration/ext/mremap.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
@@ -66,6 +67,57 @@ mach_msg_return_t mach_msg_trap_impl(
 			msg, 0);
 }
 
+// Out-of-line memory a sender deallocates (MIG's [dealloc] data) is freed here, not by darlingserver: removing it
+// from the server side is a server-to-client call into this thread (an munmap) per buffer, one more round trip for
+// each such message. See DSERVER_MACH_SEND_CLIENT_FREES_OOL in darlingserver's rpc-supplement.h.
+// Test: darling/tests/mach-msg-ool-dealloc.c
+#define OOL_FREE_MAX 16
+struct ool_free_range { uint64_t start, end; };
+
+// the page ranges of the message's out-of-line buffers with `deallocate` set; 0: none, -1: leave them to the server
+// (a layout this does not walk, or too many)
+static int ool_free_collect(const mach_msg_header_t* msg, mach_msg_size_t send_size, struct ool_free_range* out)
+{
+#ifdef __LP64__
+	if (msg == NULL || !(msg->msgh_bits & MACH_MSGH_BITS_COMPLEX))
+		return 0;
+	if (send_size < sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t))
+		return -1;
+	const mach_msg_body_t* body = (const mach_msg_body_t*) (msg + 1);
+	const uint8_t* d = (const uint8_t*) (body + 1);
+	const uint8_t* end = (const uint8_t*) msg + send_size;
+	int n = 0;
+	for (mach_msg_size_t i = 0; i < body->msgh_descriptor_count; i++)
+	{
+		// every descriptor has its type in its 12th byte; a 64-bit task's are 12 (port) or 16 bytes long
+		if (end - d < 12)
+			return -1;
+		const unsigned type = d[11];
+		const size_t size = (type == MACH_MSG_PORT_DESCRIPTOR) ? 12 : 16;
+		if (type > MACH_MSG_GUARDED_PORT_DESCRIPTOR || (size_t) (end - d) < size)
+			return -1;
+		if (type == MACH_MSG_OOL_DESCRIPTOR || type == MACH_MSG_OOL_VOLATILE_DESCRIPTOR)
+		{
+			const mach_msg_ool_descriptor_t* o = (const mach_msg_ool_descriptor_t*) d;
+			if (o->deallocate && o->size != 0)
+			{
+				const uint64_t a = (uint64_t) (uintptr_t) o->address;
+				if (n == OOL_FREE_MAX || a + o->size < a)
+					return -1;
+				// as XNU's vm_map_copyin(src_destroy): the whole pages of the range (the task's map pages: 4K)
+				out[n].start = a & ~4095ull;
+				out[n].end = (a + o->size + 4095) & ~4095ull;
+				n++;
+			}
+		}
+		d += size;
+	}
+	return n;
+#else
+	return 0;
+#endif
+}
+
 mach_msg_return_t mach_msg_overwrite_trap_impl(
 				mach_msg_header_t *msg,
 				mach_msg_option_t option,
@@ -85,7 +137,22 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
 		return result;
 
 retry:
-	code = dserver_rpc_mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+	{
+		struct ool_free_range ool[OOL_FREE_MAX];
+		int nool = (option & MACH_SEND_MSG) ? ool_free_collect(msg, send_size, ool) : 0;
+
+		code = dserver_rpc_mach_msg_overwrite(msg, nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option,
+			send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+
+		// copied in (a send's restart only comes after its copyin): XNU has removed the memory by now
+		if (nool > 0 && ((code >= 0 && (code & DSERVER_MACH_MSG_OOL_COPIED_IN)) || code == -DSERVER_RPC_RESTART))
+		{
+			for (int i = 0; i < nool; i++)
+				sys_munmap((void*) (uintptr_t) ool[i].start, ool[i].end - ool[i].start);
+		}
+		if (nool > 0 && code >= 0)
+			code &= ~DSERVER_MACH_MSG_OOL_COPIED_IN;
+	}
 
 	if (code < 0) {
 		if (code == -DSERVER_RPC_RESTART) {

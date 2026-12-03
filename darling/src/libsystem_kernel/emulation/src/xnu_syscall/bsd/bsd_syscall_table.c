@@ -61,6 +61,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/shared_region_check_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/syscall.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/sysctl.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/thread_selfcounts.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/thread_selfid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/thread_selfusage.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/madvise.h>
@@ -350,6 +351,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[182] = sys_setegid,
 	[183] = sys_seteuid,
 	[184] = sys_sigreturn,
+	[186] = sys_thread_selfcounts,
 	[187] = sys_fdatasync,
 	[188] = sys_stat,
 	[189] = sys_fstat,

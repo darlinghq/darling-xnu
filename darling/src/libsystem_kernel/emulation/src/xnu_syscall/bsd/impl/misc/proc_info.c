@@ -563,8 +563,11 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
 	if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0) {
 		is_64_bit = false;
 	}
+	// <sys/proc_info.h>: pbsi_flags carries PROC_FLAG_* values, and PROC_FLAG_LP64 (0x10) marks a 64-bit process.
+	// P_LP64 (0x4) is a kernel p_flag bit, which a reader of pbsi_flags takes for PROC_FLAG_INEXIT.
+	// Test: darling/tests/proc-info-lp64.c
 	if (is_64_bit)
-		info->pbsi_flags |= P_LP64;
+		info->pbsi_flags |= PROC_FLAG_LP64;
 
 	return sizeof(*info);
 reterr:

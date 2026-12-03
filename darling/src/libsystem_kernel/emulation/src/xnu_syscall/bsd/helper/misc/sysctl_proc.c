@@ -192,10 +192,20 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 		ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep);
 	}
 
-	if (out == NULL || *buflen < nproc*sizeof(struct kinfo_proc))
+	if (out == NULL)
+	{
+		// XNU's size probe has KERN_PROCSLOP (5 * sizeof(struct kinfo_proc)) of headroom for every KERN_PROC query,
+		// so a process created between a caller's size probe and its fetch does not make the fetch fail.
+		// Evidence: black-box observation on macOS 26.7.3 and 10.14.4 (a probe for one process is 6 structures).
+		// Test: darling/tests/sysctl-kern-proc-slop.c
+		const unsigned long slop = 5;
+		*buflen = (unsigned long)(nproc + slop) * sizeof(struct kinfo_proc);
+		ret = 0;
+	}
+	else if (*buflen < nproc*sizeof(struct kinfo_proc))
 	{
 		*buflen = nproc*sizeof(struct kinfo_proc);
-		ret = out ? -ENOMEM : 0;
+		ret = -ENOMEM;
 	}
 	else
 	{
