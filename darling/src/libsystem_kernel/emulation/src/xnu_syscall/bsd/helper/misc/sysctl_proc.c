@@ -192,10 +192,19 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 		ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep);
 	}
 
-	if (out == NULL || *buflen < nproc*sizeof(struct kinfo_proc))
+	if (out == NULL)
+	{
+		// XNU sizes a multi-process query with KERN_PROCSLOP (5 *
+		// sizeof(struct kinfo_proc)) headroom, so a process created between a
+		// caller's size probe and its fetch does not make the fetch fail.
+		int slop = (what == KERN_PROC_PID) ? 0 : 5;
+		*buflen = (unsigned long)(nproc + slop) * sizeof(struct kinfo_proc);
+		ret = 0;
+	}
+	else if (*buflen < nproc*sizeof(struct kinfo_proc))
 	{
 		*buflen = nproc*sizeof(struct kinfo_proc);
-		ret = out ? -ENOMEM : 0;
+		ret = -ENOMEM;
 	}
 	else
 	{
