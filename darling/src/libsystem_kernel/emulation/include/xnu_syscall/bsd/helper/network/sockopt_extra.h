@@ -22,6 +22,9 @@ void sockopt_extra_note_pktinfo(int fd, int on);
 int sockopt_extra_recvif(int fd);
 int sockopt_extra_recvdst(int fd);
 int sockopt_extra_pktinfo_user(int fd);
+// x86Sim: an IPv6 socket bind() made IPv6-only underneath (issue #165): getsockopt(IPV6_V6ONLY) still says 0, as on Darwin
+void sockopt_extra_note_v6only(int fd);
+int sockopt_extra_v6only_hidden(int fd);
 
 void sockopt_extra_closed(int fd);
 
