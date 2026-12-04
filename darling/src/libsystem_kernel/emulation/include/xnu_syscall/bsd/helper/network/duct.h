@@ -55,7 +55,7 @@ int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr
 
 /* As sockaddr_fixup_from_bsd(), for an address used by one call (bind, connect, sendto, sendmsg). A local
  * (AF_UNIX) path is a guest path, and its host path can be longer than sun_path where the guest's is not
- * (Teams binds by a name relative to its container, whose host path is long). Such a path is reached
+ * (a program binds by a name relative to a directory whose host path is long). Such a path is reached
  * through a descriptor of its directory instead, as "/proc/self/fd/<n>/<name>"; *dir_fd is that
  * descriptor, or -1, and the caller gives it to sockaddr_fixup_release() after the call. */
 int sockaddr_fixup_from_bsd_for_call(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len, int* dir_fd);

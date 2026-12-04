@@ -92,8 +92,7 @@ int sockaddr_fixup_from_bsd_for_call(struct sockaddr_fixup* out, const void* bsd
 		if (ret < 0)
 			return errno_linux_to_bsd(ret);
 
-		// A host path that does not fit was cut short, so two names that differ only at the end (Teams' "..._c"
-		// and "..._d" sockets) became one. Its directory is reached through a descriptor instead.
+		// A host path that does not fit was cut short, so two names that differ only at the end became one. Its directory is reached through a descriptor instead.
 		char* slash = strrchr(vc.path, '/');
 		if (dir_fd != NULL && strlen(vc.path) >= sizeof(out->sun_path) && slash != NULL && slash != vc.path) {
 			*slash = '\0';
