@@ -22,8 +22,9 @@
  */
 
 #ifndef __clang__
-#error unsupported compiler
-#endif
+/* Only clang needs this copy of the header; GCC (used for the ppc slice) has its own. */
+#include_next <stdatomic.h>
+#else /* __clang__ */
 
 /* DARLING: use our own include guard. Clang's stdatomic.h guards itself with
  * __CLANG_STDATOMIC_H, so sharing that name made the include_next below a no-op. */
@@ -198,3 +199,4 @@ void atomic_flag_clear_explicit(volatile atomic_flag *, memory_order);
 #endif /* __STDC_HOSTED__ */
 #endif /* DARLING_STDATOMIC_H */
 
+#endif /* __clang__ */

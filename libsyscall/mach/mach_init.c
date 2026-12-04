@@ -185,7 +185,10 @@ mach_init_doit(void)
 	_task_reply_port = mach_reply_port();
 
 	if (vm_kernel_page_shift == 0) {
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__ppc__)
+		// 32-bit PowerPC has 4 KB pages and no commpage to ask
+		vm_kernel_page_shift = 12;
+#elif defined(__x86_64__) || defined(__i386__)
 		if (COMM_PAGE_READ(uint16_t, VERSION) >= COMM_PAGE_KERNEL_PAGE_SHIFT_MIN_VERSION) {
 			vm_kernel_page_shift = COMM_PAGE_READ(uint8_t, KERNEL_PAGE_SHIFT);
 		} else {
@@ -199,7 +202,9 @@ mach_init_doit(void)
 	}
 
 	if (vm_page_shift == 0) {
-#if defined(__arm64__)
+#if defined(__ppc__)
+		vm_page_shift = vm_kernel_page_shift;
+#elif defined(__arm64__)
 		vm_page_shift = COMM_PAGE_READ(uint8_t, USER_PAGE_SHIFT_64);
 #elif defined(__arm__)
 		vm_page_shift = COMM_PAGE_READ(uint8_t, USER_PAGE_SHIFT_32);

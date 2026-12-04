@@ -315,6 +315,15 @@ Lparent:
 	ARM64_STACK_EPILOG		// Done, return
 #endif // DARLING
 
+#elif defined(__ppc__)
+
+MI_ENTRY_POINT(___vfork)
+	UNIX_SYSCALL_NONAME(vfork, 0, cerror)
+	cmpwi	r4, 0
+	beqlr
+	li	r3, 0
+	blr
+
 #else
 #error Unsupported architecture
 #endif

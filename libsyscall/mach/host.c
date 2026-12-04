@@ -37,7 +37,11 @@ kern_return_t
 host_get_atm_diagnostic_flag(host_t host __unused,
     uint32_t *diagnostic_flag)
 {
+#if defined(__ppc__)
+	*diagnostic_flag = 0; // there is no commpage on 32-bit PowerPC
+#else
 	*diagnostic_flag = COMM_PAGE_READ(uint32_t, ATM_DIAGNOSTIC_CONFIG);
+#endif
 	return KERN_SUCCESS;
 }
 

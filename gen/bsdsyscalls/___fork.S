@@ -211,6 +211,16 @@ Lparent:
 	ARM64_STACK_EPILOG
 #endif
 
+#elif defined(__ppc__)
+
+// the child gets the parent's pid with r4 set to 1: the C code of Libc expects 0 there
+MI_ENTRY_POINT(___fork)
+	UNIX_SYSCALL_NONAME(fork, 0, cerror)
+	cmpwi	r4, 0
+	beqlr
+	li	r3, 0
+	blr
+
 #else
 #error Unsupported architecture
 #endif

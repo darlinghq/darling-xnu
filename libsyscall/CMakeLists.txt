@@ -60,6 +60,7 @@ set(LIBSYSCALL_MIGS_INTERNAL
 set(syscall_mig_sources "")
 set(syscall_mig_sources_32 "")
 set(syscall_mig_sources_64 "")
+set(syscall_mig_sources_ppc "")
 set(syscall_mig_headers "")
 set(syscall_mig_internal_headers "")
 
@@ -84,6 +85,9 @@ create_symlink(
 
 remove_definitions(-DLIBSYSCALL_INTERFACE=1)
 set(MIG_MULTIARCH i386 x86_64)
+if (DARLING_PPC)
+	list(APPEND MIG_MULTIARCH ppc)
+endif ()
 set(MIG_USER_HEADER_SUFFIX "_unused_user.h")
 set(MIG_USER_SOURCE_SUFFIX)
 set(MIG_SERVER_HEADER_SUFFIX)
@@ -95,6 +99,9 @@ foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
 
 	list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-i386-User.c")
 	list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-x86_64-User.c")
+	if (DARLING_PPC)
+		list(APPEND syscall_mig_sources_ppc "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-ppc-User.c")
+	endif ()
 
 	get_filename_component(MIG_HEADER_DIR ${MIG_FILENAME} DIRECTORY)
 
@@ -108,6 +115,9 @@ endforeach()
 # mach/exc also needs the server component
 list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-i386-Server.c")
 list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-x86_64-Server.c")
+if (DARLING_PPC)
+	list(APPEND syscall_mig_sources_ppc "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-ppc-Server.c")
+endif ()
 
 # The libsyscall-internal MIG headers declare the stubs' vm_address_t and vm_size_t parameters with the
 # types of the architecture they were generated for (mach_vm_address_t and mach_vm_size_t on a 64-bit
@@ -115,6 +125,11 @@ list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-x86_64-
 # wrappers in mach/mach_vm.c call the i386 stubs with 64-bit arguments (vm_remap, vm_map). Each slice gets
 # its own header, <name>-<arch>-_internal.h, and <name>_internal.h picks the one of the slice being compiled.
 set(MIG_MULTIARCH ${DARLING_ARCHS})
+set(MIG_INTERNAL_ARCHS ${DARLING_ARCHS})
+if (DARLING_PPC)
+	list(APPEND MIG_MULTIARCH ppc)
+	list(APPEND MIG_INTERNAL_ARCHS ppc)
+endif ()
 set(MIG_USER_HEADER_SUFFIX "_internal.h")
 set(MIG_USER_SOURCE_SUFFIX "_unused_internal_user.c")
 set(MIG_SERVER_HEADER_SUFFIX "_unused_internal_server.h")
@@ -124,7 +139,7 @@ foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS_INTERNAL)
 	mig("${MIG_FILENAME}.defs")
 	set(MIG_INTERNAL_SELECTOR "")
 	set(MIG_INTERNAL_CONDITION "if")
-	foreach(MIG_ARCH IN LISTS DARLING_ARCHS)
+	foreach(MIG_ARCH IN LISTS MIG_INTERNAL_ARCHS)
 		list(APPEND syscall_mig_internal_headers "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-${MIG_ARCH}-_internal.h")
 		string(APPEND MIG_INTERNAL_SELECTOR "#${MIG_INTERNAL_CONDITION} defined(__${MIG_ARCH}__)\n#include \"${MIG_FILENAME}-${MIG_ARCH}-_internal.h\"\n")
 		set(MIG_INTERNAL_CONDITION "elif")
@@ -145,6 +160,10 @@ add_custom_target(libsyscall_generate_mig_headers
 	DEPENDS
 		${syscall_mig_headers}
 )
+
+if (DARLING_PPC)
+	add_custom_target(libsyscall_generate_mig_ppc_sources DEPENDS ${syscall_mig_sources_ppc})
+endif ()
 
 add_custom_target(libsyscall_generate_mig_internal_headers
 	DEPENDS
@@ -746,6 +765,46 @@ set(syscall_sources
 	bsdsyscalls/___writev_nocancel.S
 	bsdsyscalls/_writev.S
 )
+
+# The ppc slice of libsystem_kernel (opt-in, see cmake/darling_ppc.cmake) takes the BSD system call
+# stubs and the wrappers that need no MIG interface (the MIG interfaces and the Mach traps have no
+# ppc version yet), and is compiled with GCC, so the flags are handed up as options.
+if (DARLING_PPC)
+	set(libsyscall_ppc_sources ${syscall_sources} ${syscall_dynamic_sources})
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
+	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time), the kdebug trace
+	# and the function pointer table of libc (_libc_funcptr.c)
+	list(REMOVE_ITEM libsyscall_ppc_sources
+		bsdsyscalls/___kdebug_trace_string.S
+		bsdsyscalls/___ptrace.S
+		bsdsyscalls/custom.S
+		wrappers/__commpage_gettimeofday.c
+		wrappers/_libc_funcptr.c
+		wrappers/kdebug_trace.c
+		wrappers/mach_approximate_time.c
+		wrappers/mach_boottime.c
+		wrappers/mach_continuous_time.c
+		wrappers/thread_register_state.c)
+	set(libsyscall_ppc_abs_sources "")
+	foreach (source IN LISTS libsyscall_ppc_sources)
+		list(APPEND libsyscall_ppc_abs_sources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+	endforeach ()
+	list(APPEND libsyscall_ppc_abs_sources ${syscall_mig_sources_ppc})
+	set(libsyscall_ppc_sources "${libsyscall_ppc_abs_sources}" PARENT_SCOPE)
+	set(libsyscall_ppc_options
+		-D__DARWIN_UNIX03 -DPRIVATE=1 -D__DARWIN_C_LEVEL=20150101 "-D__XNU_PRIVATE_EXTERN="
+		-DIOKIT_ALL_IPC=1 -DIOKIT=1
+		-include "${CMAKE_CURRENT_SOURCE_DIR}/nolegacy.h"
+		-I${CMAKE_CURRENT_SOURCE_DIR}/wrappers -I${CMAKE_CURRENT_SOURCE_DIR}/mach
+		-I${CMAKE_CURRENT_SOURCE_DIR}/os -I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/libproc
+		-I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/spawn -I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/string
+		-I${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../osfmk -I${CMAKE_CURRENT_BINARY_DIR}
+		-I${CMAKE_BINARY_DIR}/src/external/darlingserver/include
+		-I${CMAKE_SOURCE_DIR}/src/external/darlingserver/include
+		-fno-stack-protector)
+	set(libsyscall_ppc_options "${libsyscall_ppc_options}" PARENT_SCOPE)
+endif ()
 
 set_source_files_properties(${syscall_legacy_sources} PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")
 set_source_files_properties(wrappers/legacy/select-pre1050.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -DSYSCALL_PRE1050")

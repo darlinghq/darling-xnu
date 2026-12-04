@@ -45,3 +45,9 @@ __SYSCALL(___thread_selfusage, thread_selfusage, 0)
 __SYSCALL(___thread_selfusage, thread_selfusage, 0)
 
 #endif
+
+#if defined(__ppc__)
+
+__SYSCALL(___thread_selfusage, thread_selfusage, 0)
+
+#endif
