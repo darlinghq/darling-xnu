@@ -4,6 +4,10 @@
 
 // Mirrors XNU abort_with_payload_internal() (kern_exit.c) for faults: EQFULL after 5 per process, else 0.
 // The diagnostic report XNU files is not generated; payload and reason string are never read.
+// Every call counts toward the five, as on macOS 26.7.3 and 10.14.4, where a call that is made while the report
+// of the previous one on the same thread is still being handled fails with EBUSY (and also counts). That timing
+// dependent answer is not emulated: no report is ever pending here.
+// Test: tests/src/os-fault-with-payload.c
 #define USER_FAULTS_PER_PROC 5
 
 static unsigned int user_faults;
