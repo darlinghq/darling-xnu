@@ -158,10 +158,12 @@ void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
 	__builtin_unreachable();
 }
 
+// Called once when a workqueue thread starts; reused threads call wqueue_entry_point_asm_jump directly.
 void wqueue_entry_point_wrapper(void* self, int thread_port, void* stackaddr,
 		void* item, int reuse, int nevents)
 {
 	sigexc_thread_setup();
+	set_thread_handles((uintptr_t) self);
 	wqueue_entry_point_asm_jump(self, thread_port, stackaddr, item, reuse, nevents);
 }
 
