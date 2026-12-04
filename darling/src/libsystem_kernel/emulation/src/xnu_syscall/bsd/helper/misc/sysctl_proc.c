@@ -110,6 +110,32 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 			nproc++;
 	}
 
+	// x86Sim: KERN_PROC_PID names one process, so only its /proc entry is read. Listing every process and keeping
+	// the one asked for cost two darlingserver calls and three file reads per process: 1.7-2.6 ms with ~80
+	// processes, where Apple's simulator takes 79 us. UIKit asks (_UIKitProcessIsBeingDebugged) each time a layout
+	// breaks a constraint, which the keyboard's keyplane change does on every key that flips the shift state.
+	if (what == KERN_PROC_PID)
+	{
+		if (flag > 0)
+		{
+			char name[16];
+			__simple_sprintf(name, "%d", flag);
+			struct kinfo_proc_chain* cur = load_proc(name, what, flag);
+			if (cur != NULL)
+			{
+				nproc++;
+				cur->next = NULL;
+				if (last != NULL)
+					last->next = cur;
+				else
+					first = cur;
+				last = cur;
+			}
+		}
+		fd = -1;
+		goto done;
+	}
+
 	fd = sys_open_nocancel("/proc", BSD_O_RDONLY | BSD_O_DIRECTORY, 0);
 	if (fd >= 0)
 	{
@@ -159,17 +185,11 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 				continue;
 			}
 
-			int pid = __simple_atoi(dent->d_name, NULL);
-			bool is_64_bit;
-			if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0)
-			{
-				pos += dent->d_reclen;
-				continue;
-			}
-
 			// Avoid loading process info unless really needed
 			if (what != KERN_PROC_ALL || *buflen > 0)
 			{
+				// x86Sim: load_proc asks darlingserver whether the pid is one of its processes; asking here too
+				// doubled the calls
 				cur = load_proc(dent->d_name, what, flag);
 
 				if (cur != NULL)
@@ -185,13 +205,18 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 				}
 			}
 			else
-				nproc++;
+			{
+				bool is_64_bit;
+				if (dserver_rpc_task_is_64_bit(__simple_atoi(dent->d_name, NULL), &is_64_bit) >= 0)
+					nproc++;
+			}
 
 			pos += dent->d_reclen;
 		}
 		ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep);
 	}
 
+done:
 	if (out == NULL)
 	{
 		// XNU's size probe has KERN_PROCSLOP (5 * sizeof(struct kinfo_proc)) of headroom for every KERN_PROC query,
@@ -223,7 +248,8 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 	}
 
 	free_chain(first);
-	close_internal(fd);
+	if (fd >= 0)
+		close_internal(fd);
 
 	// __simple_printf("sysctl_proc returning %d, len %d\n", ret, *buflen);
 	return ret;
@@ -366,34 +392,42 @@ void darling_process_uidgid(int pid, int* uid, int* gid)
 
 bool proc_start_time(uint64_t starttime, uint64_t* sec, uint64_t* usec)
 {
-	struct rdline_buffer rbuf;
-	int statfd = sys_open_nocancel("/proc/stat", BSD_O_RDONLY, 0);
+	// x86Sim: the host's boot time does not change: /proc/stat is read once per process, not once per process
+	// listed (it was the most-opened file of an app typing into a text field, ~75 opens per key)
+	static uint64_t btime, ticks_per_sec;
 
-	if (statfd < 0)
-		return false;
-
-	_readline_init(&rbuf);
-
-	uint64_t btime;
-	const char* line = NULL;
-
-	while ((line = _readline(statfd, &rbuf)) != NULL)
+	if (__atomic_load_n(&btime, __ATOMIC_ACQUIRE) == 0)
 	{
-		if (strncmp(line, "btime ", 6) == 0)
+		struct rdline_buffer rbuf;
+		int statfd = sys_open_nocancel("/proc/stat", BSD_O_RDONLY, 0);
+
+		if (statfd < 0)
+			return false;
+
+		_readline_init(&rbuf);
+
+		uint64_t found = 0;
+		const char* line = NULL;
+
+		while ((line = _readline(statfd, &rbuf)) != NULL)
 		{
-			line += 6;
-			btime = __simple_atoi(line, NULL);
-			break;
+			if (strncmp(line, "btime ", 6) == 0)
+			{
+				found = __simple_atoi(line + 6, NULL);
+				break;
+			}
 		}
+
+		close_internal(statfd);
+
+		// if we see `line == NULL`, we didn't break out early, so we didn't see "btime"
+		if (line == NULL)
+			return false;
+
+		ticks_per_sec = native_sysconf(_SC_CLK_TCK);
+		__atomic_store_n(&btime, found, __ATOMIC_RELEASE);
 	}
 
-	close_internal(statfd);
-
-	// if we see `line == NULL`, we didn't break out early, so we didn't see "btime"
-	if (line == NULL)
-		return false;
-
-	long ticks_per_sec = native_sysconf(_SC_CLK_TCK);
 	*sec = btime + starttime / ticks_per_sec;
 	*usec = (starttime % ticks_per_sec) * 1000000 / ticks_per_sec;
 	return true;
