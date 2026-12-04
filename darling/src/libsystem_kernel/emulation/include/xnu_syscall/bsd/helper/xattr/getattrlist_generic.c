@@ -25,7 +25,6 @@
 	0x00000008 | 0x00000200 | 0x00000400 | 0x00000800 | 0x00001000 | \
 	0x00008000 | 0x00010000 | 0x00020000 | 0x00040000 | \
 	0x00200000 | 0x02000000 | 0x08000000)
-#define COMMON_LEGACY_SUPPORTED (ATTR_CMN_FNDRINFO | ATTR_CMN_OBJTAG | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE)
 // bsd/sys/attr.h. ATTR_VOL_VALIDMASK is 0xF0FFFFFF; the bits between 0x00800000 and 0x10000000 are not attributes.
 #define ATTR_VOL_FSTYPE 0x00000001
 #define ATTR_VOL_MOUNTPOINT 0x00001000
@@ -473,15 +472,16 @@ static int attribute_validate_request_for_kind(struct xnu_attrlist* alist, unsig
 	if (packInvalidAttributes && !returnSupportedAttributes)
 		return -EINVAL;
 
-	if (!returnSupportedAttributes && (alist->commonattr & COMMON_LEGACY_SUPPORTED) != alist->commonattr)
+	uint32_t forkSupported = (options & FSOPT_ATTR_CMN_EXTENDED) ? EXTENDED_SUPPORTED : FORK_SUPPORTED;
+	if (!returnSupportedAttributes && (alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
 		return -ENOTSUP;
 	if (!returnSupportedAttributes && (alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && is_dir != 0 && (alist->dirattr & DIR_SUPPORTED) != alist->dirattr)
+	if (!returnSupportedAttributes && is_dir != 0 && (alist->dirattr & DIR_SUPPORTED_ALL) != alist->dirattr)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && is_dir != 1 && (alist->fileattr & FILE_SUPPORTED) != alist->fileattr)
+	if (!returnSupportedAttributes && is_dir != 1 && (alist->fileattr & FILE_SUPPORTED_ALL) != alist->fileattr)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && !alist->volattr && (alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
+	if (!returnSupportedAttributes && !alist->volattr && (alist->forkattr & forkSupported) != alist->forkattr)
 		return -ENOTSUP;
 
 	return 0;
@@ -728,64 +728,42 @@ int bulk)
 			return rv;
 	}
 
-	packedCommon = packInvalidAttributes ? alist->commonattr :
+	int reserveAllRequested = packInvalidAttributes || !returnSupportedAttributes;
+	packedCommon = reserveAllRequested ? alist->commonattr :
 		(alist->commonattr & (availableCommon | ATTR_CMN_RETURNED_ATTRS));
-	packedDir = packInvalidAttributes ? alist->dirattr : (alist->dirattr & availableDir);
-	packedFile = packInvalidAttributes ? alist->fileattr : (alist->fileattr & FILE_SUPPORTED_ALL);
+	packedDir = reserveAllRequested ? alist->dirattr : (alist->dirattr & availableDir);
+	packedFile = reserveAllRequested ? alist->fileattr : (alist->fileattr & FILE_SUPPORTED_ALL);
 	// File and directory groups are mutually exclusive for a concrete object,
 	// including when unsupported attributes within that group are packed.
 	if (S_ISDIR(fileStat.st_mode))
 		packedFile = 0;
 	else
 		packedDir = 0;
-	packedExtended = packInvalidAttributes ? alist->forkattr : (alist->forkattr & EXTENDED_SUPPORTED);
-	packedVolume = packInvalidAttributes ? alist->volattr : (alist->volattr & VOLUME_SUPPORTED);
+	packedExtended = alist->volattr ? 0 :
+		(reserveAllRequested ? alist->forkattr : (alist->forkattr & EXTENDED_SUPPORTED));
+	packedVolume = reserveAllRequested ? alist->volattr : (alist->volattr & VOLUME_SUPPORTED);
 	volume.device = fileStat.st_dev;
 
-	if (packInvalidAttributes || returnSupportedAttributes) {
-		// The fixed-size part has room for every requested attribute of the
-		// object's kind, also for one that is not returned; returned ones
-		// are packed from the start and the unused room stays at the end.
-		// (The attribute group that does not apply to the object, file or
-		// directory, gets no room.)
-		uint32_t reservedCommon = alist->volattr ? packedCommon : alist->commonattr;
-		uint32_t reservedDir = S_ISDIR(fileStat.st_mode) ? alist->dirattr : 0;
-		uint32_t reservedFile = S_ISDIR(fileStat.st_mode) ? 0 : alist->fileattr;
-		spaceNeeded += packed_width(reservedCommon, common_attr_widths);
-		spaceNeeded += packed_width(reservedDir, dir_attr_widths);
-		spaceNeeded += packed_width(reservedFile, file_attr_widths);
-		spaceNeeded += packed_width(alist->forkattr, extended_attr_widths);
-		if (packedCommon & 0x00000001)
-			variableSize += (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
-		if (packedCommon & 0x08000000) {
-			variableSize += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
-		}
-		variableSize += volume_strings_size(packedVolume, &volume);
-		spaceNeeded += variableSize;
-	}
+	// The fixed-size part has room for every requested attribute of the
+	// object's kind, also for one that is not returned; returned ones
+	// are packed from the start and the unused room stays at the end.
+	// (The attribute group that does not apply to the object, file or
+	// directory, gets no room.)
+	uint32_t reservedCommon = alist->volattr ? packedCommon : alist->commonattr;
+	uint32_t reservedDir = S_ISDIR(fileStat.st_mode) ? alist->dirattr : 0;
+	uint32_t reservedFile = S_ISDIR(fileStat.st_mode) ? 0 : alist->fileattr;
+	uint32_t reservedFork = alist->volattr ? 0 : alist->forkattr;
+	spaceNeeded += packed_width(reservedCommon, common_attr_widths);
+	spaceNeeded += packed_width(reservedDir, dir_attr_widths);
+	spaceNeeded += packed_width(reservedFile, file_attr_widths);
+	spaceNeeded += packed_width(reservedFork, extended_attr_widths);
+	if (packedCommon & 0x00000001)
+		variableSize += (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
+	if (packedCommon & 0x08000000)
+		variableSize += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
+	variableSize += volume_strings_size(packedVolume, &volume);
+	spaceNeeded += variableSize;
 	spaceNeeded += packed_width(packedVolume, volume_attr_widths);
-
-	if (!packInvalidAttributes && !returnSupportedAttributes) {
-		if (alist->commonattr & ATTR_CMN_NAME) {
-			spaceNeeded += 8;
-			variableSize = (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
-			spaceNeeded += variableSize;
-		}
-		if (alist->commonattr & ATTR_CMN_OBJTYPE) spaceNeeded += 4;
-		if (alist->commonattr & ATTR_CMN_OBJTAG)
-			spaceNeeded += sizeof(uint32_t); // fsobj_tag_t
-		if (alist->commonattr & ATTR_CMN_FNDRINFO)
-			spaceNeeded += 32;
-		if (packedDir & ATTR_DIR_ENTRYCOUNT)
-			spaceNeeded += sizeof(uint32_t);
-		if (packedFile & ATTR_FILE_RSRCLENGTH)
-			spaceNeeded += sizeof(int64_t);
-		{
-			__SIZE_TYPE__ stringsSize = volume_strings_size(packedVolume, &volume);
-			variableSize += stringsSize;
-			spaceNeeded += stringsSize;
-		}
-	}
 
 	// Only a buffer too small for the length field is an error. A larger
 	// buffer that cannot hold everything gets the leading part of the
@@ -797,35 +775,27 @@ int bulk)
 	ourBuffer = (char*) __builtin_alloca(spaceNeeded);
 	memset(ourBuffer, 0, spaceNeeded);
 	next = ourBuffer + 4;
-	if (!returnSupportedAttributes && (alist->commonattr & ATTR_CMN_NAME)) {
-		((int32_t*)next)[0] = (ourBuffer + fixedSize) - next;
-		((uint32_t*)next)[1] = itemNameLength;
-		memcpy(ourBuffer + fixedSize, itemName, itemNameLength - 1);
-		next += 8;
-	}
-	if (!returnSupportedAttributes && (alist->commonattr & ATTR_CMN_OBJTYPE)) {
-		*((uint32_t*)next) = alist->volattr ? 0 : linux_mode_to_vtype(fileStat.st_mode);
-		next += 4;
-	}
-
-	if (packInvalidAttributes || returnSupportedAttributes) {
-		char* variable = ourBuffer + fixedSize;
-		uint32_t* returned = (uint32_t*)next;
+	char* variable = ourBuffer + fixedSize;
+	uint32_t* returned = NULL;
+	if (returnSupportedAttributes) {
+		returned = (uint32_t*)next;
 		returned[0] = (alist->commonattr & availableCommon) | ATTR_CMN_RETURNED_ATTRS;
 		// ATTR_VOL_INFO only says that volume attributes are asked for: macOS 26.7.3 does not return it
 		returned[1] = alist->volattr & VOLUME_SUPPORTED & ~ATTR_VOL_INFO;
 		returned[2] = packedDir & availableDir;
 		returned[3] = packedFile & FILE_SUPPORTED_ALL;
-		returned[4] = alist->forkattr & EXTENDED_SUPPORTED;
+		returned[4] = alist->volattr ? 0 : (alist->forkattr & EXTENDED_SUPPORTED);
 		next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT;
-		// ERROR is ordered immediately after RETURNED_ATTRS, not by bit value.
-		// Successful ordinary records may omit it; PACK_INVAL reserves it.
-		if (packedCommon & ATTR_CMN_ERROR) {
-			uint32_t error = 0;
-			memcpy(next, &error, sizeof(error));
-			next += sizeof(error);
+	}
+	// ERROR is ordered immediately after RETURNED_ATTRS, not by bit value.
+	// Successful ordinary records may omit it; PACK_INVAL reserves it.
+	if (packedCommon & ATTR_CMN_ERROR) {
+		uint32_t error = 0;
+		memcpy(next, &error, sizeof(error));
+		next += sizeof(error);
+		if (returned)
 			returned[0] |= ATTR_CMN_ERROR;
-		}
+	}
 		for (const struct attr_width* width = common_attr_widths; width->bit != 0; ++width) {
 			if (!(packedCommon & width->bit))
 				continue;
@@ -857,21 +827,22 @@ int bulk)
 			} else if (width->bit == 0x00001000) {
 				pack_time(next, fileStat.st_atime, fileStat.st_atime_nsec);
 			} else if (width->bit == ATTR_CMN_FNDRINFO) {
-#if HAS_PATH
+	#if HAS_PATH
 				rv = (options & FSOPT_NOFOLLOW) ?
 					LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_FINDER_INFO, next, 32) :
 					LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32);
-#else
+	#else
 				rv = attribute_fd_finder_info(fd, alist->volattr != 0, next);
-#endif
+	#endif
 				if (rv < 0)
 					memset(next, 0, 32);
-				// getattrlist() leaves an all-zero (or missing) FinderInfo out
-				// of the returned attributes and packs the attributes after it
-				// in its place; its 32 bytes stay reserved, unused, at the end
-				// of the fixed-size part. getattrlistbulk() and
-				// FSOPT_PACK_INVAL_ATTRS always return and pack it in place.
-				if (!bulk && !packInvalidAttributes && attribute_is_zero(next, 32)) {
+				// getattrlist() with ATTR_CMN_RETURNED_ATTRS leaves an all-zero
+				// (or missing) FinderInfo out of the returned attributes and packs
+				// the attributes after it in its place; its 32 bytes stay reserved,
+				// unused, at the end of the fixed-size part. getattrlistbulk(),
+				// FSOPT_PACK_INVAL_ATTRS, and calls without ATTR_CMN_RETURNED_ATTRS
+				// always pack the 32 bytes in place.
+				if (returnSupportedAttributes && !bulk && !packInvalidAttributes && attribute_is_zero(next, 32)) {
 					memset(next, 0, 32);
 					returned[0] &= ~ATTR_CMN_FNDRINFO;
 					continue;
@@ -938,13 +909,13 @@ int bulk)
 			} else if (width->bit == 0x00000400) {
 				pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
 			} else if (width->bit == ATTR_FILE_RSRCLENGTH) {
-#if HAS_PATH
+	#if HAS_PATH
 				rv = (options & FSOPT_NOFOLLOW) ?
 					LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
 					LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
-#else
+	#else
 				rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
-#endif
+	#endif
 				int64_t length = rv < 0 ? 0 : rv;
 				memcpy(next, &length, sizeof(length));
 			} else if (width->bit == 0x00002000) {
@@ -965,67 +936,6 @@ int bulk)
 				pack_uint64(next, 0);
 			next += width->width;
 		}
-		goto attributes_packed;
-	}
-
-	if (returnSupportedAttributes) {
-		uint32_t* returned = (uint32_t*)next;
-		returned[0] = (alist->commonattr & COMMON_SUPPORTED) | ATTR_CMN_RETURNED_ATTRS;
-		// ATTR_VOL_INFO only says that volume attributes are asked for: macOS 26.7.3 does not return it
-		returned[1] = alist->volattr & VOLUME_SUPPORTED & ~ATTR_VOL_INFO;
-		returned[2] = alist->dirattr & DIR_SUPPORTED;
-		returned[3] = alist->fileattr & FILE_SUPPORTED;
-		returned[4] = alist->forkattr & FORK_SUPPORTED;
-		next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT;
-	}
-
-	if (alist->commonattr & ATTR_CMN_OBJTAG) {
-		// pretend we're always on HFS
-		*((uint32_t*)next) = VT_HFS;
-		next += 4;
-	}
-
-	if (alist->commonattr & ATTR_CMN_FNDRINFO)
-	{
-#if HAS_PATH
-		rv = (options & FSOPT_NOFOLLOW) ?
-			LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_FINDER_INFO, next, 32) :
-			LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32);
-#else
-		rv = attribute_fd_finder_info(fd, alist->volattr != 0, next);
-#endif
-		if (rv < 0)
-			memset(next, 0, 32);
-		next += 32;
-	}
-	if (packedVolume) {
-		// the text of the strings follows the common name's, if there is any
-		char* variable = ourBuffer + fixedSize;
-		if (alist->commonattr & ATTR_CMN_NAME)
-			variable += (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
-		next = volume_pack(packedVolume, &volume, next, &variable);
-	}
-	if (packedDir & ATTR_DIR_ENTRYCOUNT) {
-		memcpy(next, &directoryCount, sizeof(directoryCount));
-		next += sizeof(directoryCount);
-	}
-
-	if (packedFile & ATTR_FILE_RSRCLENGTH)
-	{
-#if HAS_PATH
-		rv = (options & FSOPT_NOFOLLOW) ?
-			LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
-			LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
-#else
-		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
-#endif
-		int64_t length = rv < 0 ? 0 : rv;
-		memcpy(next, &length, sizeof(length));
-		next += sizeof(int64_t);
-	}
-
-attributes_packed:
-
 	*((uint32_t*)ourBuffer) = spaceNeeded;
 
 	memcpy(attributeBuffer, ourBuffer, min(bufferSize, spaceNeeded));
