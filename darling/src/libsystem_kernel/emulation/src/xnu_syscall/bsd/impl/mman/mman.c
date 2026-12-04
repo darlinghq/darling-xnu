@@ -155,11 +155,31 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
 	return ret;
 }
 
+#ifndef __NR_mlock2
+#if defined(__x86_64__)
+#define __NR_mlock2 325
+#elif defined(__i386__)
+#define __NR_mlock2 376
+#elif defined(__aarch64__)
+#define __NR_mlock2 284
+#endif
+#endif
+#define LINUX_MLOCK_ONFAULT 1
+
 long sys_mlock(void* addr, unsigned long len)
 {
 	int ret;
 
 	ret = LINUX_SYSCALL2(__NR_mlock, addr, len);
+	/* Linux mlock() populates the range and fails with ENOMEM on pages it
+	 * cannot fault in, such as PROT_NONE pages or a guard page in the span;
+	 * macOS 26.7.3 and 10.14.4 lock such a range (the pages are allocated, so
+	 * ENOMEM does not apply). Lock-on-fault locks the same range without
+	 * populating it. An unmapped range and the RLIMIT_MEMLOCK limit still fail
+	 * with ENOMEM through mlock2 as well.
+	 * Test: darling/tests/mlock-no-access-pages.c */
+	if (ret == -LINUX_ENOMEM)
+		ret = LINUX_SYSCALL3(__NR_mlock2, addr, len, LINUX_MLOCK_ONFAULT);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 
