@@ -313,6 +313,269 @@ static void test_directory_and_symlink(const char *dir, const char *file_path, c
 	CHECK(getattrlist(link_path, &list, &sym_reply, sizeof(sym_reply), FSOPT_NOFOLLOW) == 0);
 	CHECK(sym_reply.objtype == VLNK);
 	CHECK(sym_reply.fileid == (uint64_t)lst.st_ino);
+
+	struct stat fst;
+	CHECK(stat(file_path, &fst) == 0);
+	memset(&sym_reply, 0, sizeof(sym_reply));
+	CHECK(getattrlist(link_path, &list, &sym_reply, sizeof(sym_reply), 0) == 0);
+	CHECK(sym_reply.objtype == VREG);
+	CHECK(sym_reply.fileid == (uint64_t)fst.st_ino);
+
+	// Dangling symlink with FSOPT_NOFOLLOW succeeds, without FSOPT_NOFOLLOW returns ENOENT
+	char broken_path[512];
+	snprintf(broken_path, sizeof(broken_path), "%s/broken.link", dir);
+	CHECK(symlink("nonexistent-target", broken_path) == 0);
+	struct stat blst;
+	CHECK(lstat(broken_path, &blst) == 0);
+	memset(&sym_reply, 0, sizeof(sym_reply));
+	CHECK(getattrlist(broken_path, &list, &sym_reply, sizeof(sym_reply), FSOPT_NOFOLLOW) == 0);
+	CHECK(sym_reply.objtype == VLNK);
+	CHECK(sym_reply.fileid == (uint64_t)blst.st_ino);
+	errno = 0;
+	CHECK(getattrlist(broken_path, &list, &sym_reply, sizeof(sym_reply), 0) == -1);
+	CHECK(errno == ENOENT);
+	unlink(broken_path);
+
+	// Cross-type fileattr unsupported bit on a directory must be ignored
+	struct attrlist cross_dir = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_OBJTYPE,
+		.dirattr = ATTR_DIR_ENTRYCOUNT,
+		.fileattr = ATTR_FILE_ALLOCSIZE,
+	};
+	struct {
+		uint32_t length;
+		uint32_t objtype;
+		uint32_t entrycount;
+	} __attribute__((packed)) cross_dir_reply;
+	memset(&cross_dir_reply, 0, sizeof(cross_dir_reply));
+	CHECK(getattrlist(dir, &cross_dir, &cross_dir_reply, sizeof(cross_dir_reply), 0) == 0);
+	CHECK(cross_dir_reply.length == sizeof(cross_dir_reply));
+	CHECK(cross_dir_reply.objtype == VDIR);
+	CHECK(cross_dir_reply.entrycount == 2);
+
+	// ATTR_CMN_NAME on "/" must return "/" rather than a host prefix basename
+	struct attrlist root_name_list = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_NAME,
+	};
+	struct {
+		uint32_t length;
+		attrreference_t name;
+		char data[256];
+	} __attribute__((packed)) root_name_reply;
+	memset(&root_name_reply, 0, sizeof(root_name_reply));
+	CHECK(getattrlist("/", &root_name_list, &root_name_reply, sizeof(root_name_reply), 0) == 0);
+	if (root_name_reply.name.attr_length > 0 && root_name_reply.name.attr_dataoffset >= (int32_t)sizeof(attrreference_t)) {
+		const char *rname = (const char *)&root_name_reply.name + root_name_reply.name.attr_dataoffset;
+		CHECK(strcmp(rname, "/") == 0);
+	} else {
+		CHECK(0);
+	}
+}
+
+static void test_errors(const char *dir, const char *file_path)
+{
+	char missing[512];
+	snprintf(missing, sizeof(missing), "%s/does-not-exist", dir);
+
+	uint8_t buf[256];
+	struct attrlist list = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID,
+		.fileattr = ATTR_FILE_LINKCOUNT,
+	};
+	errno = 0;
+	CHECK(getattrlist(missing, &list, buf, sizeof(buf), FSOPT_NOFOLLOW) == -1);
+	CHECK(errno == ENOENT);
+
+	// Missing path with unsupported bit must still report ENOENT, not ENOTSUP
+	struct attrlist unsup = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_OBJID,
+	};
+	errno = 0;
+	CHECK(getattrlist(missing, &unsup, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == ENOENT);
+
+	// Unsupported bits on an existing path must report ENOTSUP
+	errno = 0;
+	CHECK(getattrlist(file_path, &unsup, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == ENOTSUP);
+
+	struct attrlist unsup_file = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.fileattr = ATTR_FILE_ALLOCSIZE,
+	};
+	errno = 0;
+	CHECK(getattrlist(file_path, &unsup_file, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == ENOTSUP);
+
+	struct attrlist unsup_ext = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.forkattr = ATTR_CMNEXT_RELPATH,
+	};
+	errno = 0;
+	CHECK(getattrlist(file_path, &unsup_ext, buf, sizeof(buf), FSOPT_ATTR_CMN_EXTENDED) == -1);
+	CHECK(errno == ENOTSUP);
+
+	// Invalid request errors
+	errno = 0;
+	CHECK(getattrlist(file_path, &unsup_ext, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == EINVAL);
+
+	errno = 0;
+	CHECK(getattrlist(file_path, &list, buf, sizeof(buf), FSOPT_PACK_INVAL_ATTRS) == -1);
+	CHECK(errno == EINVAL);
+
+	struct attrlist bad_count = { .bitmapcount = 4, .commonattr = ATTR_CMN_OBJTYPE };
+	errno = 0;
+	CHECK(getattrlist(file_path, &bad_count, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == EINVAL);
+
+	struct attrlist bad_vol = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_FILEID,
+		.volattr = ATTR_VOL_INFO | ATTR_VOL_NAME,
+	};
+	errno = 0;
+	CHECK(getattrlist(file_path, &bad_vol, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == EINVAL);
+
+	// Bad fd for fgetattrlist
+	errno = 0;
+	CHECK(fgetattrlist(-1, &list, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == EBADF);
+
+	// Buffer too small for length field
+	errno = 0;
+	CHECK(getattrlist(file_path, &list, buf, 3, 0) == -1);
+	CHECK(errno == ERANGE);
+
+	errno = 0;
+	CHECK(getattrlist(file_path, NULL, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == EFAULT);
+
+	errno = 0;
+	CHECK(getattrlist(NULL, &list, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == EFAULT);
+
+	// Missing path with getattrlistat and with volattr must return ENOENT
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+	CHECK(dfd >= 0);
+	if (dfd >= 0) {
+		errno = 0;
+		CHECK(getattrlistat(dfd, "does-not-exist", &unsup, buf, sizeof(buf), 0) == -1);
+		CHECK(errno == ENOENT);
+		close(dfd);
+	}
+	struct attrlist vol_missing = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.volattr = ATTR_VOL_INFO | ATTR_VOL_NAME,
+	};
+	errno = 0;
+	CHECK(getattrlist(missing, &vol_missing, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == ENOENT);
+
+	// Overlong path must fail with ENAMETOOLONG rather than overflowing
+	char overlong[4100];
+	memset(overlong, 'a', sizeof(overlong) - 1);
+	overlong[0] = '/';
+	overlong[sizeof(overlong) - 1] = '\0';
+	errno = 0;
+	CHECK(getattrlist(overlong, &list, buf, sizeof(buf), 0) == -1);
+	CHECK(errno == ENAMETOOLONG);
+}
+
+static void test_returned_truncation_volume_and_bulk(const char *dir, const char *file_path, const char *file_name)
+{
+	struct stat st;
+	CHECK(stat(file_path, &st) == 0);
+
+	// 1. Truncated buffer (8 bytes) without ATTR_CMN_RETURNED_ATTRS
+	struct attrlist list = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID,
+		.fileattr = ATTR_FILE_LINKCOUNT,
+	};
+	uint8_t small_buf[16];
+	memset(small_buf, 0xdd, sizeof(small_buf));
+	CHECK(getattrlist(file_path, &list, small_buf, 8, 0) == 0);
+	uint32_t full_len = 0, first_val = 0;
+	memcpy(&full_len, small_buf, 4);
+	memcpy(&first_val, small_buf + 4, 4);
+	CHECK(full_len == sizeof(struct fileid_reply));
+	CHECK(first_val == VREG);
+	CHECK(small_buf[8] == 0xdd);
+
+	// 2. ATTR_CMN_RETURNED_ATTRS still omits all-zero FinderInfo without FSOPT_PACK_INVAL_ATTRS
+	struct attrlist ret_fi_list = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OBJTYPE | ATTR_CMN_FNDRINFO | ATTR_CMN_ACCESSMASK,
+	};
+	struct {
+		uint32_t length;
+		attribute_set_t returned;
+		uint32_t objtype;
+		uint32_t accessmask;
+		uint8_t pad[32];
+	} __attribute__((packed)) ret_fi_reply;
+	memset(&ret_fi_reply, 0, sizeof(ret_fi_reply));
+	CHECK(getattrlist(file_path, &ret_fi_list, &ret_fi_reply, sizeof(ret_fi_reply), 0) == 0);
+	CHECK(ret_fi_reply.length == sizeof(ret_fi_reply));
+	CHECK(ret_fi_reply.returned.commonattr == (ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK));
+	CHECK(ret_fi_reply.objtype == VREG);
+	CHECK(ret_fi_reply.accessmask == (uint32_t)st.st_mode);
+
+	// 3. Volume + common OBJTYPE without ATTR_CMN_RETURNED_ATTRS (OBJTYPE packs 0 = VNON)
+	struct attrlist vol_list = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_OBJTYPE,
+		.volattr = ATTR_VOL_INFO | ATTR_VOL_NAME,
+	};
+	struct {
+		uint32_t length;
+		uint32_t objtype;
+		attrreference_t volname;
+		char data[1024];
+	} __attribute__((packed)) vol_reply;
+	memset(&vol_reply, 0xaa, sizeof(vol_reply));
+	CHECK(getattrlist("/", &vol_list, &vol_reply, sizeof(vol_reply), 0) == 0);
+	CHECK(vol_reply.objtype == 0);
+	CHECK(vol_reply.volname.attr_length > 1);
+
+	// 4. getattrlistbulk still succeeds
+	int dir_fd = open(dir, O_RDONLY | O_DIRECTORY);
+	CHECK(dir_fd >= 0);
+	if (dir_fd >= 0) {
+		struct attrlist bulk_list = {
+			.bitmapcount = ATTR_BIT_MAP_COUNT,
+			.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID,
+			.fileattr = ATTR_FILE_LINKCOUNT,
+		};
+		char bulk_buf[2048];
+		int n = getattrlistbulk(dir_fd, &bulk_list, bulk_buf, sizeof(bulk_buf), 0);
+		CHECK(n == 2);
+		int saw_file = 0;
+		char *cur = bulk_buf;
+		for (int i = 0; i < n; i++) {
+			uint32_t rec_len = 0;
+			attribute_set_t ret_set;
+			attrreference_t name_ref;
+			memcpy(&rec_len, cur, 4);
+			memcpy(&ret_set, cur + 4, sizeof(ret_set));
+			memcpy(&name_ref, cur + 24, sizeof(name_ref));
+			const char *name = cur + 24 + name_ref.attr_dataoffset;
+			if (strcmp(name, file_name) == 0) {
+				saw_file = 1;
+				CHECK(ret_set.commonattr == (ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID));
+				CHECK(ret_set.fileattr == ATTR_FILE_LINKCOUNT);
+			}
+			cur += rec_len;
+		}
+		CHECK(saw_file);
+		close(dir_fd);
+	}
 }
 
 int main(void)
@@ -336,6 +599,9 @@ int main(void)
 		close(fd);
 	}
 	CHECK(symlink("sample.txt", link_path) == 0);
+
+	test_regular_file(dir, file_path, "sample.txt");
+	test_directory_and_symlink(dir, file_path, link_path);
 	test_errors(dir, file_path);
 	test_returned_truncation_volume_and_bulk(dir, file_path, "sample.txt");
 
