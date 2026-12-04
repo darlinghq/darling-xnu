@@ -30,7 +30,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdarg.h>
-#if __has_include(<xpc/xpc.h>)
+/* xpc needs Blocks (and dispatch), which not every slice has */
+#if __BLOCKS__ && __has_include(<xpc/xpc.h>)
 #include <xpc/xpc.h>
 #else
 typedef void *xpc_object_t;
@@ -50,8 +51,8 @@ extern struct mach_header __dso_handle;
 
 OS_ALWAYS_INLINE
 static inline void
-_os_trace_verify_printf(const char *msg, ...)
 __attribute__((format(printf, 1, 2)))
+_os_trace_verify_printf(const char *msg, ...)
 {
 #pragma unused(msg)
 }
@@ -618,7 +619,12 @@ __attribute__((format(printf, 1, 2)))
  * tests or provide other introspection services. No assumptions are made about
  * the format or structure of the data.
  */
+#if __BLOCKS__
 typedef void (^os_trace_payload_t)(xpc_object_t xdict);
+#else
+/* a block is passed as a pointer; without Blocks the parameter is a placeholder that is always NULL */
+typedef void *os_trace_payload_t;
+#endif
 
 #pragma mark - function declarations
 
@@ -810,7 +816,7 @@ os_trace_debug_enabled(void);
     OS_TRACE_CALL(format, _m, OS_TRACE_TYPE_FAULT, ##__VA_ARGS__);                      \
 })
 
-#if __has_include(<xpc/xpc.h>)
+#if __BLOCKS__ && __has_include(<xpc/xpc.h>)
 /*!
  * @function os_trace_with_payload
  *
@@ -869,7 +875,7 @@ os_trace_debug_enabled(void);
     OS_CONCAT(_os_trace_with_payload, OS_COUNT_ARGS(__VA_ARGS__))(format, _m, OS_TRACE_TYPE_FAULT, ##__VA_ARGS__);  \
 })
 
-#endif // __has_include(<xpc/xpc.h>)
+#endif // __BLOCKS__ && __has_include(<xpc/xpc.h>)
 
 // TODO: change this once we have compiler support
 __OSX_AVAILABLE_STARTING(__MAC_10_12, __IPHONE_10_0)
