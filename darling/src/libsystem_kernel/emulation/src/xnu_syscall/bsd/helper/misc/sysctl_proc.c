@@ -51,6 +51,7 @@ extern char *strrchr(const char *str, int ch);
 // Like on macOS, the kernel (kernel_task, pid 0) is among the processes the kern.proc sysctls list.
 // It is owned by root and is its own parent and process group. The server that stands for it
 // is not a process of the guest, so there is nothing in /proc to read it from.
+static bool proc_is_zombie(const char* name);
 static bool kernel_proc_matches(int what, int flag)
 {
 	switch (what)
@@ -161,7 +162,7 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 
 			int pid = __simple_atoi(dent->d_name, NULL);
 			bool is_64_bit;
-			if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0)
+			if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0 && !proc_is_zombie(dent->d_name))
 			{
 				pos += dent->d_reclen;
 				continue;
@@ -399,6 +400,18 @@ bool proc_start_time(uint64_t starttime, uint64_t* sec, uint64_t* usec)
 	return true;
 }
 
+static bool proc_is_zombie(const char* name)
+{
+	char path[56];
+	char stat[1024];
+	__simple_sprintf(path, "/proc/%s/stat", name);
+	if (!read_string(path, stat, sizeof(stat)))
+		return false;
+	// (pid, the name in parentheses, which may hold parentheses and spaces of its own, then the state)
+	const char* end = strrchr(stat, ')');
+	return end != NULL && end[1] == ' ' && end[2] == 'Z';
+}
+
 static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
 {
 	char path[56];
@@ -417,7 +430,9 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
 
 	bool is_64_bit;
 	if (dserver_rpc_task_is_64_bit(kinfo->kinfo.kp_proc.p_pid, &is_64_bit) < 0) {
-		goto retnull;
+		if (!proc_is_zombie(name))
+			goto retnull;
+		is_64_bit = true;
 	}
 	if (is_64_bit)
 		kinfo->kinfo.kp_proc.p_flag |= P_LP64;
