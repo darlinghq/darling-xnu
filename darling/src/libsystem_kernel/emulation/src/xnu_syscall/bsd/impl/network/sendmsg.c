@@ -34,6 +34,7 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
 static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int flags, bool cancelable)
 {
 	int ret, linux_flags;
+	int dir_fd = -1;
 	struct linux_msghdr lmsg;
 	void* heap_control = NULL;
 	char stack_control[SENDMSG_STACK_CONTROL] __attribute__((aligned(sizeof(size_t))));
@@ -48,7 +49,7 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 			return -EINVAL;
 
 		saddr = __builtin_alloca(sockaddr_fixup_size_from_bsd(msg->msg_name, msg->msg_namelen));
-		ret = sockaddr_fixup_from_bsd(saddr, msg->msg_name, msg->msg_namelen);
+		ret = sockaddr_fixup_from_bsd_for_call(saddr, msg->msg_name, msg->msg_namelen, &dir_fd);
 		if (ret < 0)
 			return ret;
 
@@ -70,8 +71,10 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 	if (msg->msg_control != NULL)
 	{
 		long size = cmsg_bsd_to_linux_size(msg->msg_control, msg->msg_controllen);
-		if (size < 0)
+		if (size < 0) {
+			sockaddr_fixup_release(dir_fd);
 			return size;
+		}
 
 		if (size > 0)
 		{
@@ -80,8 +83,10 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 			if (size > sizeof(stack_control))
 			{
 				heap_control = malloc(size);
-				if (heap_control == NULL)
+				if (heap_control == NULL) {
+					sockaddr_fixup_release(dir_fd);
 					return -ENOMEM;
+				}
 				buf = heap_control;
 			}
 
@@ -102,6 +107,7 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_sendmsg, socket, &lmsg, linux_flags);
 #endif
+	sockaddr_fixup_release(dir_fd);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
