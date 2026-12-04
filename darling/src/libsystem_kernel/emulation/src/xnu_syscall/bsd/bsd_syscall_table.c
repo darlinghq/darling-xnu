@@ -53,6 +53,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/iopolicysys.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/kdebug_trace.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/mac_syscall.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/os_fault_with_payload.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/proc_info.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/ptrace.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/reboot.h>
@@ -544,6 +545,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[524] = sys_setattrlistat,
 	[527] = sys_ntp_adjtime,
 	[528] = sys_ntp_gettime,
+	[529] = sys_os_fault_with_payload,
   [538] = sys_task_inspect_for_pid,
 	[539] = sys_task_read_for_pid,
 	[540] = sys_preadv,
