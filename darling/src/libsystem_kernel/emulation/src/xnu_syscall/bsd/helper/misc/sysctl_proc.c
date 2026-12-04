@@ -346,6 +346,24 @@ void skip_stat_elems(char** buf, int count)
 		next_stat_elem(buf);
 }
 
+void darling_process_uidgid(int pid, int* uid, int* gid)
+{
+	int32_t target_uid = 0, target_gid = 0;
+
+	// Read-only: the credentials the target's audit token carries. Ids are unsigned, so a
+	// negative value is a real id (nobody is -2): only the reply code says whether they are valid.
+	// An unknown or dead target falls back to our own credentials.
+	if (dserver_rpc_process_uidgid(pid, &target_uid, &target_gid) == 0)
+	{
+		*uid = target_uid;
+		*gid = target_gid;
+		return;
+	}
+
+	*uid = sys_getuid();
+	*gid = sys_getgid();
+}
+
 bool proc_start_time(uint64_t starttime, uint64_t* sec, uint64_t* usec)
 {
 	struct rdline_buffer rbuf;
@@ -388,7 +406,7 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
 	char *statptr;
 	const char* elem;
 	struct kinfo_proc_chain* kinfo;
-	static int uid = -1, gid = -1;
+	int uid, gid;
 
 	__simple_sprintf(path, "/proc/%s/stat", name);
 
@@ -482,12 +500,8 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
 		kinfo->kinfo.kp_proc.p_starttime.tv_usec = start_usec;
 	}
 
-	// In the container, everything is owned by us
-	if (uid == -1 || gid == -1)
-	{
-		uid = sys_getuid();
-		gid = sys_getgid();
-	}
+	// The process's own guest credentials, not always the container's.
+	darling_process_uidgid(__simple_atoi(name, NULL), &uid, &gid);
 
 	kinfo->kinfo.kp_eproc.e_pcred.p_ruid = uid;
 	kinfo->kinfo.kp_eproc.e_pcred.p_svuid = uid;

@@ -227,7 +227,7 @@ static bool parse_smaps_firstline(
 	uint64_t* vst_ino,
 	char* vip_path
 );
-static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize);
+static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes);
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -248,7 +248,12 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		// Usage example: https://github.com/fhunleth/android_external_lsof/blob/master/dialects/darwin/libproc/dproc.c
 		case PROC_PIDREGIONPATHINFO:
 		{
-			return _proc_pidinfo_regionpathinfo(pid, arg, buffer, bufsize);
+			return _proc_pidinfo_regionpathinfo(pid, arg, buffer, bufsize, false);
+		}
+		case PROC_PIDREGIONPATHINFO2:
+		{
+			// Darwin's ...INFO2 answers only regions backed by a vnode.
+			return _proc_pidinfo_regionpathinfo(pid, arg, buffer, bufsize, true);
 		}
 		case PROC_PIDT_SHORTBSDINFO:
 		{
@@ -495,8 +500,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
 	char path[64], stat[1024];
 	char *statptr;
 	const char* elem;
-	static int uid = -1;
-	static int gid = -1;
+	int uid, gid;
 
 	struct proc_bsdshortinfo* info = (struct proc_bsdshortinfo*) buffer;
 	if (bufsize < sizeof(*info))
@@ -550,11 +554,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
 	READELEM();
 	info->pbsi_pgid = __simple_atoi(elem, NULL);
 
-	if (uid == -1)
-	{
-		uid = sys_getuid();
-		gid = sys_getgid();
-	}
+	darling_process_uidgid(pid, &uid, &gid);
 	info->pbsi_uid = info->pbsi_ruid = info->pbsi_svuid = uid;
 	info->pbsi_gid = info->pbsi_rgid = info->pbsi_svgid = gid;
 
@@ -587,7 +587,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	return fd;
 };
 
-static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize)
+static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes)
 {
 	struct rdline_buffer buf;
 	int fd;
@@ -622,7 +622,14 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 				my_rpi.prp_vip.vip_path
 			))
 			{
-				if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
+				if (only_vnodes)
+				{
+					// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
+					// a path) that ends above the address: the one containing it, or else the next one.
+					if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && my_rpi.prp_vip.vip_path[0] == '/')
+						foundRegion = true;
+				}
+				else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
 				{
 					foundRegion = true;
 				}
@@ -640,8 +647,16 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 		// TODO: Provide information in struct vinfo_stat
 	}
 
+	if (!foundRegion && only_vnodes)
+	{
+		// Darwin answers EINVAL when no vnode-backed region ends above the address
+		// (observed on macOS 26.7.3 and 10.14.4); PROC_PIDREGIONPATHINFO keeps ESRCH.
+		return -EINVAL;
+	}
+
 	memcpy(buffer, &my_rpi, sizeof(my_rpi));
-	return foundRegion ? 1 : -ESRCH;
+	// proc_pidinfo returns the number of bytes it filled in
+	return foundRegion ? (long) sizeof(my_rpi) : -ESRCH;
 }
 
 static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, int32_t buffer_size) {

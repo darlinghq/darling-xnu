@@ -22,6 +22,9 @@ void sockopt_extra_note_pktinfo(int fd, int on);
 int sockopt_extra_recvif(int fd);
 int sockopt_extra_recvdst(int fd);
 int sockopt_extra_pktinfo_user(int fd);
+// An IPv6 socket that bind() made IPv6-only underneath (see bind.c): getsockopt(IPV6_V6ONLY) still says 0, as on Darwin
+void sockopt_extra_note_v6only(int fd);
+int sockopt_extra_v6only_hidden(int fd);
 
 void sockopt_extra_closed(int fd);
 
