@@ -38,6 +38,19 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 		return 0;
 	}
 
+	// bind() made this IPv6 socket IPv6-only underneath, after an IPv4 bind took the port
+	// (see bind.c). Darwin still answers IPV6_V6ONLY = 0, so do we.
+	if (level == XNU_IPPROTO_IPV6 && optname == BSD_IPV6_V6ONLY && sockopt_extra_v6only_hidden(fd))
+	{
+		int zero = 0;
+		if (!optval || !optlen || *optlen < 0)
+			return -EINVAL;
+		if (*optlen > (int)sizeof(zero))
+			*optlen = sizeof(zero);
+		memcpy(optval, &zero, *optlen);
+		return 0;
+	}
+
 	// XNU keeps these options itself; Linux has no equivalent with the same numbering or scale.
 	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_TRAFFIC_CLASS ||
 		optname == BSD_SO_RECV_TRAFFIC_CLASS || optname == BSD_SO_NET_SERVICE_TYPE))
