@@ -796,146 +796,146 @@ int bulk)
 		if (returned)
 			returned[0] |= ATTR_CMN_ERROR;
 	}
-		for (const struct attr_width* width = common_attr_widths; width->bit != 0; ++width) {
-			if (!(packedCommon & width->bit))
+	for (const struct attr_width* width = common_attr_widths; width->bit != 0; ++width) {
+		if (!(packedCommon & width->bit))
+			continue;
+		if (width->bit == ATTR_CMN_RETURNED_ATTRS || width->bit == ATTR_CMN_ERROR) {
+			continue;
+		} else if (width->bit == 0x00000001) {
+			int32_t* reference = (int32_t*)next;
+			reference[0] = variable - next;
+			((uint32_t*)next)[1] = itemNameLength;
+			if (itemNameLength) memcpy(variable, itemName, itemNameLength - 1);
+			variable += (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
+		} else if (width->bit == 0x00000002) {
+			*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
+		} else if (width->bit == 0x00000004) {
+			((uint32_t*)next)[0] = (uint32_t)fileStat.st_dev;
+			((uint32_t*)next)[1] = (uint32_t)(fileStat.st_dev >> 32);
+		} else if (width->bit == 0x00000008) {
+			if (!alist->volattr)
+				*((uint32_t*)next) = linux_mode_to_vtype(fileStat.st_mode);
+		} else if (width->bit == ATTR_CMN_OBJTAG) {
+			*((uint32_t*)next) = VT_HFS;
+		} else if (width->bit == 0x00000200) {
+			if (availableCommon & 0x00000200)
+				pack_time(next, birthStat.birth_seconds, birthStat.birth_nanoseconds);
+		} else if (width->bit == 0x00000800) {
+			pack_time(next, fileStat.st_ctime, fileStat.st_ctime_nsec);
+		} else if (width->bit == 0x00000400) {
+			pack_time(next, fileStat.st_mtime, fileStat.st_mtime_nsec);
+		} else if (width->bit == 0x00001000) {
+			pack_time(next, fileStat.st_atime, fileStat.st_atime_nsec);
+		} else if (width->bit == ATTR_CMN_FNDRINFO) {
+#if HAS_PATH
+			rv = (options & FSOPT_NOFOLLOW) ?
+				LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_FINDER_INFO, next, 32) :
+				LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32);
+#else
+			rv = attribute_fd_finder_info(fd, alist->volattr != 0, next);
+#endif
+			if (rv < 0)
+				memset(next, 0, 32);
+			// getattrlist() with ATTR_CMN_RETURNED_ATTRS leaves an all-zero
+			// (or missing) FinderInfo out of the returned attributes and packs
+			// the attributes after it in its place; its 32 bytes stay reserved,
+			// unused, at the end of the fixed-size part. getattrlistbulk(),
+			// FSOPT_PACK_INVAL_ATTRS, and calls without ATTR_CMN_RETURNED_ATTRS
+			// always pack the 32 bytes in place.
+			if (returnSupportedAttributes && !bulk && !packInvalidAttributes && attribute_is_zero(next, 32)) {
+				memset(next, 0, 32);
+				returned[0] &= ~ATTR_CMN_FNDRINFO;
 				continue;
-			if (width->bit == ATTR_CMN_RETURNED_ATTRS || width->bit == ATTR_CMN_ERROR) {
-				continue;
-			} else if (width->bit == 0x00000001) {
+			}
+		} else if (width->bit == 0x00008000) {
+			*((uint32_t*)next) = fileStat.st_uid;
+		} else if (width->bit == 0x00010000) {
+			*((uint32_t*)next) = fileStat.st_gid;
+		} else if (width->bit == 0x00020000) {
+			*((uint32_t*)next) = fileStat.st_mode;
+		} else if (width->bit == 0x00040000) {
+			*((uint32_t*)next) = bsdFlags;
+		} else if (width->bit == 0x00080000 || width->bit == 0x00100000) {
+			// Generation/document IDs need persistent tracking that the
+			// bridge does not provide. Zero is an invalid placeholder,
+			// not a valid identifier to advertise in RETURNED_ATTRS.
+			*((uint32_t*)next) = 0;
+		} else if (width->bit == 0x00200000) {
+			*((uint32_t*)next) = userAccess;
+		} else if (width->bit == 0x02000000) {
+			if (availableCommon & 0x02000000)
+				pack_uint64(next, fileStat.st_ino);
+		} else if (width->bit == 0x08000000) {
+			if (fullPathLength) {
 				int32_t* reference = (int32_t*)next;
 				reference[0] = variable - next;
-				((uint32_t*)next)[1] = itemNameLength;
-				if (itemNameLength) memcpy(variable, itemName, itemNameLength - 1);
-				variable += (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
-			} else if (width->bit == 0x00000002) {
-				*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
-			} else if (width->bit == 0x00000004) {
-				((uint32_t*)next)[0] = (uint32_t)fileStat.st_dev;
-				((uint32_t*)next)[1] = (uint32_t)(fileStat.st_dev >> 32);
-			} else if (width->bit == 0x00000008) {
-				if (!alist->volattr)
-					*((uint32_t*)next) = linux_mode_to_vtype(fileStat.st_mode);
-			} else if (width->bit == ATTR_CMN_OBJTAG) {
-				*((uint32_t*)next) = VT_HFS;
-			} else if (width->bit == 0x00000200) {
-				if (availableCommon & 0x00000200)
-					pack_time(next, birthStat.birth_seconds, birthStat.birth_nanoseconds);
-			} else if (width->bit == 0x00000800) {
-				pack_time(next, fileStat.st_ctime, fileStat.st_ctime_nsec);
-			} else if (width->bit == 0x00000400) {
-				pack_time(next, fileStat.st_mtime, fileStat.st_mtime_nsec);
-			} else if (width->bit == 0x00001000) {
-				pack_time(next, fileStat.st_atime, fileStat.st_atime_nsec);
-			} else if (width->bit == ATTR_CMN_FNDRINFO) {
-	#if HAS_PATH
-				rv = (options & FSOPT_NOFOLLOW) ?
-					LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_FINDER_INFO, next, 32) :
-					LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32);
-	#else
-				rv = attribute_fd_finder_info(fd, alist->volattr != 0, next);
-	#endif
-				if (rv < 0)
-					memset(next, 0, 32);
-				// getattrlist() with ATTR_CMN_RETURNED_ATTRS leaves an all-zero
-				// (or missing) FinderInfo out of the returned attributes and packs
-				// the attributes after it in its place; its 32 bytes stay reserved,
-				// unused, at the end of the fixed-size part. getattrlistbulk(),
-				// FSOPT_PACK_INVAL_ATTRS, and calls without ATTR_CMN_RETURNED_ATTRS
-				// always pack the 32 bytes in place.
-				if (returnSupportedAttributes && !bulk && !packInvalidAttributes && attribute_is_zero(next, 32)) {
-					memset(next, 0, 32);
-					returned[0] &= ~ATTR_CMN_FNDRINFO;
-					continue;
-				}
-			} else if (width->bit == 0x00008000) {
-				*((uint32_t*)next) = fileStat.st_uid;
-			} else if (width->bit == 0x00010000) {
-				*((uint32_t*)next) = fileStat.st_gid;
-			} else if (width->bit == 0x00020000) {
-				*((uint32_t*)next) = fileStat.st_mode;
-			} else if (width->bit == 0x00040000) {
-				*((uint32_t*)next) = bsdFlags;
-			} else if (width->bit == 0x00080000 || width->bit == 0x00100000) {
-				// Generation/document IDs need persistent tracking that the
-				// bridge does not provide. Zero is an invalid placeholder,
-				// not a valid identifier to advertise in RETURNED_ATTRS.
-				*((uint32_t*)next) = 0;
-			} else if (width->bit == 0x00200000) {
-				*((uint32_t*)next) = userAccess;
-			} else if (width->bit == 0x02000000) {
-				if (availableCommon & 0x02000000)
-					pack_uint64(next, fileStat.st_ino);
-			} else if (width->bit == 0x08000000) {
-				if (fullPathLength) {
-					int32_t* reference = (int32_t*)next;
-					reference[0] = variable - next;
-					((uint32_t*)next)[1] = fullPathLength;
-					memcpy(variable, fullPath, fullPathLength);
-					variable += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
-				}
-			} else if (width->bit == 0x10000000) {
-				// Linux stat does not expose arrival time in this directory.
-				// Keep PACK_INVAL's zero placeholder; do not advertise ctime
-				// as ADDEDTIME (chmod and other metadata updates change it).
-			} else if (width->bit == 0x40000000) {
-				// No Darwin data-protection class is supplied by this bridge.
-				// Reserve only an invalid placeholder, not a supported value.
-				*((uint32_t*)next) = 0;
+				((uint32_t*)next)[1] = fullPathLength;
+				memcpy(variable, fullPath, fullPathLength);
+				variable += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
 			}
-			next += width->width;
+		} else if (width->bit == 0x10000000) {
+			// Linux stat does not expose arrival time in this directory.
+			// Keep PACK_INVAL's zero placeholder; do not advertise ctime
+			// as ADDEDTIME (chmod and other metadata updates change it).
+		} else if (width->bit == 0x40000000) {
+			// No Darwin data-protection class is supplied by this bridge.
+			// Reserve only an invalid placeholder, not a supported value.
+			*((uint32_t*)next) = 0;
 		}
-		next = volume_pack(packedVolume, &volume, next, &variable);
-		for (const struct attr_width* width = dir_attr_widths; width->bit != 0; ++width) {
-			if (!(packedDir & width->bit))
-				continue;
-			if (width->bit == 0x00000001)
-				// Darwin excludes synthetic dot links. Linux st_nlink counts
-				// those, not directory hard links; use Darwin's fallback for
-				// filesystems without a directory hard-link count.
-				*((uint32_t*)next) = 1;
-			else if (width->bit == ATTR_DIR_ENTRYCOUNT)
-				memcpy(next, &directoryCount, sizeof(directoryCount));
-			else if (width->bit == 0x00000004)
-				*((uint32_t*)next) = mountStatus;
-			next += width->width;
+		next += width->width;
+	}
+	next = volume_pack(packedVolume, &volume, next, &variable);
+	for (const struct attr_width* width = dir_attr_widths; width->bit != 0; ++width) {
+		if (!(packedDir & width->bit))
+			continue;
+		if (width->bit == 0x00000001)
+			// Darwin excludes synthetic dot links. Linux st_nlink counts
+			// those, not directory hard links; use Darwin's fallback for
+			// filesystems without a directory hard-link count.
+			*((uint32_t*)next) = 1;
+		else if (width->bit == ATTR_DIR_ENTRYCOUNT)
+			memcpy(next, &directoryCount, sizeof(directoryCount));
+		else if (width->bit == 0x00000004)
+			*((uint32_t*)next) = mountStatus;
+		next += width->width;
+	}
+	for (const struct attr_width* width = file_attr_widths; width->bit != 0; ++width) {
+		if (!(packedFile & width->bit))
+			continue;
+		if (width->bit == 0x00000001) {
+			*((uint32_t*)next) = fileStat.st_nlink;
+		} else if (width->bit == 0x00000200) {
+			pack_uint64(next, fileStat.st_size);
+		} else if (width->bit == 0x00000400) {
+			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
+		} else if (width->bit == ATTR_FILE_RSRCLENGTH) {
+#if HAS_PATH
+			rv = (options & FSOPT_NOFOLLOW) ?
+				LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
+				LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
+#else
+			rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
+#endif
+			int64_t length = rv < 0 ? 0 : rv;
+			memcpy(next, &length, sizeof(length));
+		} else if (width->bit == 0x00002000) {
+			// Linux exposes xattr length, not its physical allocation.
+			// Zero is an invalid placeholder, not measured storage usage.
+			pack_uint64(next, 0);
 		}
-		for (const struct attr_width* width = file_attr_widths; width->bit != 0; ++width) {
-			if (!(packedFile & width->bit))
-				continue;
-			if (width->bit == 0x00000001) {
-				*((uint32_t*)next) = fileStat.st_nlink;
-			} else if (width->bit == 0x00000200) {
-				pack_uint64(next, fileStat.st_size);
-			} else if (width->bit == 0x00000400) {
-				pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
-			} else if (width->bit == ATTR_FILE_RSRCLENGTH) {
-	#if HAS_PATH
-				rv = (options & FSOPT_NOFOLLOW) ?
-					LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
-					LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
-	#else
-				rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
-	#endif
-				int64_t length = rv < 0 ? 0 : rv;
-				memcpy(next, &length, sizeof(length));
-			} else if (width->bit == 0x00002000) {
-				// Linux exposes xattr length, not its physical allocation.
-				// Zero is an invalid placeholder, not measured storage usage.
-				pack_uint64(next, 0);
-			}
-			next += width->width;
-		}
-		for (const struct attr_width* width = extended_attr_widths; width->bit != 0; ++width) {
-			if (!(packedExtended & width->bit))
-				continue;
-			if (width->bit == 0x00000040)
-				*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
-			else if (width->bit == 0x00000200)
-				// Clone sharing, sync-root and purgeability flags are not
-				// queried. Keep only PACK_INVAL's unknown-field placeholder.
-				pack_uint64(next, 0);
-			next += width->width;
-		}
+		next += width->width;
+	}
+	for (const struct attr_width* width = extended_attr_widths; width->bit != 0; ++width) {
+		if (!(packedExtended & width->bit))
+			continue;
+		if (width->bit == 0x00000040)
+			*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
+		else if (width->bit == 0x00000200)
+			// Clone sharing, sync-root and purgeability flags are not
+			// queried. Keep only PACK_INVAL's unknown-field placeholder.
+			pack_uint64(next, 0);
+		next += width->width;
+	}
 	*((uint32_t*)ourBuffer) = spaceNeeded;
 
 	memcpy(attributeBuffer, ourBuffer, min(bufferSize, spaceNeeded));
