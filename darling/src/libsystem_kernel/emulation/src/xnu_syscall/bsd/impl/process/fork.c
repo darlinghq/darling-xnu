@@ -63,6 +63,11 @@ long sys_fork(void)
 		psynch_inproc_postfork_child(&psynch_sigmask);
 		mach_sq_postfork_child();
 
+		/* release the maximum-protection table lock if another, now-gone
+		 * thread held it when we forked (see mman.c). */
+		extern void __darling_maxprot_after_fork(void);
+		__darling_maxprot_after_fork();
+
 		// Reset mldr's locks before the guard table closes the parent's descriptors through
 		// its socket bitmap (the raw syscall path does not run the host's atfork handlers).
 		__darling_elf_postfork_child();

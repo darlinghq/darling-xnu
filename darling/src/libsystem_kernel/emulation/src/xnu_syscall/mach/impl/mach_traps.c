@@ -395,6 +395,46 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 	if (target != 0 && target != mach_task_self())
 		return MACH_SEND_INVALID_DEST;
 
+	/* XNU vm_map_protect semantics for the maximum protection
+	 * (see mman.c). set_maximum used to be ignored: the requested value was
+	 * applied as the current protection and no maximum was kept. */
+	// Off unless DARLING_ENFORCE_MAX_PROTECTION is set (see mman.c): then behave as before the table existed.
+	const bool enforce = __darling_maxprot_enabled() != 0;
+	if (enforce && set_maximum) {
+		// VM_PROT_COPY is ignored when setting the maximum, and bits that are no protection are
+		// refused (observed on macOS 26.7.3 and 10.14.4).
+		if (new_protection & ~(VM_PROT_ALL | VM_PROT_COPY))
+			return KERN_INVALID_ARGUMENT;
+		if (size == 0)
+			return KERN_SUCCESS;
+		if (__darling_maxprot_lower(address, size, new_protection & VM_PROT_ALL) != 0)
+			return KERN_PROTECTION_FAILURE;
+		/* the current protection is lowered to fit the new maximum */
+		__darling_maxprot_clamp_current(address, size, new_protection & VM_PROT_ALL);
+		return KERN_SUCCESS;
+	}
+
+	/* VM_PROT_COPY asks for a private copy, so the range's maximum becomes
+	 * everything again and the new protection may exceed the old maximum. The
+	 * cap is dropped before the change (mprotect itself enforces the cap), but
+	 * saved first and restored if the change fails, so a failed request keeps
+	 * its cap. A plain request must stay within the maximum.
+	 * (This does not make the mapping copy-on-write the way XNU does; without
+	 * that, VM_PROT_COPY on a read-only shared mapping still differs.) */
+	bool copy = enforce && (new_protection & VM_PROT_COPY) != 0;
+	struct dc_maxprot_save saved_entries[8];
+	int saved_count = 0; /* >=0: entries in saved_entries; -1: too many, use saved_max */
+	int saved_max = 0;
+	if (copy) {
+		saved_count = __darling_maxprot_save(address, size, saved_entries,
+		    (int)(sizeof(saved_entries) / sizeof(saved_entries[0])));
+		if (saved_count < 0)
+			saved_max = __darling_maxprot_get(address, size); /* >8 caps: fall back to the intersection */
+		__darling_maxprot_forget(address, size);
+	} else if (enforce && !__darling_maxprot_allows(address, size, new_protection & VM_PROT_ALL)) {
+		return KERN_PROTECTION_FAILURE;
+	}
+
 	if (new_protection & VM_PROT_READ)
 		prot |= PROT_READ;
 	if (new_protection & VM_PROT_WRITE)
@@ -403,8 +443,17 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 		prot |= PROT_EXEC;
 
 	ret = mprotect((void*)address, size, prot);
-	if (ret == -1)
+	if (ret == -1) {
+		if (copy) {
+			/* restore each subrange's original cap, so a failed COPY leaves
+			 * the table exactly as it was */
+			if (saved_count >= 0)
+				__darling_maxprot_load(saved_entries, saved_count);
+			else
+				__darling_maxprot_record(address, size, saved_max);
+		}
 		return KERN_FAILURE;
+	}
 
 	return KERN_SUCCESS;
 }

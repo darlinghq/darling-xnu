@@ -11,6 +11,383 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
+/* maximum protection, as XNU keeps it per map entry.
+ *
+ * Linux has no maximum protection, so before this every mprotect() and
+ * mach_vm_protect() was allowed whatever an earlier mach_vm_protect(set_maximum)
+ * or the main executable's segment maxprot said. Observed on macOS 26.7.3
+ * and 10.14.4: after lowering the maximum to read-only, asking for write fails
+ * (EACCES / KERN_PROTECTION_FAILURE) and so does raising the maximum again;
+ * the main executable's __TEXT (maxprot r-x) cannot be made writable; a
+ * dylib's __TEXT can; VM_PROT_COPY gives a private copy that accepts the new
+ * protection.
+ * Test: darling/tests/vm-maximum-protection.c
+ *
+ * Only capped ranges are recorded: a range with no entry has the full
+ * maximum. One table per process, shared by dyld's static copy of this file
+ * and by libsystem_kernel.dylib's: dyld owns the storage and the dylib looks
+ * it up through dyld_func_lookup("__dyld_get_maxprot_table"). With an older
+ * dyld that has no such entry the dylib finds no table and enforces nothing.
+ * A fork child inherits it with the rest of the address space.
+ *
+ * Off by default: macOS's own restrictions are not enforced unless the
+ * environment variable DARLING_ENFORCE_MAX_PROTECTION is set to something
+ * other than empty or 0. dyld reads it once at startup and marks the shared
+ * table enabled (libsystem_kernel runs before any defaults are available and
+ * does not read the environment itself). With it unset nothing is recorded,
+ * mprotect()/mach_vm_protect() never fail because of a maximum, and
+ * mach_vm_protect(set_maximum) behaves as it did before. */
+#define DC_MAXPROT_ALL 7 /* VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE */
+#define DC_MAXPROT_CAP 4096
+struct dc_maxprot_entry {
+	unsigned long start, end; /* page aligned, [start, end) */
+	int max;
+};
+struct dc_maxprot_table {
+	int lock;
+	int count; /* entries sorted by start, not overlapping */
+	int overflow; /* set when an entry could not be recorded (fails open) */
+	int enabled; /* DARLING_ENFORCE_MAX_PROTECTION was set when dyld started: nothing is recorded or checked otherwise */
+	struct dc_maxprot_entry e[DC_MAXPROT_CAP];
+};
+
+#ifdef VARIANT_DYLD
+static struct dc_maxprot_table dc_maxprot_storage;
+void* __darling_maxprot_table_pointer(void)
+{
+	return &dc_maxprot_storage;
+}
+/* called by the loader once, before it records the main executable's segments */
+void __darling_maxprot_init(int on)
+{
+	dc_maxprot_storage.enabled = on != 0;
+}
+static struct dc_maxprot_table* dc_maxprot_table(void)
+{
+	return dc_maxprot_storage.enabled ? &dc_maxprot_storage : NULL;
+}
+#else
+#include <_libkernel_init.h>
+extern _libkernel_functions_t _libkernel_functions;
+static struct dc_maxprot_table* dc_maxprot_shared;
+static int dc_maxprot_looked_up;
+static struct dc_maxprot_table* dc_maxprot_table(void)
+{
+	if (__atomic_load_n(&dc_maxprot_looked_up, __ATOMIC_ACQUIRE))
+		return dc_maxprot_shared && dc_maxprot_shared->enabled ? dc_maxprot_shared : NULL;
+	if (_libkernel_functions == NULL || _libkernel_functions->dyld_func_lookup == NULL)
+		return NULL; /* too early: try again on the next call */
+	void* (*get)(void) = NULL;
+	_libkernel_functions->dyld_func_lookup("__dyld_get_maxprot_table", (void**)&get);
+	dc_maxprot_shared = get ? (struct dc_maxprot_table*) get() : NULL;
+	__atomic_store_n(&dc_maxprot_looked_up, 1, __ATOMIC_RELEASE);
+	return dc_maxprot_shared && dc_maxprot_shared->enabled ? dc_maxprot_shared : NULL;
+}
+#endif
+
+static void dc_cpu_relax(void)
+{
+#if defined(__x86_64__) || defined(__i386__)
+	__builtin_ia32_pause();
+#elif defined(__aarch64__)
+	__asm__ volatile("yield");
+#endif
+}
+
+static void dc_maxprot_lock(struct dc_maxprot_table* t)
+{
+	while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE))
+		dc_cpu_relax();
+}
+
+/* after a host fork, only the forking thread survives. If another
+ * thread held the table lock when fork() ran, the child inherits it held and
+ * would spin forever on its next table call. The forking thread is never
+ * itself inside a table call here, so clearing the lock in the child releases
+ * it safely. sys_fork calls this in the child. */
+void __darling_maxprot_after_fork(void)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t != NULL)
+		__atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE);
+}
+
+static void dc_maxprot_unlock(struct dc_maxprot_table* t)
+{
+	__atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE);
+}
+
+static unsigned long dc_page_size(void)
+{
+	/* the kernel's page size; 4096 until the system library has set it up */
+	return vm_page_size ? (unsigned long) vm_page_size : 4096UL;
+}
+
+/* The intersection of the maxima over [start, end); DC_MAXPROT_ALL where no
+ * entry covers. Caller holds the lock. */
+static int dc_maxprot_min_locked(struct dc_maxprot_table* t, unsigned long start, unsigned long end)
+{
+	int max = DC_MAXPROT_ALL;
+	for (int i = 0; i < t->count; i++) {
+		if (t->e[i].start >= end)
+			break;
+		if (t->e[i].end > start)
+			max &= t->e[i].max;
+	}
+	return max;
+}
+
+/* Remove [start, end) from the table, splitting an entry that straddles it.
+ * Caller holds the lock. Returns 0, or -1 if a split had no free slot (the
+ * straddling entry is then dropped whole: fail open, never fail closed). */
+static int dc_maxprot_clear_locked(struct dc_maxprot_table* t, unsigned long start, unsigned long end)
+{
+	int rc = 0;
+	for (int i = 0; i < t->count; i++) {
+		struct dc_maxprot_entry* e = &t->e[i];
+		if (e->start >= end)
+			break;
+		if (e->end <= start)
+			continue;
+		if (e->start < start && e->end > end) {
+			/* split into [e->start, start) and [end, e->end) */
+			if (t->count >= DC_MAXPROT_CAP) {
+				t->overflow = 1;
+				rc = -1;
+				goto drop;
+			}
+			for (int j = t->count; j > i + 1; j--)
+				t->e[j] = t->e[j - 1];
+			t->e[i + 1].start = end;
+			t->e[i + 1].end = e->end;
+			t->e[i + 1].max = e->max;
+			e->end = start;
+			t->count++;
+			return 0;
+		}
+		if (e->start < start) {
+			e->end = start;
+			continue;
+		}
+		if (e->end > end) {
+			e->start = end;
+			break;
+		}
+drop:
+		for (int j = i; j < t->count - 1; j++)
+			t->e[j] = t->e[j + 1];
+		t->count--;
+		i--;
+	}
+	return rc;
+}
+
+/* Record [start, end) as capped at max (replacing what was there). */
+static void dc_maxprot_set_locked(struct dc_maxprot_table* t, unsigned long start, unsigned long end, int max)
+{
+	dc_maxprot_clear_locked(t, start, end);
+	if ((max & DC_MAXPROT_ALL) == DC_MAXPROT_ALL)
+		return;
+	if (t->count >= DC_MAXPROT_CAP) {
+		t->overflow = 1;
+		return;
+	}
+	int i = 0;
+	while (i < t->count && t->e[i].start < start)
+		i++;
+	for (int j = t->count; j > i; j--)
+		t->e[j] = t->e[j - 1];
+	t->e[i].start = start;
+	t->e[i].end = end;
+	t->e[i].max = max & DC_MAXPROT_ALL;
+	t->count++;
+}
+
+static void dc_round(unsigned long addr, unsigned long len, unsigned long* start, unsigned long* end)
+{
+	unsigned long page = dc_page_size();
+	*start = addr & ~(page - 1);
+	*end = (addr + len + page - 1) & ~(page - 1);
+	if (*end < *start)
+		*end = ~0UL & ~(page - 1);
+}
+
+/* 1 when the maximum protection is enforced (see above), else 0. */
+int __darling_maxprot_enabled(void)
+{
+	return dc_maxprot_table() != NULL;
+}
+
+/* 1 if prot (VM_PROT_* bits) fits the maximum everywhere in the range. */
+int __darling_maxprot_allows(unsigned long addr, unsigned long len, int prot)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || __atomic_load_n(&t->count, __ATOMIC_ACQUIRE) == 0 || len == 0)
+		return 1;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	int max = dc_maxprot_min_locked(t, start, end);
+	dc_maxprot_unlock(t);
+	return (prot & DC_MAXPROT_ALL & ~max) == 0;
+}
+
+/* The intersection of the maxima over [addr, addr+len), as VM_PROT_* bits
+ * (DC_MAXPROT_ALL where no entry caps). Lets a caller save a cap before
+ * clearing it and put it back if its own change fails. */
+int __darling_maxprot_get(unsigned long addr, unsigned long len)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || __atomic_load_n(&t->count, __ATOMIC_ACQUIRE) == 0 || len == 0)
+		return DC_MAXPROT_ALL;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	int max = dc_maxprot_min_locked(t, start, end);
+	dc_maxprot_unlock(t);
+	return max;
+}
+
+/* Snapshot the caps overlapping [addr, addr+len), clipped to the range, into
+ * out (up to cap). Returns the count, or -1 if more than cap entries overlap.
+ * Lets a VM_PROT_COPY that clears the caps restore exactly the originals,
+ * per subrange, if its own change then fails. */
+int __darling_maxprot_save(unsigned long addr, unsigned long len, struct dc_maxprot_save* out, int cap)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || len == 0)
+		return 0;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	int n = 0;
+	for (int i = 0; i < t->count; i++) {
+		if (t->e[i].start >= end)
+			break;
+		if (t->e[i].end <= start)
+			continue;
+		if (n >= cap) {
+			dc_maxprot_unlock(t);
+			return -1;
+		}
+		out[n].start = t->e[i].start < start ? start : t->e[i].start;
+		out[n].end = t->e[i].end > end ? end : t->e[i].end;
+		out[n].max = t->e[i].max;
+		n++;
+	}
+	dc_maxprot_unlock(t);
+	return n;
+}
+
+/* Re-record saved caps (after __darling_maxprot_save + a failed change). */
+void __darling_maxprot_load(const struct dc_maxprot_save* in, int count)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL)
+		return;
+	dc_maxprot_lock(t);
+	for (int i = 0; i < count; i++)
+		dc_maxprot_set_locked(t, in[i].start, in[i].end, in[i].max);
+	dc_maxprot_unlock(t);
+}
+
+/* The range was unmapped, replaced, or copied (VM_PROT_COPY): its maximum is
+ * everything again. */
+void __darling_maxprot_forget(unsigned long addr, unsigned long len)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || __atomic_load_n(&t->count, __ATOMIC_ACQUIRE) == 0 || len == 0)
+		return;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	dc_maxprot_clear_locked(t, start, end);
+	dc_maxprot_unlock(t);
+}
+
+/* Record a mapping's maximum as the loader sets it (the main executable's
+ * segment maxprot). No check: this is how the range starts out. */
+void __darling_maxprot_record(unsigned long addr, unsigned long len, int max)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || len == 0)
+		return;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	dc_maxprot_set_locked(t, start, end, max);
+	dc_maxprot_unlock(t);
+}
+
+/* mach_vm_protect(set_maximum = TRUE): the new maximum must not add any bit
+ * to the current one anywhere in the range (XNU vm_map_protect). Returns 0
+ * on success, -1 if it would raise the maximum. */
+int __darling_maxprot_lower(unsigned long addr, unsigned long len, int new_max)
+{
+	struct dc_maxprot_table* t = dc_maxprot_table();
+	if (t == NULL || len == 0)
+		return 0;
+	unsigned long start, end;
+	dc_round(addr, len, &start, &end);
+	dc_maxprot_lock(t);
+	int max = dc_maxprot_min_locked(t, start, end);
+	if ((new_max & DC_MAXPROT_ALL & ~max) != 0) {
+		dc_maxprot_unlock(t);
+		return -1;
+	}
+	dc_maxprot_set_locked(t, start, end, new_max);
+	dc_maxprot_unlock(t);
+	return 0;
+}
+
+/* After the maximum is lowered, XNU lowers the current protection of every
+ * entry in the range to fit it (current &= max). The current protection of
+ * each Linux VMA comes from PROCMAP_QUERY on /proc/self/maps (Linux 6.11+);
+ * on an older kernel the current protection is left as it is. */
+struct dc_procmap_query {
+	unsigned long long size, query_flags, query_addr, vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
+	unsigned int dev_major, dev_minor, vma_name_size, build_id_size;
+	unsigned long long vma_name_addr, build_id_addr;
+};
+_Static_assert(sizeof(struct dc_procmap_query) == 104, "PROCMAP_QUERY ABI");
+#define DC_PROCMAP_QUERY 0xC0686611ul
+#define DC_PROCMAP_COVERING_OR_NEXT 0x10
+
+static int prot_bsd_to_linux(int prot);
+
+void __darling_maxprot_clamp_current(unsigned long addr, unsigned long len, int max)
+{
+	unsigned long start, end;
+	if (len == 0)
+		return;
+	dc_round(addr, len, &start, &end);
+#ifdef __NR_open
+	long fd = LINUX_SYSCALL(__NR_open, "/proc/self/maps", 02000000 /* O_RDONLY | O_CLOEXEC */, 0);
+#else
+	long fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/maps", 02000000 /* O_RDONLY | O_CLOEXEC */, 0);
+#endif
+	if (fd < 0)
+		return;
+	unsigned long at = start;
+	while (at < end) {
+		struct dc_procmap_query q;
+		__builtin_memset(&q, 0, sizeof(q));
+		q.size = sizeof(q);
+		q.query_flags = DC_PROCMAP_COVERING_OR_NEXT;
+		q.query_addr = at;
+		if (LINUX_SYSCALL(__NR_ioctl, fd, DC_PROCMAP_QUERY, &q) < 0 || q.vma_start >= end)
+			break;
+		unsigned long lo = q.vma_start > start ? q.vma_start : start;
+		unsigned long hi = q.vma_end < end ? q.vma_end : end;
+		int cur = (int) (q.vma_flags & 7); /* readable/writable/executable = VM_PROT bits */
+		int lowered = cur & max;
+		if (lowered != cur)
+			LINUX_SYSCALL3(__NR_mprotect, lo, hi - lo, prot_bsd_to_linux(lowered));
+		at = q.vma_end;
+	}
+	LINUX_SYSCALL(__NR_close, fd);
+}
+
 static int prot_bsd_to_linux(int prot)
 {
 	int linux_prot = 0;
@@ -116,6 +493,8 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 
 	if ((unsigned long)ret > (unsigned long) -4096)
 		ret = (void*)(long) errno_linux_to_bsd((int) ret);
+	else
+		__darling_maxprot_forget((unsigned long) ret, len); /* a new mapping has the full maximum */
 
 	return ret;
 }
@@ -127,6 +506,8 @@ long sys_munmap(void* addr, unsigned long len)
 	ret = LINUX_SYSCALL2(__NR_munmap, addr, len);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
+	else
+		__darling_maxprot_forget((unsigned long) addr, len);
 
 	return ret;
 }
@@ -134,6 +515,11 @@ long sys_munmap(void* addr, unsigned long len)
 long sys_mprotect(void* addr, unsigned long len, int prot)
 {
 	int linux_prot, ret;
+
+	/* XNU mprotect: a protection above the range's maximum is EACCES and
+	 * nothing changes (vm_map_protect -> KERN_PROTECTION_FAILURE). */
+	if (!__darling_maxprot_allows((unsigned long) addr, len, prot & (PROT_READ | PROT_WRITE | PROT_EXEC)))
+		return -EACCES;
 
 	linux_prot = prot_bsd_to_linux(prot);
 
