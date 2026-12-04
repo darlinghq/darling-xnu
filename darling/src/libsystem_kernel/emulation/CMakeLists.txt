@@ -197,6 +197,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
 	src/xnu_syscall/bsd/impl/misc/kdebug_trace.c
 	src/xnu_syscall/bsd/impl/misc/mac_syscall.c
+	src/xnu_syscall/bsd/impl/misc/os_fault_with_payload.c
 	src/xnu_syscall/bsd/impl/misc/proc_info.c
 	src/xnu_syscall/bsd/impl/misc/ptrace.c
 	src/xnu_syscall/bsd/impl/misc/reboot.c
