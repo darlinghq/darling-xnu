@@ -78,6 +78,10 @@ MI_ENTRY_POINT(___syscall)
 		ldr x7, [sp, #48]
 		DO_SYSCALL(SYS_syscall, cerror)
 		ret
+#elif defined(__ppc__)
+
+__SYSCALL(___syscall, syscall, 0)
+
 #else
 #error Unsupported architecture
 #endif

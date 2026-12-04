@@ -603,7 +603,7 @@
  * the conformance macros stayed undefined and arm64 code got i386-era $UNIX2003 aliases. Default to macOS. */
 #if defined(PLATFORM_MacOSX) || !defined(__DARWIN_ONLY_UNIX_CONFORMANCE)
 /* Platform: MacOSX */
-#if defined(__i386__)
+#if defined(__i386__) || defined(__ppc__)
 #define __DARWIN_ONLY_64_BIT_INO_T      0
 #define __DARWIN_ONLY_UNIX_CONFORMANCE  0
 #define __DARWIN_ONLY_VERS_1050         0
@@ -970,6 +970,7 @@
 #if !defined(__sys_cdefs_arch_unknown__) && defined(__i386__)
 #elif !defined(__sys_cdefs_arch_unknown__) && defined(__x86_64__)
 #elif !defined(__sys_cdefs_arch_unknown__) && defined(__arm__)
+#elif !defined(__sys_cdefs_arch_unknown__) && defined(__ppc__)
 #elif !defined(__sys_cdefs_arch_unknown__) && defined(__arm64__)
 #else
 #error Unsupported architecture

@@ -21,7 +21,7 @@
  * @APPLE_LICENSE_HEADER_END@
  */
 
-#if !defined(__i386__)
+#if !defined(__i386__) && !defined(__ppc__)
 
 #include <sys/ioctl.h>
 #include <stdarg.h>

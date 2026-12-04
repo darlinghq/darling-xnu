@@ -34,6 +34,8 @@
 #if defined (__i386__) || defined (__x86_64__)
 #include "i386/cpu_capabilities.h"
 /* DARLING: also accept __aarch64__, the arm64 spelling of Linux compilers */
+#elif defined (__ppc__)
+#include "ppc/cpu_capabilities.h"
 #elif defined (__arm__) || defined (__arm64__) || defined (__aarch64__)
 #include "arm/cpu_capabilities.h"
 #else
@@ -43,6 +45,8 @@
 #else /* !KERNEL_PRIVATE -- System Framework header */
 #if defined (__i386__) || defined(__x86_64__)
 #include <System/i386/cpu_capabilities.h>
+#elif defined (__ppc__)
+#include <System/ppc/cpu_capabilities.h>
 #elif defined (__arm__) || defined(__arm64__)
 #include <System/arm/cpu_capabilities.h>
 #else

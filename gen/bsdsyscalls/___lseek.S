@@ -64,6 +64,11 @@ __SYSCALL(___lseek, lseek, 4)
 
 __SYSCALL(___lseek, lseek, 3)
 
+#elif defined(__ppc__)
+
+// the 64-bit offset comes back in r3:r4: the stub fails with -errno in r3, which is far from any offset's high word
+__SYSCALL(___lseek, lseek, 3)
+
 #else
 #error Unsupported architecture
 #endif

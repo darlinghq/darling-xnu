@@ -162,7 +162,7 @@
  * @discussion
  * When set, the os_atomic_*_exclusive() macros are defined.
  */
-#if defined(__i386__) || defined(__x86_64__)
+#if defined(__i386__) || defined(__x86_64__) || defined(__ppc__)
 #define OS_ATOMIC_HAS_LLSC  0
 #elif defined(__arm__) || defined(__arm64__)
 #define OS_ATOMIC_HAS_LLSC  1

@@ -79,6 +79,19 @@ MI_ENTRY_POINT(___pipe)
 	ret							// Done
 #endif
 
+#elif defined(__ppc__)
+
+// pipe returns the two descriptors in r3 and r4; the array address waits below the stack pointer (the
+// red zone of the ppc ABI) across the call, which is a leaf stub
+MI_ENTRY_POINT(___pipe)
+	stw	r3, -4(r1)
+	UNIX_SYSCALL_NONAME(pipe, 0, cerror_nocancel)
+	lwz	r12, -4(r1)
+	stw	r3, 0(r12)
+	stw	r4, 4(r12)
+	li	r3, 0
+	blr
+
 #else
 #error Unsupported architecture
 #endif

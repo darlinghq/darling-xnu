@@ -59,7 +59,41 @@
  */
 #define ULF_NO_ERRNO_BIT 0x01000000
 
-#if defined(__i386__)
+#if defined(__ppc__)
+
+#include <architecture/ppc/mode_independent_asm.h>
+
+/*
+ * The "kernel" entry of the ppc slice is __darling_bsd_syscall (ppc/darling_syscall_stubs.S in
+ * libsystem_kernel): called with the syscall number in r0 and the arguments of the C calling
+ * convention in r3.., it returns the result in r3, or -errno (-4095..-1) on failure, like the
+ * x86 entries. A failure is handed to cerror, which stores errno and returns -1. The caller's
+ * link register waits in r11, which the entry leaves alone, across the call.
+ */
+#define UNIX_SYSCALL_NONAME(name, nargs, cerror)	\
+	mflr	r11				@\
+	li	r0, SYS_##name			@\
+	bl	__darling_bsd_syscall		@\
+	mtlr	r11				@\
+	addi	r12, r3, 4095			@\
+	cmplwi	r12, 4095			@\
+	bge+	1f				@\
+	neg	r3, r3				@\
+	MI_BRANCH_EXTERNAL(_##cerror)		@\
+1:
+
+#define PSEUDO(pseudo, name, nargs, cerror)	\
+	MI_ENTRY_POINT(pseudo)			@\
+	UNIX_SYSCALL_NONAME(name, nargs, cerror)
+
+#define __SYSCALL2(pseudo, name, nargs, cerror)	\
+	PSEUDO(pseudo, name, nargs, cerror)	@\
+	blr
+
+#define __SYSCALL(pseudo, name, nargs)		\
+	__SYSCALL2(pseudo, name, nargs, cerror)
+
+#elif defined(__i386__)
 
 #include <architecture/i386/asm_help.h>
 #include <mach/i386/syscall_sw.h>

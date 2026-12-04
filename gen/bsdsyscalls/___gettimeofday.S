@@ -115,6 +115,10 @@ ___gettimeofday:
     SYSCALL_NONAME(gettimeofday, 3, cerror_nocancel)
     ret
 
+#elif defined(__ppc__)
+
+__SYSCALL(___gettimeofday, gettimeofday, 3)
+
 #else
 #error Unsupported architecture
 #endif

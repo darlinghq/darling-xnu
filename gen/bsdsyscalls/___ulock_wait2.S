@@ -9,3 +9,7 @@
 #if defined(__arm64__) || defined(__i386__) || defined(__x86_64__)
 ULOCK_SYSCALL(___ulock_wait2, ulock_wait2, 5, cerror_nocancel)
 #endif
+
+#if defined(__ppc__)
+__SYSCALL(___ulock_wait2, ulock_wait2, 5)
+#endif

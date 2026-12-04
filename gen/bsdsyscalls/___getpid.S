@@ -168,6 +168,10 @@ L_notcached:
 	stxr	wzr, w0, [x9]				// Try to store, but don't care if we fail (someone will win, or not)
 L_done:
 	ret									// Done
+#elif defined(__ppc__)
+
+__SYSCALL(___getpid, getpid, 0)
+
 #else
 #error Unsupported architecture
 #endif

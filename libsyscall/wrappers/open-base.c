@@ -27,7 +27,7 @@
 #include <sys/types.h>
 #include <TargetConditionals.h>
 
-#if !defined(__i386__)
+#if !defined(__i386__) && !defined(__ppc__)
 
 #if TARGET_OS_OSX
 #include <stdbool.h>
@@ -161,4 +161,4 @@ openat$NOCANCEL(int fd, const char *path, int oflag, ...)
 	           OPENAT_SYSCALL, FCNTL_SYSCALL);
 #endif /* !TARGET_OS_OSX */
 }
-#endif /* !defined(__i386__) */
+#endif /* !defined(__i386__) && !defined(__ppc__) */
