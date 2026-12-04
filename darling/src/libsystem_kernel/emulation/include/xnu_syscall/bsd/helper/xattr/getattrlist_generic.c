@@ -155,17 +155,24 @@ struct attribute_linux_statx {
 _Static_assert(sizeof(struct attribute_linux_statx) == 256, "Linux statx size");
 _Static_assert(offsetof(struct attribute_linux_statx, birth_seconds) == 80, "Linux statx birth offset");
 
+#ifdef __LP64__
+#define ATTR_TIMESPEC_SIZE 16
+#else
+#define ATTR_TIMESPEC_SIZE 8
+#endif
+
 static const struct attr_width common_attr_widths[] = {
 	{ 0x00000001, 8 }, { 0x00000002, 4 }, { 0x00000004, 8 },
 	{ 0x00000008, 4 }, { ATTR_CMN_OBJTAG, 4 }, { 0x00000020, 8 },
 	{ 0x00000040, 8 }, { 0x00000080, 8 }, { 0x00000100, 4 },
-	{ 0x00000200, 16 }, { 0x00000400, 16 }, { 0x00000800, 16 },
-	{ 0x00001000, 16 }, { 0x00002000, 16 }, { ATTR_CMN_FNDRINFO, 32 },
+	{ 0x00000200, ATTR_TIMESPEC_SIZE }, { 0x00000400, ATTR_TIMESPEC_SIZE },
+	{ 0x00000800, ATTR_TIMESPEC_SIZE }, { 0x00001000, ATTR_TIMESPEC_SIZE },
+	{ 0x00002000, ATTR_TIMESPEC_SIZE }, { ATTR_CMN_FNDRINFO, 32 },
 	{ 0x00008000, 4 }, { 0x00010000, 4 }, { 0x00020000, 4 },
 	{ 0x00040000, 4 }, { 0x00080000, 4 }, { 0x00100000, 4 },
 	{ 0x00200000, 4 }, { 0x00400000, 8 }, { 0x00800000, 16 },
 	{ 0x01000000, 16 }, { 0x02000000, 8 }, { 0x04000000, 8 },
-	{ 0x08000000, 8 }, { 0x10000000, 16 }, { 0x20000000, 4 },
+	{ 0x08000000, 8 }, { 0x10000000, ATTR_TIMESPEC_SIZE }, { 0x20000000, 4 },
 	{ 0x40000000, 4 }, { ATTR_CMN_RETURNED_ATTRS, 20 }, { 0, 0 },
 };
 
@@ -254,9 +261,43 @@ static int attribute_fd_finder_info(int fd, int volume, char* output)
 
 static void pack_time(char* destination, int64_t seconds, uint64_t nanoseconds)
 {
+#ifdef __LP64__
 	memcpy(destination, &seconds, sizeof(seconds));
 	memcpy(destination + sizeof(seconds), &nanoseconds, sizeof(nanoseconds));
+#else
+	int32_t sec32 = (int32_t)seconds;
+	int32_t nsec32 = (int32_t)nanoseconds;
+	memcpy(destination, &sec32, sizeof(sec32));
+	memcpy(destination + sizeof(sec32), &nsec32, sizeof(nsec32));
+#endif
 }
+
+static long attribute_fstat(int fd, struct linux_stat* st)
+{
+#ifdef __NR_fstat64
+	// i386: __NR_fstat fills the old, narrower struct stat.
+	return LINUX_SYSCALL(__NR_fstat64, fd, st);
+#else
+	return LINUX_SYSCALL(__NR_fstat, fd, st);
+#endif
+}
+
+#if HAS_PATH
+static int attribute_vchroot_expand(int dfd, const char* path, unsigned long options,
+	struct vchroot_expand_args* vc)
+{
+	__SIZE_TYPE__ len = 0;
+	while (len < sizeof(vc->path) && path[len] != '\0')
+		++len;
+	if (len >= sizeof(vc->path))
+		return -ENAMETOOLONG;
+	memcpy(vc->path, path, len + 1);
+	vc->flags = (options & FSOPT_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+	vc->dfd = atfd(dfd);
+	int rv = vchroot_expand(vc);
+	return rv < 0 ? errno_linux_to_bsd(rv) : 0;
+}
+#endif
 
 // What the volume attributes of an object are made of.
 struct volume_attrs {
@@ -397,7 +438,7 @@ static uint32_t linux_mode_to_vtype(unsigned int mode)
 	return 0; // VNON
 }
 
-static int attribute_validate_request(struct xnu_attrlist* alist, unsigned long options)
+static int attribute_validate_request_for_kind(struct xnu_attrlist* alist, unsigned long options, int is_dir)
 {
 	if (alist->bitmapcount != ATTR_BIT_MAP_COUNT)
 		return -EINVAL;
@@ -416,7 +457,8 @@ static int attribute_validate_request(struct xnu_attrlist* alist, unsigned long 
 	if (alist->volattr && (alist->fileattr || alist->dirattr ||
 		(alist->forkattr && !(options & FSOPT_ATTR_CMN_EXTENDED))))
 		return -EINVAL;
-	if ((alist->dirattr & ~0x3fU) || (alist->fileattr & ~0x37ffU) ||
+	if ((is_dir != 0 && (alist->dirattr & ~0x3fU)) ||
+		(is_dir != 1 && (alist->fileattr & ~0x37ffU)) ||
 		(alist->forkattr & ~0x7ffU))
 		return -EINVAL;
 	if (options & FSOPT_ATTR_CMN_EXTENDED) {
@@ -435,15 +477,22 @@ static int attribute_validate_request(struct xnu_attrlist* alist, unsigned long 
 		return -ENOTSUP;
 	if (!returnSupportedAttributes && (alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->dirattr & DIR_SUPPORTED) != alist->dirattr)
+	if (!returnSupportedAttributes && is_dir != 0 && (alist->dirattr & DIR_SUPPORTED) != alist->dirattr)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->fileattr & FILE_SUPPORTED) != alist->fileattr)
+	if (!returnSupportedAttributes && is_dir != 1 && (alist->fileattr & FILE_SUPPORTED) != alist->fileattr)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
+	if (!returnSupportedAttributes && !alist->volattr && (alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
 		return -ENOTSUP;
 
 	return 0;
 }
+
+#if HAS_PATH
+static int attribute_validate_request(struct xnu_attrlist* alist, unsigned long options)
+{
+	return attribute_validate_request_for_kind(alist, options, -1);
+}
+#endif
 
 static int attribute_directory_mount_status(int fd, const char* path, uint32_t* status);
 
@@ -475,9 +524,6 @@ int bulk)
 	__SIZE_TYPE__ itemNameLength = 0;
 	__SIZE_TYPE__ fullPathLength = 0;
 	char fullPath[4096];
-#if !HAS_PATH
-	char descriptorPath[4096];
-#endif
 	__SIZE_TYPE__ variableSize = 0;
 	__SIZE_TYPE__ fixedSize;
 	uint32_t packedCommon;
@@ -504,12 +550,7 @@ int bulk)
 		return -EFAULT;
 
 	struct vchroot_expand_args vc;
-	vc.flags = (options & FSOPT_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
-	vc.dfd = atfd(fd);
-
-	strcpy(vc.path, path);
-	rv = vchroot_expand(&vc);
-	
+	rv = attribute_vchroot_expand(fd, path, options, &vc);
 	if (rv < 0)
 		return rv;
 
@@ -517,21 +558,22 @@ int bulk)
 	rv = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &fileStat,
 		(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
 #else
-rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
+	rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 		(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
 #endif
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 #else
-#ifdef __NR_fstat64
-	// i386: __NR_fstat fills the old, narrower struct stat.
-	rv = LINUX_SYSCALL(__NR_fstat64, fd, &fileStat);
-#else
-	rv = LINUX_SYSCALL(__NR_fstat, fd, &fileStat);
-#endif
+	rv = attribute_fstat(fd, &fileStat);
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 #endif
+
+	if (!bulk) {
+		rv = attribute_validate_request_for_kind(alist, options, S_ISDIR(fileStat.st_mode));
+		if (rv < 0)
+			return rv;
+	}
 
 	returnSupportedAttributes = (alist->commonattr & ATTR_CMN_RETURNED_ATTRS) != 0;
 	packInvalidAttributes = (options & FSOPT_PACK_INVAL_ATTRS) != 0;
@@ -558,18 +600,51 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 			availableDir &= ~4U;
 	}
 
+	int needGuestPath = (alist->commonattr & 0x08000000) ||
+		(!bulk && (alist->commonattr & ATTR_CMN_NAME));
+#if HAS_PATH
+	int haveGuestPath = 0;
+#endif
+	if (needGuestPath) {
+#if HAS_PATH
+		// O_PATH resolves the object without requiring read access or opening
+		// devices/FIFOs for I/O. Convert its kernel path into the guest namespace.
+		int pathfd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path,
+			010000000 | LINUX_O_CLOEXEC | ((options & FSOPT_NOFOLLOW) ? LINUX_O_NOFOLLOW : 0), 0);
+#else
+		int pathfd = fd; // Borrow the caller's descriptor; never close it.
+#endif
+		rv = pathfd < 0 ? errno_linux_to_bsd(pathfd) : 0;
+		if (rv == 0) {
+			struct vchroot_fdpath_args args = { .fd = pathfd, .path = fullPath, .maxlen = sizeof(fullPath) };
+			rv = vchroot_fdpath(&args);
+			if (rv < 0)
+				rv = errno_linux_to_bsd(rv);
+#if HAS_PATH
+			close_internal(pathfd);
+#endif
+		}
+		if (rv < 0) {
+#if !HAS_PATH
+			if (alist->commonattr & ATTR_CMN_NAME)
+				return rv;
+#endif
+			if (alist->commonattr & 0x08000000)
+				availableCommon &= ~0x08000000U;
+		} else {
+#if HAS_PATH
+			haveGuestPath = 1;
+#endif
+			if (alist->commonattr & 0x08000000)
+				fullPathLength = strlen(fullPath) + 1;
+		}
+	}
+
 	if (alist->commonattr & ATTR_CMN_NAME) {
 #if HAS_PATH
-		const char* namePath = vc.path;
+		const char* namePath = (!bulk && haveGuestPath) ? fullPath : (bulk ? path : vc.path);
 #else
-		// The name is the last component of the descriptor's path, as for
-		// getattrlist() on that path.
-		const char* namePath = descriptorPath;
-		struct vchroot_fdpath_args args = { .fd = fd, .path = descriptorPath,
-			.maxlen = sizeof(descriptorPath) };
-		rv = vchroot_fdpath(&args);
-		if (rv < 0)
-			return errno_linux_to_bsd(rv);
+		const char* namePath = fullPath;
 #endif
 		__SIZE_TYPE__ end = strlen(namePath);
 		while (end > 1 && namePath[end - 1] == '/') --end;
@@ -626,29 +701,6 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 				break;
 			}
 		}
-	}
-
-	if (alist->commonattr & 0x08000000) {
-#if HAS_PATH
-		// O_PATH resolves the object without requiring read access or opening
-		// devices/FIFOs for I/O. Convert its kernel path into the guest namespace.
-		int pathfd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path,
-			010000000 | LINUX_O_CLOEXEC | ((options & FSOPT_NOFOLLOW) ? LINUX_O_NOFOLLOW : 0), 0);
-#else
-		int pathfd = fd; // Borrow the caller's descriptor; never close it.
-#endif
-		rv = pathfd;
-		if (pathfd >= 0) {
-			struct vchroot_fdpath_args args = { .fd = pathfd, .path = fullPath, .maxlen = sizeof(fullPath) };
-			rv = vchroot_fdpath(&args);
-#if HAS_PATH
-			close_internal(pathfd);
-#endif
-		}
-		if (rv < 0)
-			availableCommon &= ~0x08000000U;
-		else
-			fullPathLength = strlen(fullPath) + 1;
 	}
 
 	// The volume attributes describe the volume that holds the object (the caller passes the volume root, but any
@@ -1007,8 +1059,8 @@ static int attribute_directory_mount_status(int fd, const char* path, uint32_t* 
 	}
 	if (result >= 0) {
 		struct linux_stat object_stat, root_stat;
-		long rv = LINUX_SYSCALL(__NR_fstat, object, &object_stat);
-		if (rv >= 0) rv = LINUX_SYSCALL(__NR_fstat, root_fd, &root_stat);
+		long rv = attribute_fstat(object, &object_stat);
+		if (rv >= 0) rv = attribute_fstat(root_fd, &root_stat);
 		if (rv < 0) result = errno_linux_to_bsd(rv);
 		else *status = object_stat.st_dev == root_stat.st_dev &&
 			object_stat.st_ino == root_stat.st_ino ? 1 : 0;
@@ -1028,9 +1080,10 @@ long FUNC_NAME(int fd,
 	// Pure volume capability/availability queries need no root-object fields.
 	if (!alist)
 		return -EFAULT;
-	int validation = attribute_validate_request(alist, options);
-	if (validation < 0)
-		return validation;
+#if HAS_PATH
+	if (!path)
+		return -EFAULT;
+#endif
 	// ATTR_VOL_UUID and ATTR_VOL_NAME come from the volume root, whichever object was asked about.
 	if (!alist->volattr || !((alist->commonattr & COMMON_SUPPORTED & 0x0027fff7U) || (alist->volattr & (ATTR_VOL_UUID | ATTR_VOL_NAME))))
 		return attribute_get_object(fd,
@@ -1040,12 +1093,10 @@ long FUNC_NAME(int fd,
 			alist, buffer, size, options, 0);
 
 	int object = fd, result;
+	struct linux_stat st;
 #if HAS_PATH
-	if (!path)
-		return -EFAULT;
-	struct vchroot_expand_args input = { .flags = (options & FSOPT_NOFOLLOW) ? 0 : VCHROOT_FOLLOW, .dfd = atfd(fd) };
-	strcpy(input.path, path);
-	result = vchroot_expand(&input);
+	struct vchroot_expand_args input;
+	result = attribute_vchroot_expand(fd, path, options, &input);
 	if (result < 0)
 		return result;
 	object = LINUX_SYSCALL(__NR_openat, input.dfd, input.path,
@@ -1053,6 +1104,20 @@ long FUNC_NAME(int fd,
 	if (object < 0)
 		return errno_linux_to_bsd(object);
 #endif
+	long stat_rv = attribute_fstat(object, &st);
+	if (stat_rv < 0) {
+#if HAS_PATH
+		close_internal(object);
+#endif
+		return errno_linux_to_bsd(stat_rv);
+	}
+	int validation = attribute_validate_request_for_kind(alist, options, S_ISDIR(st.st_mode));
+	if (validation < 0) {
+#if HAS_PATH
+		close_internal(object);
+#endif
+		return validation;
+	}
 	struct vchroot_expand_args guest = { .flags = VCHROOT_FOLLOW, .dfd = -100 };
 	strcpy(guest.path, "/");
 	result = vchroot_expand(&guest);
