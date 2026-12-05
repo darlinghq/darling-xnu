@@ -17,6 +17,7 @@
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #include <elfcalls.h>
 
@@ -192,8 +193,7 @@ size_t elfcalls_get_size(void) {
 }
 #endif
 
-VISIBLE
-uint64_t mach_absolute_time(void)
+uint64_t darling_monotonic_ns(void)
 {
 	struct timespec ts;
 	uint64_t out;
@@ -204,6 +204,12 @@ uint64_t mach_absolute_time(void)
 	out += ts.tv_sec * NSEC_PER_SEC;
 	
 	return out;
+}
+
+VISIBLE
+uint64_t mach_absolute_time(void)
+{
+	return darling_ns_to_mach(darling_monotonic_ns());
 }
 
 VISIBLE
