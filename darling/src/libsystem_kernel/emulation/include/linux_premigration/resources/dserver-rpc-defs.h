@@ -8,6 +8,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
+#include <darling/emulation/conversion/network/duct.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/common/simple.h>
@@ -83,6 +84,16 @@ static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hoo
 #endif
 };
 
+// x86Sim: how many times a thread looks for darlingserver's reply without waiting (recvmsg with MSG_DONTWAIT, then
+// DSERVER_RPC_SPIN_PAUSES pause instructions: about 0.25 us a look) before it sleeps in recvmsg(). Most calls are
+// answered within a few microseconds, and a thread that is still awake then saves its own sleep and wakeup and the
+// server the work of waking it: a sleeping round trip over the socket costs about 3 us on its own, one where both
+// ends are awake about 1 us. The pauses leave the core's other hardware thread (often the server, or the thread
+// that will reply) most of its time. 0: always sleep at once (as before). DARLING_RPC_SPIN=<n> in a program's
+// environment sets it (dserver-rpc-defs.c).
+#define DSERVER_RPC_SPIN_PAUSES 8
+extern int __dserver_rpc_spin;
+
 static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
 	long int ret = 0;
 	// recvmsg() shrinks msg_controllen to the size of the control data it received. after an S2C call, restore it
@@ -90,12 +101,23 @@ static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_
 	__typeof__(out_message->msg_controllen) controllen = out_message->msg_controllen;
 
 retry:
-	out_message->msg_controllen = controllen;
+	for (int spin = __dserver_rpc_spin; ; spin--) {
+		out_message->msg_controllen = controllen;
+		const int flags = (spin > 0) ? LINUX_MSG_DONTWAIT : 0;
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
+		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, flags }));
 #else
-	ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
+		ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, flags);
 #endif
+		if (spin <= 0 || ret != -LINUX_EAGAIN) {
+			break;
+		}
+#if defined(__x86_64__) || defined(__i386__)
+		for (int pause = 0; pause < DSERVER_RPC_SPIN_PAUSES; pause++) {
+			__builtin_ia32_pause();
+		}
+#endif
+	}
 	if (ret < 0) {
 		return ret;
 	}

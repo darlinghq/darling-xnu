@@ -81,6 +81,8 @@ _libkernel_functions_t _libkernel_functions;
 extern void psynch_inproc_init(const char* envp[]);
 // reads the kill switch of in-process Mach messaging (emulation/.../mach/impl/mach_sq.c)
 extern void mach_sq_init(const char* envp[]);
+// how long a thread looks for darlingserver's reply before it sleeps (emulation/.../resources/dserver-rpc-defs.c)
+extern void dserver_rpc_spin_init(const char* envp[]);
 #endif
 
 void
@@ -99,6 +101,7 @@ __libkernel_init(_libkernel_functions_t fns,
 	sigexc_setup();
 	psynch_inproc_init(envp);
 	mach_sq_init(envp);
+	dserver_rpc_spin_init(envp);
 #else
 	mach_init();
 #endif
