@@ -6,6 +6,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
+#include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 
 #include <darlingserver/rpc.h>
 
@@ -14,6 +15,44 @@
 	// Pass -DDSERVER_RPC_USE_LOG_FILE=1 to enable it.
 	#define DSERVER_RPC_USE_LOG_FILE 0
 #endif
+
+#ifndef DSERVER_RPC_SPIN_DEFAULT
+	#define DSERVER_RPC_SPIN_DEFAULT 24
+#endif
+
+int __dserver_rpc_spin = DSERVER_RPC_SPIN_DEFAULT;
+
+// every thread starts with no debt (dserver-rpc-defs.h)
+struct dserver_rpc_spin_state __dserver_rpc_spin_states[DSERVER_RPC_SPIN_SLOTS];
+
+unsigned int dserver_rpc_spin_now_us(void) {
+	struct timespec ts;
+	// through the vDSO where Darling uses it, a system call otherwise; if the clock cannot be read, every call
+	// looks like it came right after the previous one and only the debt decides
+	if (__linux_clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return 0;
+	}
+	return (unsigned int)ts.tv_sec * 1000000u + (unsigned int)(ts.tv_nsec / 1000);
+}
+
+// DARLING_RPC_SPIN=<n> (0 to 4096) sets __dserver_rpc_spin for the program (read once, at libsystem_kernel's start)
+void dserver_rpc_spin_init(const char* envp[]) {
+	static const char setting[] = "DARLING_RPC_SPIN=";
+
+	for (unsigned long i = 0; envp != NULL && envp[i] != NULL; i++) {
+		unsigned long k = 0;
+		while (setting[k] != '\0' && envp[i][k] == setting[k])
+			k++;
+		if (setting[k] != '\0')
+			continue;
+		int n = 0;
+		const char* v = envp[i] + k;
+		while (*v >= '0' && *v <= '9' && n <= 4096)
+			n = n * 10 + (*v++ - '0');
+		if (*v == '\0' && v != envp[i] + k)
+			__dserver_rpc_spin = (n > 4096) ? 4096 : n;
+	}
+}
 
 void __dserver_rpc_hooks_push_reply(int socket, const dserver_rpc_hooks_msghdr_t* reply, size_t size) {
 	dserver_rpc_call_push_reply_t call = {
