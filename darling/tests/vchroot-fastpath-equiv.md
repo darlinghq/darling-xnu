@@ -35,8 +35,8 @@ cover:
 It also requires the fast path to answer the common cases (an existing deep path, a path through a link, a path
 outside the prefix); otherwise the comparison would prove nothing.
 
-The one difference allowed is the number of symbolic links followed in a row: the walk gives up on the 32nd, as macOS
-does (`MAXSYMLINKS` is 32, a chain of 31 resolves; observed on macOS 26.7.3), the kernel follows 40, so a chain of 32
+The one difference allowed is the number of symbolic links followed in a row: the walk gives up on the 33rd, as macOS
+does (`MAXSYMLINKS` is 32, a chain of 32 resolves; observed on macOS 26.7.3 and Mac OS X 10.14.4), the kernel follows 40, so a chain of 33
 to 40 resolves through the fast path. The test lists such cases as notes.
 
 Expected output: `PASS vchroot fast path equivalence [<layout>]` for each layout.
