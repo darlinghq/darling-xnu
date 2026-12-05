@@ -1,0 +1,5 @@
+# mach time unit of arm64 guests
+
+Build `mach-timebase-deadline.c` as a Darwin arm64 executable against libSystem with the configured Darling toolchain and run it under Darling (about two seconds, no display). It checks that the arm64 timebase is 125/3, that `mach_absolute_time()` counts about 7.2 million ticks in 300 ms, and that deadlines in those ticks are reached after the time asked for: an absolute `dispatch_time_t` built like the Swift runtime builds it, `mach_wait_until`, `mk_timer_arm` (with `mk_timer_cancel` returning the expiry in ticks). `semaphore_timedwait` (seconds and nanoseconds) is a guard that the internal nanosecond arithmetic stays right.
+
+Before the change the timebase was 1/1 and a tick was a nanosecond: the tick-rate check and the dispatch deadline check fail (the deadline of Swift's `Task.sleep`, nanoseconds times 3/125, read as nanoseconds since boot, a time long past, so every sleep returned at once and a polling loop spun at 100% CPU), exit 1. With the change they pass, exit 0.
