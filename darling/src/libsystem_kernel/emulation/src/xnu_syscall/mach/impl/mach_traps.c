@@ -263,7 +263,8 @@ static kern_return_t semaphore_wait_common(const char* name, mach_port_name_t wa
 		}
 
 		if (code < 0) {
-			if (code == -LINUX_EINTR) {
+			// the server is gone (the container is shutting down)
+			if (code == -LINUX_EINTR || code == -LINUX_ECONNREFUSED) {
 				return KERN_ABORTED;
 			}
 			__simple_printf("%s failed (internally): %d\n", name, code);
