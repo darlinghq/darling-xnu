@@ -655,9 +655,9 @@ out:
 }
 #endif
 
-// Symbolic links followed in one lookup. macOS fails the 32nd (MAXSYMLINKS in <sys/param.h> is 32; a chain of 31 links
-// resolves and one of 32 gives ELOOP, observed on macOS 26.7.3).
-static const int MAX_SYMLINK_DEPTH = 31;
+// Symbolic links followed in one lookup, counted over the whole path (nested or not). macOS fails the 32nd
+// (MAXSYMLINKS in <sys/param.h> is 32; a chain of 31 links resolves and one of 32 gives ELOOP, observed on macOS 26.7.3).
+static const int MAX_SYMLINKS_FOLLOWED = 31;
 
 struct context
 {
@@ -667,7 +667,7 @@ struct context
 	char current_path[4096];
 	int current_path_len;
 
-	int symlink_depth;
+	int symlinks_followed;
 	bool unknown_component;
 	bool follow;
 };
@@ -739,13 +739,14 @@ static void init_vchroot_path(void)
 
 // Fast path. The walk below lstat()s every component of every path, which is a long series of lookups in the prefix's
 // overlay for a deep path. openat2() resolves the whole path in the kernel with the same meaning: RESOLVE_IN_ROOT on a
-// descriptor of the prefix makes absolute symlinks resolve inside the prefix, as the walk does. Paths into the real
-// root (/Volumes/SystemRoot/...) are resolved with RESOLVE_NO_SYMLINKS (the walk resolves an absolute symlink there
-// inside the prefix, the kernel would not). The fast path only answers paths that exist, and leaves everything else to
-// the walk: "..", /proc, a nested /Volumes/SystemRoot, a result inside the prefix's /proc or /Volumes/SystemRoot
-// mounts, and every error, including a missing component (the walk's case-insensitive lookup) and a dangling link.
-// It differs from the walk in one way: the kernel follows up to 40 symbolic links in a row where the walk gives up
-// after 31 (as macOS does). Nothing is cached, so nothing goes stale.
+// descriptor of the prefix resolves the path inside the prefix, as the walk does. Paths into the real root
+// (/Volumes/SystemRoot/...) are resolved without it. Symbolic links are never followed (RESOLVE_NO_SYMLINKS): the walk
+// gives up on the 32nd link of a path (as macOS does), the kernel only on the 41st, and a path that went through links
+// would translate here where the walk, and macOS, fail it with ELOOP. A path with a link in it is the walk's, which
+// counts them. The fast path only answers paths that exist, and leaves everything else to the walk: "..", /proc, a
+// nested /Volumes/SystemRoot, a result inside the prefix's /proc or /Volumes/SystemRoot mounts, and every error,
+// including a missing component (the walk's case-insensitive lookup) and a dangling link. Nothing is cached, so
+// nothing goes stale.
 #ifdef TEST
 #define VCH_O_PATH O_PATH
 #define VCH_O_DIRECTORY O_DIRECTORY
@@ -844,7 +845,7 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 	struct vch_open_how how = {
 		.flags = VCH_O_PATH | VCH_O_CLOEXEC | (follow ? 0 : VCH_O_NOFOLLOW),
 		.mode = 0,
-		.resolve = VCH_RESOLVE_NO_MAGICLINKS | (in_prefix ? VCH_RESOLVE_IN_ROOT : VCH_RESOLVE_NO_SYMLINKS),
+		.resolve = VCH_RESOLVE_NO_MAGICLINKS | VCH_RESOLVE_NO_SYMLINKS | (in_prefix ? VCH_RESOLVE_IN_ROOT : 0),
 	};
 	int dfd = LINUX_AT_FDCWD;
 	if (in_prefix)
@@ -966,7 +967,7 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 #endif
 
 	ctxt.unknown_component = false;
-	ctxt.symlink_depth = 0;
+	ctxt.symlinks_followed = 0;
 	ctxt.current_root = prefix_path;
 	ctxt.current_root_len = prefix_path_len;
 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
@@ -1048,9 +1049,6 @@ int vchroot_expand(struct vchroot_expand_args* args)
 
 static int vchroot_run(const char* input_path, struct context* ctxt)
 {
-	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)
-		return -LINUX_ELOOP;
-
 	if (*input_path == '/')
 	{
 		strcpy(ctxt->current_path, ctxt->current_root);
@@ -1245,7 +1243,8 @@ after_icase:;
 							const bool orig_follow = ctxt->follow;
 
 							ctxt->follow = true;
-							ctxt->symlink_depth++;
+							if (++ctxt->symlinks_followed > MAX_SYMLINKS_FOLLOWED)
+								return -LINUX_ELOOP;
 
 							// resolve absolute symlinks within the prefix
 							//
@@ -1273,7 +1272,6 @@ after_icase:;
 
 							rv = vchroot_run(link, ctxt);
 
-							ctxt->symlink_depth--;
 							ctxt->follow = orig_follow;
 
 							if (rv != 0)
