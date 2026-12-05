@@ -6,6 +6,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
+#include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 
 #include <darlingserver/rpc.h>
 
@@ -20,6 +21,19 @@
 #endif
 
 int __dserver_rpc_spin = DSERVER_RPC_SPIN_DEFAULT;
+
+// every thread starts with no debt (dserver-rpc-defs.h)
+struct dserver_rpc_spin_state __dserver_rpc_spin_states[DSERVER_RPC_SPIN_SLOTS];
+
+unsigned int dserver_rpc_spin_now_us(void) {
+	struct timespec ts;
+	// through the vDSO where Darling uses it, a system call otherwise; if the clock cannot be read, every call
+	// looks like it came right after the previous one and only the debt decides
+	if (__linux_clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return 0;
+	}
+	return (unsigned int)ts.tv_sec * 1000000u + (unsigned int)(ts.tv_nsec / 1000);
+}
 
 // DARLING_RPC_SPIN=<n> (0 to 4096) sets __dserver_rpc_spin for the program (read once, at libsystem_kernel's start)
 void dserver_rpc_spin_init(const char* envp[]) {
