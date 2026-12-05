@@ -21,6 +21,7 @@
 // See vchroot-fastpath-equiv.md.
 
 #define TEST 1
+#define LINUX_AT_SYMLINK_NOFOLLOW AT_SYMLINK_NOFOLLOW
 #include "../src/libsystem_kernel/emulation/src/linux_premigration/name_equivalence.c"
 #define main vchroot_cli_main
 #include "../src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c"
@@ -30,7 +31,7 @@
 #include <sys/mount.h>
 #include <sys/time.h>
 
-static int failures, compared, engaged, declined, skipped;
+static int failures, compared, engaged, declined;
 static int verbose;
 
 #define P_PROBE(t) ((snprintf(probe, sizeof(probe), "%s/prefix", t), probe))
@@ -111,7 +112,7 @@ static void populate_lower(const char* b)
 	mkl(b, "/dirlink", "usr/lib/");
 	mkl(b, "/usr/lib/relup", "../bin/tool");
 	mkl(b, "/usr/lib/absself", "/usr/lib");
-	// chains of links: macOS follows 31 (MAXSYMLINKS is 32), the walk the same, the kernel 40
+	// chains of links: macOS follows 31 (MAXSYMLINKS is 32), the walk the same, the kernel 40 (the fast path follows none)
 	for (int i = 40; i > 1; i--)
 	{
 		char n[32], t[32];
@@ -234,14 +235,6 @@ static void compare(const char* label, const char* path, unsigned flags, int dfd
 		declined++;
 
 	bool same = wrv == frv && (wrv != 0 || strcmp(w.path, f.path) == 0);
-	// Documented difference: the kernel follows up to 40 links in a row where the walk gives up after 31, as macOS does
-	if (!same && wrv == -LINUX_ELOOP && frv == 0 && fused && strncmp(path, "/l", 2) == 0)
-	{
-		skipped++;
-		if (verbose)
-			printf("note %s %s follow=%u: walk ELOOP after 31 links, fast path resolves to %s\n", label, path, flags, f.path);
-		return;
-	}
 	if (!same)
 	{
 		failures++;
@@ -372,8 +365,8 @@ static void check_proc_files(bool proc_is_link, bool proc_is_mount)
 static void expect_engaged_minimum(void)
 {
 	// the common cases must really use the fast path, or the comparison proves nothing
-	static const char* const must[] = { "/usr/lib/libSystem.dylib", "/etc/hosts", "/lib/libSystem.dylib",
-		"/usr/lib/sub/deep/er/file", "/a/b/libSystem.dylib" };
+	static const char* const must[] = { "/usr/lib/libSystem.dylib", "/etc/hosts", "/usr/bin/tool",
+		"/usr/lib/sub/deep/er/file", "/usr/lib/Mixed/MiXeD.txt" };
 	for (unsigned i = 0; i < sizeof(must) / sizeof(must[0]); i++)
 	{
 		struct vchroot_expand_args a;
@@ -486,8 +479,8 @@ int main(int argc, char** argv)
 	check_proc_files(procsym, procmount);
 	expect_engaged_minimum();
 
-	printf("%s compared %d cases: fast path used for %d, walk for %d; %d documented symlink-depth differences\n", label,
-		compared, engaged, declined, skipped);
+	printf("%s compared %d cases: fast path used for %d, walk for %d\n", label,
+		compared, engaged, declined);
 	if (failures)
 	{
 		printf("FAILED %d\n", failures);
