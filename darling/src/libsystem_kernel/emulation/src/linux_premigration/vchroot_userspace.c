@@ -655,9 +655,12 @@ out:
 }
 #endif
 
-// Symbolic links followed in one lookup, counted over the whole path (nested or not). macOS fails the 32nd
-// (MAXSYMLINKS in <sys/param.h> is 32; a chain of 31 links resolves and one of 32 gives ELOOP, observed on macOS 26.7.3).
-static const int MAX_SYMLINKS_FOLLOWED = 31;
+// Symbolic links followed in one lookup, counted over the whole path (nested or not, the links in the directories
+// leading to it included). macOS follows 32 (MAXSYMLINKS in <sys/param.h>) and fails the 33rd with ELOOP: black-box
+// observation on macOS 26.7.3 and Mac OS X 10.14.4, where a path through a link to "." resolves when it goes through
+// it 32 times from /private/tmp, or 31 times from /tmp (itself a link), and gives ELOOP one time more.
+// Test: darling/tests/vchroot-eloop.c.
+static const int MAX_SYMLINKS_FOLLOWED = 32;
 
 struct context
 {
@@ -739,14 +742,15 @@ static void init_vchroot_path(void)
 
 // Fast path. The walk below lstat()s every component of every path, which is a long series of lookups in the prefix's
 // overlay for a deep path. openat2() resolves the whole path in the kernel with the same meaning: RESOLVE_IN_ROOT on a
-// descriptor of the prefix resolves the path inside the prefix, as the walk does. Paths into the real root
-// (/Volumes/SystemRoot/...) are resolved without it. Symbolic links are never followed (RESOLVE_NO_SYMLINKS): the walk
-// gives up on the 32nd link of a path (as macOS does), the kernel only on the 41st, and a path that went through links
-// would translate here where the walk, and macOS, fail it with ELOOP. A path with a link in it is the walk's, which
-// counts them. The fast path only answers paths that exist, and leaves everything else to the walk: "..", /proc, a
-// nested /Volumes/SystemRoot, a result inside the prefix's /proc or /Volumes/SystemRoot mounts, and every error,
-// including a missing component (the walk's case-insensitive lookup) and a dangling link. Nothing is cached, so
-// nothing goes stale.
+// descriptor of the prefix makes absolute symlinks resolve inside the prefix, as the walk does. Paths into the real
+// root (/Volumes/SystemRoot/...) are resolved with RESOLVE_NO_SYMLINKS (the walk resolves an absolute symlink there
+// inside the prefix, the kernel would not). The fast path only answers paths that exist, and leaves everything else to
+// the walk: "..", /proc, a nested /Volumes/SystemRoot, a result inside the prefix's /proc or /Volumes/SystemRoot
+// mounts, and every error, including a missing component (the walk's case-insensitive lookup) and a dangling link.
+// It differs from the walk in one way: the kernel follows up to 40 symbolic links in one lookup where the walk, as
+// macOS, gives up after 32, so a path that follows 33 to 40 links translates here. A path of more than 40 links fails
+// in the kernel and goes to the walk, which gives ELOOP. Following links here keeps the paths that go through one
+// (/etc, /tmp, a framework's Resources) on the fast path. Nothing is cached, so nothing goes stale.
 #ifdef TEST
 #define VCH_O_PATH O_PATH
 #define VCH_O_DIRECTORY O_DIRECTORY
@@ -845,7 +849,7 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 	struct vch_open_how how = {
 		.flags = VCH_O_PATH | VCH_O_CLOEXEC | (follow ? 0 : VCH_O_NOFOLLOW),
 		.mode = 0,
-		.resolve = VCH_RESOLVE_NO_MAGICLINKS | VCH_RESOLVE_NO_SYMLINKS | (in_prefix ? VCH_RESOLVE_IN_ROOT : 0),
+		.resolve = VCH_RESOLVE_NO_MAGICLINKS | (in_prefix ? VCH_RESOLVE_IN_ROOT : VCH_RESOLVE_NO_SYMLINKS),
 	};
 	int dfd = LINUX_AT_FDCWD;
 	if (in_prefix)

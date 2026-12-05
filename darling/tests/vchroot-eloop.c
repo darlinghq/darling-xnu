@@ -28,9 +28,11 @@
 
 #include <ftw.h>
 
-// links a path may contain: macOS fails the 32nd (MAXSYMLINKS is 32)
-#define LIMIT 31
-#define CHAIN 40
+// links a path may follow: macOS follows 32 (MAXSYMLINKS) and fails the 33rd
+#define LIMIT 32
+// the kernel, and with it the openat2() fast path, follows 40
+#define KERNEL_LIMIT 40
+#define CHAIN 45
 
 static int failures;
 static char P[600];
@@ -76,9 +78,11 @@ static void expect(const char* what, const char* path, bool follow, int links, b
 		a.dfd = -100;
 		int rv = vchroot_expand_ex(&a, fast, &used);
 		int want = links > LIMIT ? -LINUX_ELOOP : 0;
-		// a path that follows a link is the walk's; one that does not is the fast path's, which must still engage
-		bool path_ok = used == (fast && !through_link);
-		if (rv != want || !path_ok)
+		// the one documented difference: the fast path resolves a path of LIMIT + 1 to KERNEL_LIMIT links
+		bool window = fast && used && rv == 0 && links > LIMIT && links <= KERNEL_LIMIT;
+		// the walk alone never uses the fast path; a path without a link is the fast path's, which must engage
+		bool path_ok = fast ? (used || through_link) : !used;
+		if ((rv != want && !window) || !path_ok)
 		{
 			failures++;
 			printf("FAIL %s%s: %d links, rv=%d (wanted %d), fast path %s (fast allowed: %d)\n", what, follow ? "" : " (nofollow)",
@@ -120,7 +124,7 @@ int main(void)
 	mkd("/d/sub");
 	mkl("/d/sub/self", ".");
 	char p[1400], n[32], t[32];
-	for (int i = CHAIN; i >= 1; i--)   // /d/c1 -> c2 -> ... -> c40 -> sub: link ci has CHAIN + 1 - i links
+	for (int i = CHAIN; i >= 1; i--)   // /d/c1 -> c2 -> ... -> c45 -> sub: link ci has CHAIN + 1 - i links
 	{
 		snprintf(n, sizeof(n), "/d/c%d", i);
 		if (i == CHAIN)
@@ -143,20 +147,22 @@ int main(void)
 	series("abs", "abs", 1, true);
 	series("up", "up", 1, true);
 
-	// a chain of nested links: 31 resolve, the 32nd does not
+	// a chain of nested links: 32 resolve, the 33rd does not
 	for (int i = CHAIN; i >= 1; i--)
 	{
 		snprintf(p, sizeof(p), "/d/c%d", i);
 		expect("chain", p, true, CHAIN + 1 - i, true);
 	}
 
-	// links met one after another and nested in one path add up
-	expect("20 x self, then a chain of 11", "/d/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/c30", true,
-		20 + 11, true);
-	expect("20 x self, then a chain of 12", "/d/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/c29", true,
+	// links met one after another and nested in one path add up (link ci is a chain of CHAIN + 1 - i)
+	expect("20 x self, then a chain of 12", "/d/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/c34", true,
 		20 + 12, true);
-	expect("a chain of 12, then 20 x self", "/d/c29/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self", true,
-		12 + 20, true);
+	expect("20 x self, then a chain of 13", "/d/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/c33", true,
+		20 + 13, true);
+	expect("a chain of 13, then 20 x self", "/d/c33/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self", true,
+		13 + 20, true);
+	expect("a chain of 25, then 20 x self", "/d/c21/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self/self", true,
+		25 + 20, true);
 
 	if (nftw(P, rm_entry, 16, FTW_DEPTH | FTW_PHYS))
 		die("remove scratch directory");

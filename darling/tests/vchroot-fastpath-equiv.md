@@ -1,8 +1,8 @@
 # vchroot: openat2 fast path against the component walk
 
 `vchroot-fastpath-equiv.c` is a host test of `vchroot_expand()` in `vchroot_userspace.c`. The function resolves a
-guest path to a Linux path in one of two ways: the fast path (one `openat2(RESOLVE_NO_SYMLINKS | RESOLVE_IN_ROOT)` on a
-descriptor of the prefix, without `RESOLVE_IN_ROOT` for paths below `/Volumes/SystemRoot`) and the component walk (an `lstat` per
+guest path to a Linux path in one of two ways: the fast path (one `openat2(RESOLVE_IN_ROOT)` on a descriptor of the
+prefix, or `RESOLVE_NO_SYMLINKS` for paths below `/Volumes/SystemRoot`) and the component walk (an `lstat` per
 component, which also does the case-insensitive lookup). The test runs the same inputs through both and requires the
 same result. It includes `vchroot_userspace.c` and `name_equivalence.c` directly, so it runs on the host, with
 `vchroot_expand_ex(args, false, ...)` forcing the walk. Build it with the SDK-less include shim and run it in a
@@ -32,9 +32,11 @@ cover:
   `/dev/null`, `/dev/stdin`;
 - the `/.nofollow/` prefix.
 
-It also requires the fast path to answer the common cases (an existing deep path and a path outside the prefix);
-otherwise the comparison would prove nothing. The fast path does not follow symbolic links: a path with a link in it is
-the walk's, which counts the links (the walk gives up on the 32nd, as macOS does: `MAXSYMLINKS` is 32, a chain of 31
-resolves, observed on macOS 26.7.3; the kernel follows 40). `vchroot-eloop.c` tests that limit.
+It also requires the fast path to answer the common cases (an existing deep path, a path through a link, a path
+outside the prefix); otherwise the comparison would prove nothing.
+
+The one difference allowed is the number of symbolic links followed in a row: the walk gives up on the 33rd, as macOS
+does (`MAXSYMLINKS` is 32, a chain of 32 resolves; observed on macOS 26.7.3 and Mac OS X 10.14.4), the kernel follows 40, so a chain of 33
+to 40 resolves through the fast path. The test lists such cases as notes.
 
 Expected output: `PASS vchroot fast path equivalence [<layout>]` for each layout.
