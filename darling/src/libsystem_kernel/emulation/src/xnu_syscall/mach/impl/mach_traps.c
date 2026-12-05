@@ -19,6 +19,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #include <darlingserver/rpc.h>
 #include <darlingserver/rpc-supplement.h>
@@ -217,22 +218,21 @@ kern_return_t semaphore_signal_thread_trap_impl(
 	return KERN_FAILURE;
 }
 
-extern uint64_t mach_absolute_time(void);
-
 #define SEMAPHORE_NSEC_PER_SEC 1000000000ull
 
 // The four semaphore wait traps share this. The server answers -DSERVER_RPC_RESTART when one of Darling's own
 // interrupts of the thread (a suspension, or a call the server makes the thread perform) ended the wait;
 // in XNU, these don't end the wait, so wait again. The semaphore of a *_signal variant has been signaled by
-// then, so only the wait is made again, and a timed wait keeps its original deadline (mach_absolute_time()
-// counts nanoseconds in Darling). Test: tests/mach-semaphore-thread-suspend.c in the main tree.
+// then, so only the wait is made again, and a timed wait keeps its original deadline (darling_monotonic_ns()
+// counts nanoseconds, which mach_absolute_time() does not on arm64).
+// Test: tests/mach-semaphore-thread-suspend.c in the main tree.
 static kern_return_t semaphore_wait_common(const char* name, mach_port_name_t wait_name, mach_port_name_t signal_name,
 		bool timed, unsigned int sec, clock_res_t nsec)
 {
 	uint64_t deadline = 0;
 
 	if (timed) {
-		deadline = mach_absolute_time() + (uint64_t)sec * SEMAPHORE_NSEC_PER_SEC + (uint32_t)nsec;
+		deadline = darling_monotonic_ns() + (uint64_t)sec * SEMAPHORE_NSEC_PER_SEC + (uint32_t)nsec;
 	}
 
 	for (;;) {
@@ -251,7 +251,7 @@ static kern_return_t semaphore_wait_common(const char* name, mach_port_name_t wa
 		if (code == -DSERVER_RPC_RESTART) {
 			signal_name = MACH_PORT_NULL;
 			if (timed) {
-				uint64_t now = mach_absolute_time();
+				uint64_t now = darling_monotonic_ns();
 				if (now >= deadline) {
 					return KERN_OPERATION_TIMED_OUT;
 				}
@@ -1008,7 +1008,7 @@ kern_return_t mk_timer_destroy_impl(mach_port_name_t name)
 
 kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 {
-	int code = dserver_rpc_mk_timer_arm(name, expire_time);
+	int code = dserver_rpc_mk_timer_arm(name, darling_mach_to_ns(expire_time));
 
 	if (code < 0) {
 		__simple_printf("mk_timer_arm failed (internally): %d\n", code);
@@ -1021,6 +1021,9 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
 {
 	int code = dserver_rpc_mk_timer_cancel(name, result_time);
+
+	if (code == KERN_SUCCESS && result_time != NULL)
+		*result_time = darling_ns_to_mach(*result_time);
 
 	if (code < 0) {
 		__simple_printf("mk_timer_cancel failed (internally): %d\n", code);
