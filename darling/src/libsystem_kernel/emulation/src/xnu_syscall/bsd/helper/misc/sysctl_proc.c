@@ -110,10 +110,9 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 			nproc++;
 	}
 
-	// x86Sim: KERN_PROC_PID names one process, so only its /proc entry is read. Listing every process and keeping
-	// the one asked for cost two darlingserver calls and three file reads per process: 1.7-2.6 ms with ~80
-	// processes, where Apple's simulator takes 79 us. UIKit asks (_UIKitProcessIsBeingDebugged) each time a layout
-	// breaks a constraint, which the keyboard's keyplane change does on every key that flips the shift state.
+	// KERN_PROC_PID names one process, so only its /proc entry is read. Listing every process and keeping the one
+	// asked for cost darlingserver calls and file reads for every process (milliseconds per query), and debugger
+	// checks (P_TRACED of the caller itself) make this query often.
 	if (what == KERN_PROC_PID)
 	{
 		if (flag > 0)
@@ -188,8 +187,7 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
 			// Avoid loading process info unless really needed
 			if (what != KERN_PROC_ALL || *buflen > 0)
 			{
-				// x86Sim: load_proc asks darlingserver whether the pid is one of its processes; asking here too
-				// doubled the calls
+				// load_proc asks darlingserver whether the pid is one of its processes
 				cur = load_proc(dent->d_name, what, flag);
 
 				if (cur != NULL)
@@ -392,8 +390,7 @@ void darling_process_uidgid(int pid, int* uid, int* gid)
 
 bool proc_start_time(uint64_t starttime, uint64_t* sec, uint64_t* usec)
 {
-	// x86Sim: the host's boot time does not change: /proc/stat is read once per process, not once per process
-	// listed (it was the most-opened file of an app typing into a text field, ~75 opens per key)
+	// The host's boot time does not change: /proc/stat is read once per process, not once per process listed
 	static uint64_t btime, ticks_per_sec;
 
 	if (__atomic_load_n(&btime, __ATOMIC_ACQUIRE) == 0)
