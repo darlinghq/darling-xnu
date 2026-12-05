@@ -83,6 +83,10 @@ void psynch_inproc_init(const char **envp)
 {
 }
 
+void dserver_rpc_spin_init(const char **envp)
+{
+}
+
 void sigexc_setup(void)
 {
 }
