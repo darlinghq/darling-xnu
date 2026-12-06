@@ -66,6 +66,8 @@ struct linux_siginfo
 	{
 		int _pad[__SI_PAD_SIZE];
 		unsigned long si_value;
+		// SIGCHLD: after si_pid and si_uid
+		int si_status;
 	};
 };
 LINUX_ABI_END
@@ -73,6 +75,8 @@ LINUX_ABI_END
 // si_code values of the Linux kernel (asm-generic/siginfo.h) that differ from
 // Darwin's, or that Darwin does not have.
 #define LINUX_SI_KERNEL     0x80
+#define LINUX_SI_TIMER      (-2)
+#define LINUX_SI_TKILL      (-6)
 #define LINUX_ILL_ILLOPC    1
 #define LINUX_ILL_ILLOPN    2
 #define LINUX_ILL_ILLADR    3
