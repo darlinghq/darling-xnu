@@ -31,6 +31,11 @@
 #define COMMON_NO_VALUE (ATTR_CMN_BKUPTIME | ATTR_CMN_ADDEDTIME)
 // bsd/sys/attr.h. ATTR_VOL_VALIDMASK is 0xF0FFFFFF; the bits between 0x00800000 and 0x10000000 are not attributes.
 #define ATTR_VOL_FSTYPE 0x00000001
+#define ATTR_VOL_SIZE 0x00000004
+#define ATTR_VOL_SPACEFREE 0x00000008
+#define ATTR_VOL_SPACEAVAIL 0x00000010
+#define ATTR_VOL_MINALLOCATION 0x00000020
+#define ATTR_VOL_IOBLOCKSIZE 0x00000080
 #define ATTR_VOL_MOUNTPOINT 0x00001000
 #define ATTR_VOL_NAME 0x00002000
 #define ATTR_VOL_MOUNTFLAGS 0x00004000
@@ -41,14 +46,19 @@
 #define ATTR_VOL_FSTYPENAME 0x00100000
 #define ATTR_VOL_FSSUBTYPE 0x00200000
 #define ATTR_VOL_OWNER 0x00400000
+#define ATTR_VOL_SPACEUSED 0x00800000
 #define ATTR_VOL_ATTRIBUTES 0x40000000
 #define ATTR_VOL_INFO 0x80000000
 #define ATTR_VOL_VALIDMASK 0xF0FFFFFFU
 // What statfs reports for the volume that holds the object, and what these attributes are to the same volume:
 // ATTR_VOL_FSTYPE is f_type, MOUNTPOINT f_mntonname, MOUNTFLAGS f_flags, MOUNTEDDEVICE f_mntfromname, MOUNTEXTFLAGS the
-// extended flags (none are kept: 0), FSTYPENAME f_fstypename, FSSUBTYPE f_fssubtype and OWNER f_owner.
-#define VOLUME_STATFS_ATTRS (ATTR_VOL_FSTYPE | ATTR_VOL_MOUNTPOINT | ATTR_VOL_MOUNTFLAGS | ATTR_VOL_MOUNTEDDEVICE | \
-	ATTR_VOL_MOUNTEXTFLAGS | ATTR_VOL_FSTYPENAME | ATTR_VOL_FSSUBTYPE | ATTR_VOL_OWNER)
+// extended flags (none are kept: 0), FSTYPENAME f_fstypename, FSSUBTYPE f_fssubtype and OWNER f_owner. The sizes are
+// in bytes: SIZE is f_blocks, SPACEFREE f_bfree and SPACEAVAIL f_bavail (what a user may take), each times f_bsize;
+// SPACEUSED is SIZE less SPACEFREE; MINALLOCATION is the allocation unit f_bsize; IOBLOCKSIZE is f_iosize.
+#define VOLUME_STATFS_ATTRS (ATTR_VOL_FSTYPE | ATTR_VOL_SIZE | ATTR_VOL_SPACEFREE | ATTR_VOL_SPACEAVAIL | \
+	ATTR_VOL_MINALLOCATION | ATTR_VOL_IOBLOCKSIZE | ATTR_VOL_MOUNTPOINT | ATTR_VOL_MOUNTFLAGS | \
+	ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_MOUNTEXTFLAGS | ATTR_VOL_FSTYPENAME | ATTR_VOL_FSSUBTYPE | ATTR_VOL_OWNER | \
+	ATTR_VOL_SPACEUSED)
 #define VOLUME_SUPPORTED (VOLUME_STATFS_ATTRS | ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID | ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO)
 // the volume attributes that are strings (an attrreference_t in the fixed part, the text in the variable part)
 #define VOLUME_STRING_ATTRS (ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_FSTYPENAME)
@@ -399,6 +409,24 @@ static char* volume_pack(uint32_t packed, const struct volume_attrs* volume, cha
 		switch (width->bit) {
 			case ATTR_VOL_FSTYPE:
 				*((uint32_t*)next) = (uint32_t)volume->fs->f_type;
+				break;
+			case ATTR_VOL_SIZE:
+				pack_uint64(next, (uint64_t)volume->fs->f_blocks * volume->fs->f_bsize);
+				break;
+			case ATTR_VOL_SPACEFREE:
+				pack_uint64(next, (uint64_t)volume->fs->f_bfree * volume->fs->f_bsize);
+				break;
+			case ATTR_VOL_SPACEAVAIL:
+				pack_uint64(next, (uint64_t)volume->fs->f_bavail * volume->fs->f_bsize);
+				break;
+			case ATTR_VOL_MINALLOCATION:
+				pack_uint64(next, volume->fs->f_bsize);
+				break;
+			case ATTR_VOL_IOBLOCKSIZE:
+				*((uint32_t*)next) = (uint32_t)volume->fs->f_iosize;
+				break;
+			case ATTR_VOL_SPACEUSED:
+				pack_uint64(next, (uint64_t)(volume->fs->f_blocks - volume->fs->f_bfree) * volume->fs->f_bsize);
 				break;
 			case ATTR_VOL_MOUNTPOINT:
 				volume_pack_string(next, variable, volume->fs->f_mntonname);
