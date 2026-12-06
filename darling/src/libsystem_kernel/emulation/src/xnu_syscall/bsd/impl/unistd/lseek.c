@@ -8,6 +8,12 @@ long long sys_lseek(int fd, long long offset, int whence)
 {
 	long long ret;
 
+	// Darwin's SEEK_HOLE is 3 and its SEEK_DATA 4; Linux has them the other way round
+	if (whence == 3)
+		whence = 4;
+	else if (whence == 4)
+		whence = 3;
+
 #ifdef __NR__llseek
 	// The plain lseek takes and returns a 32-bit off_t on 32-bit Linux;
 	// _llseek takes the offset as two halves and stores the 64-bit result.
