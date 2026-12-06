@@ -10,13 +10,14 @@ long long sys_lseek(int fd, long long offset, int whence)
 
 #ifdef __NR__llseek
 	// The plain lseek takes and returns a 32-bit off_t on 32-bit Linux;
-	// _llseek takes the offset as two halves and stores the 64-bit result.
+	// _llseek takes the offset as two halves and stores the 64-bit result,
+	// in the byte order of the Linux interface (common/linux_abi.h).
 	long long roff;
 	ret = LINUX_SYSCALL(__NR__llseek, fd, (unsigned int)((unsigned long long)offset >> 32),
 			(unsigned int)offset, &roff, whence);
 
 	if (ret >= 0)
-		ret = roff;
+		ret = (long long)linux_le64(roff);
 #else
 	ret = LINUX_SYSCALL(__NR_lseek, fd, offset, whence);
 #endif
