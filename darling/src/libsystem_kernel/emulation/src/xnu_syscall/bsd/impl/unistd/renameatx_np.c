@@ -39,7 +39,7 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 
 	// Only the two atomic variants have a Linux mapping; the other known flags are accepted and need no kernel
 	// support. QUIRK: a bit outside all of them (0x8, 0x40, ...) is EINVAL, not ENOTSUP: undocumented, observed
-	// on macOS 26.7.3 (tier 2). Test: libsystem_kernel_path_flags.c (renamex_np unknown flag).
+	// on macOS 26.7.3 (tier 2). Test: darling/tests/renamex-np.c (unknown flag).
 	if (flags & ~(DARWIN_RENAME_SECLUDE | DARWIN_RENAME_SWAP | DARWIN_RENAME_EXCL |
 	              DARWIN_RENAME_NOFOLLOW_ANY | DARWIN_RENAME_RESOLVE_BENEATH))
 		return -EINVAL;
