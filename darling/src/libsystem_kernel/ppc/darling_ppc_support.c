@@ -48,12 +48,6 @@ int __commpage_gettimeofday_internal(struct timeval *tp, uint64_t *tbr_out)
 	return -1;
 }
 
-int __gettimeofday_with_mach(struct timeval *tp, struct timezone *tzp, uint64_t *mach_time)
-{
-	if (mach_time) *mach_time = mach_absolute_time();
-	return gettimeofday(tp, tzp);
-}
-
 void _init_cpu_capabilities(void)
 {
 }
