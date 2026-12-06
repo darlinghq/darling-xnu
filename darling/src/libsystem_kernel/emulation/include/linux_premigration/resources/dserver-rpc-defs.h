@@ -262,10 +262,12 @@ retry:
 						__simple_abort();
 					}
 
+					// through uintptr_t: GCC sign-extends a 32-bit pointer converted to a 64-bit integer (ppc), and the server
+					// would write to the wrong address
 #ifdef __NR_mmap2
-					call_ret = (void*)LINUX_SYSCALL(__NR_mmap2, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset / 4096);
+					call_ret = (uintptr_t)LINUX_SYSCALL(__NR_mmap2, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset / 4096);
 #else
-					call_ret = (void*)LINUX_SYSCALL(__NR_mmap, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
+					call_ret = (uintptr_t)LINUX_SYSCALL(__NR_mmap, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
 #endif
 
 					if (mmap_call->fd >= 0) {
@@ -275,7 +277,7 @@ retry:
 					if ((unsigned long)call_ret > (unsigned long)-4096) {
 						// this is actually an errno
 						reply.errno_result = -(int)call_ret;
-						reply.address = (void*)(-1);
+						reply.address = (uint64_t)-1;
 					} else {
 						reply.address = call_ret;
 					}
