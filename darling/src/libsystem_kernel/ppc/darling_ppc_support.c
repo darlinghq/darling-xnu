@@ -146,3 +146,10 @@ int __libkernel_platform_init(const void *string_functions)
 // Whether the processor has AltiVec, which the GCC runtime asks when it saves and restores registers: the answer comes
 // from the commpage (or sysctl hw.optional.altivec), neither of which exists yet, so no vector register is assumed
 int _cpu_has_altivec = 0;
+
+/*
+ * The host call table the wrappers of the host libraries (src/native) resolve their functions through. The
+ * execution layer of the ppc slice sets it when the process starts; there is no host to call before that.
+ */
+struct elf_calls;
+struct elf_calls *_elfcalls = 0;
