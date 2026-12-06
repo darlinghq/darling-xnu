@@ -68,8 +68,7 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 		return ret;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKOPT,
-			((long[6]) { fd, linux_level, linux_optname, optval, optlen, 0 }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, linux_level, linux_optname, optval, optlen, 0);
 #else
 	ret = LINUX_SYSCALL(__NR_getsockopt, fd, linux_level, linux_optname,
 			optval, optlen);

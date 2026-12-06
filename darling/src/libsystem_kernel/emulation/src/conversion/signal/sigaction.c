@@ -108,17 +108,17 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ct
 	if (lc != NULL)
 	{
 		ucontext_linux_to_bsd(lc, &bc, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
-#if !defined(__aarch64__) && !defined(__arm64__)
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__ppc__)
 		// On x86 the Linux context has no fault address; the exception state
 		// carries the address of the faulting access, as siginfo does.
 		if (info && (linux_signum == LINUX_SIGSEGV || linux_signum == LINUX_SIGBUS))
 			bc.uc_mcontext->es.faultvaddr = (unsigned long)info->si_addr;
 #endif
-		if (lc->uc_link != NULL)
+		if (lc->uc_link != 0)
 		{
 			struct bsd_ucontext* bc_link = (struct bsd_ucontext*) __builtin_alloca(sizeof(struct bsd_ucontext));
 			
-			ucontext_linux_to_bsd(lc->uc_link, bc_link, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
+			ucontext_linux_to_bsd((const struct linux_ucontext*) lc->uc_link, bc_link, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
 			
 			bc.uc_link = bc_link;
 			bc_link->uc_link = NULL;
@@ -155,14 +155,20 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
 	bc->uc_mcsize = sizeof(struct bsd_mcontext);
 	bc->uc_mcontext = bm;
 	
-	sigset_linux_to_bsd(&lc->uc_sigmask, &bc->uc_sigmask);
+	const linux_sigset_t uc_sigmask = lc->uc_sigmask;
+	sigset_linux_to_bsd(&uc_sigmask, &bc->uc_sigmask);
 	
 	bc->uc_stack.ss_flags = ((lc->uc_stack.ss_flags & LINUX_SS_ONSTACK) ? BSD_SS_ONSTACK : 0)
 		| ((lc->uc_stack.ss_flags & LINUX_SS_DISABLE) ? BSD_SS_DISABLE : 0);
 	bc->uc_stack.ss_size = lc->uc_stack.ss_size;
-	bc->uc_stack.ss_sp = lc->uc_stack.ss_sp;
+	bc->uc_stack.ss_sp = (void*) lc->uc_stack.ss_sp;
 	
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(__ppc__)
+	// the backend's frame holds the Darwin states already (sigaction.h)
+	memcpy(&bm->es, &lc->uc_mcontext.es, sizeof(bm->es));
+	memcpy(&bm->ss, &lc->uc_mcontext.gregs, sizeof(bm->ss));
+	memcpy(&bm->fs, &lc->uc_mcontext.fs, sizeof(bm->fs));
+#elif defined(__aarch64__) || defined(__arm64__)
 	bm->es.faultvaddr = lc->uc_mcontext.gregs.fault_address;
 	bm->es.err = 0;
 	bm->es.trapno = 0;
@@ -250,7 +256,10 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
 
 static void mcontext_bsd_to_linux(const struct bsd_mcontext* bm, struct linux_mcontext* lm)
 {
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(__ppc__)
+	memcpy(&lm->gregs, &bm->ss, sizeof(lm->gregs));
+	memcpy(&lm->fs, &bm->fs, sizeof(lm->fs));
+#elif defined(__aarch64__) || defined(__arm64__)
 	for (int i = 0; i < 29; i++)
 		lm->gregs.regs[i] = bm->ss.x[i];
 	lm->gregs.regs[29] = bm->ss.fp;

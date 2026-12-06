@@ -25,7 +25,7 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 static long linux_bind(int fd, const void* addr, int len)
 {
 #ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_BIND, ((long[6]) { fd, addr, len }));
+	return LINUX_SOCKETCALL(LINUX_SYS_BIND, fd, addr, len);
 #else
 	return LINUX_SYSCALL(__NR_bind, fd, addr, len);
 #endif
@@ -33,15 +33,23 @@ static long linux_bind(int fd, const void* addr, int len)
 
 static long linux_v6only(int fd, int set, int* value)
 {
-	unsigned int len = sizeof(*value);
+	unsigned int len = linux_le32(sizeof(*value));
+	int linux_value = linux_le32(set ? *value : 0);
+	long ret;
 #ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, set ? LINUX_SYS_SETSOCKOPT : LINUX_SYS_GETSOCKOPT,
-		((long[6]) { fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, value, set ? len : (long) &len }));
+	if (set)
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, &linux_value, sizeof(*value));
+	else
+		ret = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, &linux_value, &len);
 #else
 	if (set)
-		return LINUX_SYSCALL(__NR_setsockopt, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, value, len);
-	return LINUX_SYSCALL(__NR_getsockopt, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, value, &len);
+		ret = LINUX_SYSCALL(__NR_setsockopt, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, &linux_value, sizeof(*value));
+	else
+		ret = LINUX_SYSCALL(__NR_getsockopt, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, &linux_value, &len);
 #endif
+	if (!set && ret >= 0)
+		*value = linux_le32(linux_value);
+	return ret;
 }
 
 // An IPv6 wildcard socket left at IPV6_V6ONLY=0 takes the IPv4 port too on Linux, so [::]:P after 0.0.0.0:P is

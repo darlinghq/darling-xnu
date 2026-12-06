@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_SYSV_SEM_SEMCTL
 #define DARLING_CONVERSION_SYSV_SEM_SEMCTL
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 #include <stdint.h>
 
 union xnu_semun
@@ -10,6 +13,7 @@ union xnu_semun
 	unsigned short* array;
 };
 
+LINUX_ABI_BEGIN
 struct linux_ipc_perm
 {
 	int32_t _key;
@@ -19,7 +23,9 @@ struct linux_ipc_perm
 	uint32_t cgid;
 	short int mode;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_semid_ds
 {
 	struct linux_ipc_perm sem_perm;
@@ -27,6 +33,7 @@ struct linux_semid_ds
 	unsigned long long sem_ctime;
 	unsigned long sem_nsems;
 };
+LINUX_ABI_END
 
 struct bsd_ipc_perm
 {

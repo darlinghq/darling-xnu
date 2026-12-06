@@ -35,6 +35,112 @@ unsigned int dserver_rpc_spin_now_us(void) {
 	return (unsigned int)ts.tv_sec * 1000000u + (unsigned int)(ts.tv_nsec / 1000);
 }
 
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+
+LINUX_ABI_BEGIN
+struct linux_iovec
+{
+	LINUX_PTR(void*) iov_base;
+	unsigned long iov_len;
+};
+LINUX_ABI_END
+
+#define RPC_MAX_IOVECS 4
+
+// Converts the control messages in a buffer between the guest's byte order and Linux's, in place: the headers, and the
+// descriptors of SCM_RIGHTS messages. Their layout is the same in both (32-bit words).
+static void convert_control(void* control, size_t length, bool to_linux)
+{
+	char* p = control;
+	char* const end = p + length;
+
+	while (p + sizeof(struct bsd_cmsghdr) <= end) {
+		struct bsd_cmsghdr* cmsg = (struct bsd_cmsghdr*)p;
+		if (to_linux) {
+			const uint32_t cmsg_len = cmsg->cmsg_len;
+			if (cmsg->cmsg_level == LINUX_SOL_SOCKET && cmsg->cmsg_type == DSERVER_RPC_HOOKS_SCM_RIGHTS && cmsg_len >= sizeof(*cmsg) && p + cmsg_len <= end)
+				linux_le32_array(cmsg->cmsg_data, (cmsg_len - sizeof(*cmsg)) / sizeof(uint32_t));
+			linux_le32_array(cmsg, 3);
+			if (cmsg_len < sizeof(*cmsg))
+				break;
+			p += BSD_CMSG_ALIGN(cmsg_len);
+		} else {
+			linux_le32_array(cmsg, 3);
+			const uint32_t cmsg_len = cmsg->cmsg_len;
+			if (cmsg->cmsg_level == LINUX_SOL_SOCKET && cmsg->cmsg_type == DSERVER_RPC_HOOKS_SCM_RIGHTS && cmsg_len >= sizeof(*cmsg) && p + cmsg_len <= end)
+				linux_le32_array(cmsg->cmsg_data, (cmsg_len - sizeof(*cmsg)) / sizeof(uint32_t));
+			if (cmsg_len < sizeof(*cmsg))
+				break;
+			p += BSD_CMSG_ALIGN(cmsg_len);
+		}
+	}
+}
+
+// The Linux copy of a message header in the guest's byte order, with its I/O vectors
+static int linux_message(const struct bsd_msghdr* message, struct linux_msghdr* lmessage, struct linux_iovec* liov)
+{
+	if (message->msg_iovlen < 0 || message->msg_iovlen > RPC_MAX_IOVECS)
+		return -LINUX_EINVAL;
+	for (int i = 0; i < message->msg_iovlen; i++) {
+		liov[i].iov_base = (unsigned long)message->msg_iov[i].iov_base;
+		liov[i].iov_len = message->msg_iov[i].iov_len;
+	}
+	lmessage->msg_name = (unsigned long)message->msg_name;
+	lmessage->msg_namelen = message->msg_namelen;
+	lmessage->msg_iov = (unsigned long)liov;
+	lmessage->msg_iovlen = message->msg_iovlen;
+	lmessage->msg_control = (unsigned long)message->msg_control;
+	lmessage->msg_controllen = message->msg_controllen;
+	lmessage->msg_flags = 0;
+	return 0;
+}
+
+long __dserver_rpc_guest_sendmsg(int socket, const struct bsd_msghdr* message, int flags)
+{
+	struct linux_msghdr lmessage;
+	struct linux_iovec liov[RPC_MAX_IOVECS];
+	long ret = linux_message(message, &lmessage, liov);
+	if (ret < 0)
+		return ret;
+
+	// the caller may send the same message again (after EINTR), so its control data is restored afterwards
+	if (message->msg_control)
+		convert_control(message->msg_control, message->msg_controllen, true);
+#ifdef __NR_socketcall
+	ret = LINUX_SOCKETCALL(LINUX_SYS_SENDMSG, socket, &lmessage, flags);
+#else
+	ret = LINUX_SYSCALL(__NR_sendmsg, socket, &lmessage, flags);
+#endif
+	if (message->msg_control)
+		convert_control(message->msg_control, message->msg_controllen, false);
+	return ret;
+}
+
+long __dserver_rpc_guest_recvmsg(int socket, struct bsd_msghdr* message, int flags)
+{
+	struct linux_msghdr lmessage;
+	struct linux_iovec liov[RPC_MAX_IOVECS];
+	long ret = linux_message(message, &lmessage, liov);
+	if (ret < 0)
+		return ret;
+
+#ifdef __NR_socketcall
+	ret = LINUX_SOCKETCALL(LINUX_SYS_RECVMSG, socket, &lmessage, flags);
+#else
+	ret = LINUX_SYSCALL(__NR_recvmsg, socket, &lmessage, flags);
+#endif
+	if (ret < 0)
+		return ret;
+
+	message->msg_controllen = lmessage.msg_controllen;
+	message->msg_flags = lmessage.msg_flags;
+	if (message->msg_control)
+		convert_control(message->msg_control, message->msg_controllen, false);
+	return ret;
+}
+
+#endif // LINUX_ABI_GUEST_BIG_ENDIAN
+
 // DARLING_RPC_SPIN=<n> (0 to 4096) sets __dserver_rpc_spin for the program (read once, at libsystem_kernel's start)
 void dserver_rpc_spin_init(const char* envp[]) {
 	static const char setting[] = "DARLING_RPC_SPIN=";

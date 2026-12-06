@@ -169,6 +169,16 @@ __darling_bsd_syscall_entry:
 __darling_bsd_syscall_exit:
 	.quad Lexit_hook
 
+#elif defined(__ppc__)
+
+#include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
+#include <darling/emulation/xnu_syscall/ppc_dispatch.h>
+
+__darling_bsd_syscall:
+	PPC_DISPATCH(___bsd_syscall_table, BSD_SYSCALL_TABLE_SIZE, ___unknown_syscall)
+
+	PPC_DISPATCH_TABLE_POINTER(___bsd_syscall_table)
+
 #else
 #	error Missing assembly
 #endif

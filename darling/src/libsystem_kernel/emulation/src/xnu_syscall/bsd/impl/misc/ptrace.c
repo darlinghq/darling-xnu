@@ -27,16 +27,20 @@ extern int getpid(void);
 #define TRACEE_MAX 64
 #define LINUX_POLLIN 0x0001
 
+LINUX_ABI_BEGIN
 struct linux_pollfd_tracee {
 	int fd;
 	short events;
 	short revents;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_timespec_tracee {
 	long tv_sec;
 	long tv_nsec;
 };
+LINUX_ABI_END
 
 // Processes this process attached to; 0 marks a free slot.
 static int tracees[TRACEE_MAX];

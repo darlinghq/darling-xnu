@@ -46,9 +46,10 @@
 #include <darlingserver/rpc-supplement.h>
 #include <darlingserver/mach-sq.h>
 
-#ifdef VARIANT_DYLD
+#if defined(VARIANT_DYLD) || defined(LINUX_ABI_GUEST_BIG_ENDIAN)
 
-// dyld sends everything to the server
+// dyld sends everything to the server, and so does a big-endian task, whose messages to its own ports are converted
+// to the server's byte order and back (mach_msg_order.h)
 
 void mach_sq_init(const char* envp[])
 {

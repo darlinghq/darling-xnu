@@ -1,4 +1,10 @@
 .text
+
+#if defined(__ppc__)
+// linux_syscall() converts some arguments first (common/linux_abi.c)
+#define _linux_syscall _linux_syscall_direct
+#endif
+
 .globl _linux_syscall
 .private_extern _linux_syscall
 
@@ -80,6 +86,15 @@ _linux_syscall:
 	mov  x8, x6
 	svc  #0
 	ret
+
+#elif defined(__ppc__)
+
+	// mldr's ppc backend takes the i386 Linux system calls (in little-endian) through "sc 1", the Darling-private
+	// system call: the number in r0 and the arguments in r3-r8. In the C calling convention, the arguments are in
+	// r3-r8 already, and the number (the 7th argument) is in r9.
+	mr r0, r9
+	.long 0x44000022
+	blr
 
 #else
 

@@ -16,10 +16,12 @@
 #define LINUX_POLLHUP 0x0010
 #define LINUX_POLLPRI 0x0002
 
+LINUX_ABI_BEGIN
 struct linux_timespec {
 	long tv_sec;
 	long tv_nsec;
 };
+LINUX_ABI_END
 
 static int fd_is_set(int fd, const uint32_t* set)
 {

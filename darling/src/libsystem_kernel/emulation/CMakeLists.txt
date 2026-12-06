@@ -51,6 +51,7 @@ set(common_sources
 	src/common/guarded/table.c
 	src/common/base.c
 	src/common/simple.c
+	src/common/linux_abi.c
 )
 
 set(conversion_sources
@@ -399,6 +400,7 @@ set(xnu_syscall_mach_sources
 
 	src/xnu_syscall/mach/impl/mach_time.c
 	src/xnu_syscall/mach/impl/mach_traps.c
+	src/xnu_syscall/mach/impl/mach_msg_order.c
 	src/xnu_syscall/mach/impl/mach_sq.c
 	${CMAKE_SOURCE_DIR}/src/external/darlingserver/sq/mach-sq.c
 )
@@ -446,3 +448,25 @@ add_dependencies(emulation_dyld rtsig_h generate_dserver_rpc_wrappers)
 
 make_fat(emulation)
 make_fat(emulation_dyld)
+
+# The ppc slice (opt-in, see cmake/darling_ppc.cmake) runs under mldr's ppc backend and speaks the i386 Linux ABI in
+# little-endian to it (include/common/linux_abi.h).
+if (DARLING_PPC)
+	set(MIG_MULTIARCH ppc)
+	mig(src/other/signal/mach_exc.defs)
+	unset(MIG_MULTIARCH)
+
+	set(PPC_OBJECT_SOURCES_emulation ${emulation_sources})
+	list(REMOVE_ITEM PPC_OBJECT_SOURCES_emulation ${CMAKE_CURRENT_BINARY_DIR}/src/other/signal/mach_excUser.c)
+	list(APPEND PPC_OBJECT_SOURCES_emulation
+		${CMAKE_CURRENT_BINARY_DIR}/src/other/signal/mach_exc-ppc-User.c
+		# libsimple_darling, whose locks the layer uses
+		${CMAKE_SOURCE_DIR}/src/libsimple/src/lock.c)
+	set(PPC_OBJECT_OPTIONS_emulation -fvisibility=hidden -fno-builtin -std=gnu99 -DLIBSIMPLE_DARLING=1
+		-I${CMAKE_SOURCE_DIR}/src/libsimple/include)
+	darling_ppc_object_library(emulation)
+	# The variant dyld links (system_kernel_static): the same sources, with the -DVARIANT_DYLD of emulation_dyld
+	set(PPC_OBJECT_SOURCES_emulation_dyld ${PPC_OBJECT_SOURCES_emulation})
+	set(PPC_OBJECT_OPTIONS_emulation_dyld ${PPC_OBJECT_OPTIONS_emulation} -ffunction-sections -DVARIANT_DYLD)
+	darling_ppc_object_library(emulation_dyld)
+endif ()

@@ -96,7 +96,7 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 
 	for (int i = 0; i + (int) sizeof(struct linux_ifreq) <= lifc.lifc_len; i += sizeof(struct linux_ifreq))
 	{
-		struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
+		struct linux_ifreq* curr = &((struct linux_ifreq*) lifc.lifc_req)[i / sizeof(struct linux_ifreq)];
 		size_t name_len = ifconf_base_name_length(curr->lifr_name);
 		struct ifreq* ifr;
 

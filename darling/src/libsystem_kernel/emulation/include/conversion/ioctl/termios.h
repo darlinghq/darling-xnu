@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_IOCTL_TERMINOS
 #define DARLING_CONVERSION_IOCTL_TERMINOS
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 #include <darling/emulation/conversion/ioctl/ioctl.h>
 
 struct bsd_winsize
@@ -18,6 +21,7 @@ struct bsd_termios
 	unsigned long c_ispeed;
 	unsigned long c_ospeed;
 };
+LINUX_ABI_BEGIN
 struct linux_termios
 {
 	unsigned int c_iflag;
@@ -29,7 +33,9 @@ struct linux_termios
 	unsigned int c_ispeed;
 	unsigned int c_ospeed;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_kernel_termios
 {
 	unsigned int c_iflag;
@@ -41,6 +47,7 @@ struct linux_kernel_termios
 	unsigned int c_ispeed;
 	unsigned int c_ospeed;
 };
+LINUX_ABI_END
 
 
 // c_cc indices

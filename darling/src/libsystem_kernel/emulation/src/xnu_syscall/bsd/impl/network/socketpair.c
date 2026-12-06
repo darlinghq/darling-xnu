@@ -32,8 +32,7 @@ long sys_socketpair(int domain, int type, int protocol, int sv[2])
 	}
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SOCKETPAIR,
-			((long[6]) { linux_domain, type, protocol, sv }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_SOCKETPAIR, linux_domain, type, protocol, sv);
 #else
 	ret = LINUX_SYSCALL(__NR_socketpair, linux_domain, type, protocol, sv);
 #endif

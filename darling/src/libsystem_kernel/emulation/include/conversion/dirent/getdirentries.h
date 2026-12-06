@@ -1,6 +1,10 @@
 #ifndef DARLING_CONVERSION_DIRENT_GETDIRENTRIES
 #define DARLING_CONVERSION_DIRENT_GETDIRENTRIES
 
+
+#include <darling/emulation/common/linux_abi.h>
+
+LINUX_ABI_BEGIN
 struct linux_dirent64
 {
 	unsigned long long d_ino;
@@ -9,6 +13,7 @@ struct linux_dirent64
 	unsigned char d_type;
 	char d_name[];
 };
+LINUX_ABI_END
 
 struct bsd_dirent
 {

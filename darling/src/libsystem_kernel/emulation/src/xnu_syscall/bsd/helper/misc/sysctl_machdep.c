@@ -86,6 +86,13 @@ out:
 	return 0;
 }
 
+#elif defined(__ppc__)
+
+// Mac OS X had no machdep.cpu node on PowerPC; the processor is described under hw.
+const struct known_sysctl sysctls_machdep[] = {
+	{ .oid = -1 }
+};
+
 #else /* x86 */
 
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);

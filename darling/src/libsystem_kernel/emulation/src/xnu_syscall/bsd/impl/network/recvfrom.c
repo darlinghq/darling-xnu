@@ -38,8 +38,8 @@ static long sys_recvfrom_common(int fd, void* buf, unsigned long len,
 	linux_flags = msgflags_bsd_to_linux(flags);
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_RECVFROM, ((long[6]) { fd, buf, len,
-			linux_flags, from, socklen }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_RECVFROM, fd, buf, len,
+			linux_flags, from, socklen);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_recvfrom, fd, buf, len, linux_flags, from, socklen);
 #endif
