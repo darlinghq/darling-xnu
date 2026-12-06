@@ -4,7 +4,7 @@
 
 #include <darling/emulation/common/linux_abi.h>
 
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__)
 
 #ifdef st_atime
 #	undef st_atime
@@ -46,6 +46,8 @@ struct linux_stat {
 	unsigned long long      st_ino;
 };
 LINUX_ABI_END
+
+_Static_assert(sizeof(struct linux_stat) == 96, "struct stat64 of i386 Linux");
 
 #elif defined(__aarch64__) || defined(__arm64__)
 
