@@ -135,17 +135,20 @@ static void test_common(const char* dir, const char* file, const char* subdir)
 	check_ids("descriptor", &reply, &st, &dst, 1);
 	close(fd);
 
-	// the root of a volume has the parent ID 1 (as HFS Plus and APFS number it)
+	// the root of a volume has no parent directory and answers its own file ID (QUIRK: observed on macOS 26.7.3 and
+	// 10.14.4 for "/" and other APFS volume roots)
 	{
 		struct attrlist parent_only = request(ATTR_CMN_PARENTID, 0, 0, 0);
 		struct parent_reply root;
+		struct stat root_st;
 
 		memset(&root, 0, sizeof(root));
+		CHECK(stat("/", &root_st) == 0);
 		CHECK(getattrlist("/", &parent_only, &root, sizeof(root), 0) == 0);
-		CHECK(root.parentid == 1);
+		CHECK(root.parentid == (uint64_t) root_st.st_ino);
 	}
 
-	// a mount point other than "/" is the root of its own volume too
+	// a mount point other than "/" is the root of its own volume too (devfs and autofs refuse the attribute on macOS)
 	{
 		struct statfs* mounts;
 		int count = getmntinfo(&mounts, MNT_NOWAIT), found = 0;
@@ -153,13 +156,15 @@ static void test_common(const char* dir, const char* file, const char* subdir)
 		for (int i = 0; i < count && !found; i++) {
 			struct attrlist parent_only = request(ATTR_CMN_PARENTID, 0, 0, 0);
 			struct parent_reply mount;
+			struct stat mount_st;
 
-			if (strcmp(mounts[i].f_mntonname, "/") == 0)
+			if (strcmp(mounts[i].f_mntonname, "/") == 0 || strcmp(mounts[i].f_fstypename, "devfs") == 0 ||
+				strcmp(mounts[i].f_fstypename, "autofs") == 0 || stat(mounts[i].f_mntonname, &mount_st) != 0)
 				continue;
 			found = 1;
 			memset(&mount, 0, sizeof(mount));
 			CHECK(getattrlist(mounts[i].f_mntonname, &parent_only, &mount, sizeof(mount), 0) == 0);
-			CHECK(mount.parentid == 1);
+			CHECK(mount.parentid == (uint64_t) mount_st.st_ino);
 		}
 		if (!found)
 			printf("SKIP: no mount point other than / is listed\n");

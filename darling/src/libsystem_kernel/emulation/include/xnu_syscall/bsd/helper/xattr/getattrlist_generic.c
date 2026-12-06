@@ -202,15 +202,18 @@ static const struct attr_width dir_attr_widths[] = {
 	{ 0x00000008, 8 }, { 0x00000010, 4 }, { 0x00000020, 8 }, { 0, 0 },
 };
 
+// In packing order, which is the order getattrlist(2) describes them in, not always the order of the bits:
+// ATTR_VOL_SPACEUSED (0x00800000) comes right after ATTR_VOL_SPACEAVAIL (getattrlist(2) of macOS 26.7.3, and observed
+// there). Test: darling/tests/getattrlist-volume-sizes.c
 static const struct attr_width volume_attr_widths[] = {
 	{ 0x00000001, 4 }, { 0x00000002, 4 }, { 0x00000004, 8 },
-	{ 0x00000008, 8 }, { 0x00000010, 8 }, { 0x00000020, 8 },
+	{ 0x00000008, 8 }, { 0x00000010, 8 }, { 0x00800000, 8 }, { 0x00000020, 8 },
 	{ 0x00000040, 8 }, { 0x00000080, 4 }, { 0x00000100, 4 },
 	{ 0x00000200, 4 }, { 0x00000400, 4 }, { 0x00000800, 4 },
 	{ 0x00001000, 8 }, { 0x00002000, 8 }, { 0x00004000, 4 },
 	{ 0x00008000, 8 }, { 0x00010000, 8 }, { ATTR_VOL_CAPABILITIES, 32 },
 	{ ATTR_VOL_UUID, 16 }, { ATTR_VOL_MOUNTEXTFLAGS, 4 }, { ATTR_VOL_FSTYPENAME, 8 }, { ATTR_VOL_FSSUBTYPE, 4 },
-	{ ATTR_VOL_OWNER, 4 }, { 0x00800000, 8 }, { 0x10000000, 8 }, { 0x20000000, 8 },
+	{ ATTR_VOL_OWNER, 4 }, { 0x10000000, 8 }, { 0x20000000, 8 },
 	{ ATTR_VOL_ATTRIBUTES, 40 }, { ATTR_VOL_INFO, 0 }, { 0, 0 },
 };
 
@@ -320,11 +323,15 @@ static int attribute_vchroot_expand(int dfd, const char* path, unsigned long opt
 }
 #endif
 
-// ATTR_CMN_PARENTID: the file ID of the directory that holds the object, found from the object's guest path. The root
-// of a volume has no parent directory; HFS Plus and APFS number it 1 (kHFSRootParentID of TN1150). The caller says
-// whether the object is the root of its volume (a mount point, by ATTR_DIR_MOUNTSTATUS's own test), or -1 when that
+// ATTR_CMN_PARENTID: the file ID of the directory that holds the object, found from the object's guest path. The caller
+// says whether the object is the root of its volume (a mount point, by ATTR_DIR_MOUNTSTATUS's own test), or -1 when that
 // could not be told; the root of the guest is known from its path.
-static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t* parent)
+// QUIRK: the root of a volume has no parent directory and answers its own file ID. Not documented. Evidence: black-box
+// observation on macOS 26.7.3 and 10.14.4, x86_64 (tier 2): "/" answers 2, its own file ID, on both, and so do the
+// roots of other APFS volumes (/private/var/vm on 10.14.4, /System/Volumes/Data on 26.7.3). (An HFS Plus volume root
+// answered 1, kHFSRootParentID of TN1150; the guest's volumes are not HFS Plus.)
+// Test: darling/tests/getattrlist-common-ids.c (root and mount points)
+static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t self, uint64_t* parent)
 {
 	struct vchroot_expand_args vc = { .flags = VCHROOT_FOLLOW, .dfd = -100 };
 	struct linux_stat parentStat;
@@ -334,7 +341,7 @@ static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t* 
 	while (end > 1 && guestPath[end - 1] == '/')
 		--end;
 	if (end <= 1 || volumeRoot > 0) {
-		*parent = 1;
+		*parent = self;
 		return 0;
 	}
 	if (volumeRoot < 0)
@@ -398,7 +405,7 @@ static void volume_pack_string(char* next, char** variable, const char* text)
 	*variable += volume_string_size(length);
 }
 
-// Packs the volume attributes in `packed` in the order of their bits, from `next`, with the text of the strings from
+// Packs the volume attributes in `packed` in the order of volume_attr_widths, from `next`, with the text of the strings from
 // `variable`. The buffer is zeroed: an attribute that has no value (PACK_INVAL slots, references too) stays zero.
 // Returns the end of the fixed part.
 static char* volume_pack(uint32_t packed, const struct volume_attrs* volume, char* next, char** variable)
@@ -730,7 +737,7 @@ int bulk)
 
 	if (parentNeeded) {
 		rv = fullPathValid ? attribute_parent_id(fullPath,
-			S_ISDIR(fileStat.st_mode) ? (directoryRootKnown ? (int)mountStatus : -1) : 0, &parentId) : -1;
+			S_ISDIR(fileStat.st_mode) ? (directoryRootKnown ? (int)mountStatus : -1) : 0, fileStat.st_ino, &parentId) : -1;
 		if (rv < 0)
 			availableCommon &= ~ATTR_CMN_PARENTID;
 	}

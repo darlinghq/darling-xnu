@@ -36,15 +36,17 @@ static struct attrlist request(attrgroup_t common, attrgroup_t vol, attrgroup_t 
 	return list;
 }
 
+// getattrlist(2) packs the attributes in the order it describes them, which puts SPACEUSED right after SPACEAVAIL
+// although its bit is higher (observed on macOS 26.7.3)
 #pragma pack(push, 4)
 struct volume_reply {
 	uint32_t length;
 	uint64_t size;
 	uint64_t spacefree;
 	uint64_t spaceavail;
+	uint64_t spaceused;
 	uint64_t minallocation;
 	uint32_t ioblocksize;
-	uint64_t spaceused;
 };
 #pragma pack(pop)
 
@@ -74,7 +76,10 @@ static void test_volume(const char* path)
 	CHECK(in_range(reply.spaceavail, (uint64_t) fs.f_bavail * fs.f_bsize, (uint64_t) after.f_bavail * after.f_bsize));
 	CHECK(reply.spacefree <= reply.size);
 	CHECK(reply.spaceavail <= reply.spacefree);
-	CHECK(reply.spaceused == reply.size - reply.spacefree);
+	// what the volume itself uses cannot exceed what is not free (APFS volumes share their container's free space, so
+	// on macOS it can be less)
+	CHECK(reply.spaceused <= reply.size - reply.spacefree);
+	CHECK(reply.spaceused > 0);
 }
 
 // What is still not answered stays ENOTSUP when ATTR_CMN_RETURNED_ATTRS is not asked for.
