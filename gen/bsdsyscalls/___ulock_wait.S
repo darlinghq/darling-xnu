@@ -6,10 +6,7 @@
 #endif
 
 /* Hand-written so the stub can honour ULF_NO_ERRNO; see ULOCK_SYSCALL in SYS.h. */
-#if defined(__arm64__) || defined(__i386__) || defined(__x86_64__)
+#if defined(__arm64__) || defined(__i386__) || defined(__x86_64__) || defined(__ppc__)
 ULOCK_SYSCALL(___ulock_wait, ulock_wait, 4, cerror_nocancel)
 #endif
 
-#if defined(__ppc__)
-__SYSCALL(___ulock_wait, ulock_wait, 4)
-#endif

@@ -93,6 +93,20 @@
 #define __SYSCALL(pseudo, name, nargs)		\
 	__SYSCALL2(pseudo, name, nargs, cerror)
 
+/* ulock stubs: the operation word is the first argument, in r3. */
+#define ULOCK_SYSCALL(pseudo, name, nargs, cerror)	\
+	MI_ENTRY_POINT(pseudo)			@\
+	andis.	r12, r3, ULF_NO_ERRNO_BIT >> 16	@\
+	beq	3f				@\
+	mflr	r11				@\
+	li	r0, SYS_##name			@\
+	bl	__darling_bsd_syscall		@\
+	mtlr	r11				@\
+	blr					@\
+3:						@\
+	UNIX_SYSCALL_NONAME(name, nargs, cerror)	@\
+	blr
+
 #elif defined(__i386__)
 
 #include <architecture/i386/asm_help.h>
