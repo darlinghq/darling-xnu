@@ -9,6 +9,7 @@
 #include <mach-o/fat.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -407,6 +408,30 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 
 	// let xtrace inject itself into the execve, if necessary
 	_xtrace_execve_inject(&envp);
+
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	// The kernel reads the argument and environment vectors, arrays of pointers: it gets little-endian copies
+	if (argvp != NULL)
+	{
+		int count = 0;
+		while (argvp[count])
+			count++;
+		const char** copy = (const char**) __builtin_alloca(sizeof(void*) * (count + 1));
+		memcpy(copy, argvp, sizeof(void*) * (count + 1));
+		linux_le32_array(copy, count + 1);
+		argvp = copy;
+	}
+	if (envp != NULL)
+	{
+		int count = 0;
+		while (envp[count])
+			count++;
+		const char** copy = (const char**) __builtin_alloca(sizeof(void*) * (count + 1));
+		memcpy(copy, envp, sizeof(void*) * (count + 1));
+		linux_le32_array(copy, count + 1);
+		envp = copy;
+	}
+#endif
 
 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
 	if (ret < 0)
