@@ -134,3 +134,13 @@ int __dserver_process_lifetime_pipe_refresh(void) {
 void __dserver_close_process_lifetime_pipe(int fd) {
 	return elfcalls()->dserver_close_process_lifetime_pipe(fd);
 };
+
+int __darling_free_host_block(void* ptr) {
+#if defined(__aarch64__)
+	if (!ELFCALLS_HAS_FIELD(free_host_block))
+		return 0;
+#endif
+	if (!_elfcalls || !_elfcalls->free_host_block)
+		return 0;
+	return ELFCALL(_elfcalls, free_host_block)(ptr);
+}

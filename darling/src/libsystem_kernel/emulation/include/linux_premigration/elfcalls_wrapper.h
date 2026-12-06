@@ -39,6 +39,13 @@ int __dserver_get_process_lifetime_pipe(void);
 int __dserver_process_lifetime_pipe_refresh(void);
 void __dserver_close_process_lifetime_pipe(int fd);
 
+// For free() of a pointer no malloc zone owns: frees it and returns 1 when it
+// is a block of the host heap that the host libraries of a 32-bit program
+// allocate from (such as the buffer jpeg_mem_dest() hands its caller), and
+// returns 0 otherwise. See free_host_block in elfcalls.h.
+VISIBLE
+int __darling_free_host_block(void* ptr);
+
 CPP_EXTERN_END
 
 #endif // _ELFCALLS_WRAPPER_H
