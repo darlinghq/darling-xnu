@@ -94,7 +94,13 @@ void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs
 {
 	__builtin_memset(stat, 0, sizeof(*stat));
 	stat->f_type = lstat->f_type;
-	stat->f_bsize = lstat->f_bsize;
+	// The block counts are in units of f_frsize (the fragment size; 0 on kernels that predate the field, where the
+	// unit is f_bsize), and macOS counts in f_bsize, the fundamental block size. Linux's f_bsize is the preferred
+	// transfer size, which is macOS's f_iosize. Taking f_bsize for both made block counts times f_bsize wrong on
+	// filesystems where the two differ.
+	// Evidence: statfs(2) of Linux and macOS (public documentation).
+	// Test: tests/statfs-fragment-size.c
+	stat->f_bsize = lstat->f_frsize != 0 ? lstat->f_frsize : lstat->f_bsize;
 	stat->f_iosize = lstat->f_bsize;
 	stat->f_blocks = lstat->f_blocks;
 	stat->f_bfree = lstat->f_bfree;
