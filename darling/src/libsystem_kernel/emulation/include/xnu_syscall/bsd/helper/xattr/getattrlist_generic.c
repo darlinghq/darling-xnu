@@ -55,14 +55,17 @@
 #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
 #define DIR_SUPPORTED_ALL (DIR_SUPPORTED | 0x00000001 | 0x00000004)
 #define FILE_SUPPORTED (ATTR_FILE_RSRCLENGTH)
-#define FILE_SUPPORTED_ALL (FILE_SUPPORTED | 0x00000001 | 0x00000200 | \
-	0x00000400)
+#define FILE_SUPPORTED_ALL (FILE_SUPPORTED | 0x00000001 | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE | \
+	ATTR_FILE_IOBLOCKSIZE | 0x00000200 | 0x00000400)
 #define FORK_SUPPORTED 0
 #define EXTENDED_SUPPORTED (0x00000040)
 
 #define ATTR_CMN_NAME 0x00000001
 #define ATTR_CMN_OBJTYPE 0x00000008
 #define ATTR_CMN_FNDRINFO 0x4000
+#define ATTR_FILE_TOTALSIZE 0x00000002
+#define ATTR_FILE_ALLOCSIZE 0x00000004
+#define ATTR_FILE_IOBLOCKSIZE 0x00000008
 #define ATTR_FILE_RSRCLENGTH 0x1000
 #define ATTR_CMN_OBJTAG 0x00000010
 #define ATTR_CMN_RETURNED_ATTRS 0x80000000
@@ -975,25 +978,37 @@ int bulk)
 			*((uint32_t*)next) = mountStatus;
 		next += width->width;
 	}
+	int64_t resourceLength = 0;
+	if (packedFile & (ATTR_FILE_RSRCLENGTH | ATTR_FILE_TOTALSIZE)) {
+#if HAS_PATH
+		rv = (options & FSOPT_NOFOLLOW) ?
+			LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
+			LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
+#else
+		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
+#endif
+		resourceLength = rv < 0 ? 0 : rv;
+	}
 	for (const struct attr_width* width = file_attr_widths; width->bit != 0; ++width) {
 		if (!(packedFile & width->bit))
 			continue;
 		if (width->bit == 0x00000001) {
 			*((uint32_t*)next) = fileStat.st_nlink;
+		} else if (width->bit == ATTR_FILE_TOTALSIZE) {
+			// the size of all the forks: the data fork and the resource fork
+			pack_uint64(next, (uint64_t)fileStat.st_size + (uint64_t)resourceLength);
+		} else if (width->bit == ATTR_FILE_ALLOCSIZE) {
+			// the space of all the forks; Linux reports no allocation size for the extended attribute that holds
+			// the resource fork (see the ATTR_FILE_RSRCALLOCSIZE placeholder below), so this is the data fork's
+			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
+		} else if (width->bit == ATTR_FILE_IOBLOCKSIZE) {
+			*((uint32_t*)next) = (uint32_t)fileStat.st_blksize;
 		} else if (width->bit == 0x00000200) {
 			pack_uint64(next, fileStat.st_size);
 		} else if (width->bit == 0x00000400) {
 			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
 		} else if (width->bit == ATTR_FILE_RSRCLENGTH) {
-#if HAS_PATH
-			rv = (options & FSOPT_NOFOLLOW) ?
-				LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
-				LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
-#else
-			rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
-#endif
-			int64_t length = rv < 0 ? 0 : rv;
-			memcpy(next, &length, sizeof(length));
+			memcpy(next, &resourceLength, sizeof(resourceLength));
 		} else if (width->bit == 0x00002000) {
 			// Linux exposes xattr length, not its physical allocation.
 			// Zero is an invalid placeholder, not measured storage usage.
