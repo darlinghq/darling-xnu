@@ -392,7 +392,7 @@ static void test_errors(const char *dir, const char *file_path)
 	// Missing path with unsupported bit must still report ENOENT, not ENOTSUP
 	struct attrlist unsup = {
 		.bitmapcount = ATTR_BIT_MAP_COUNT,
-		.commonattr = ATTR_CMN_OBJID,
+		.commonattr = ATTR_CMN_PAROBJID,
 	};
 	errno = 0;
 	CHECK(getattrlist(missing, &unsup, buf, sizeof(buf), 0) == -1);
