@@ -163,12 +163,6 @@ _os_cpu_number(void)
 #if defined(__has_attribute)
 #if __has_attribute(address_space)
 #define OS_GS_RELATIVE  __attribute__((address_space(256)))
-
-#if defined(DARLING) && defined(__i386__) && !defined(__x86_64__)
-#undef OS_GS_RELATIVE
-#define OS_GS_RELATIVE  __attribute__((address_space(257)))
-#endif
-
 #endif
 #endif
 
@@ -311,13 +305,8 @@ _os_ptr_munge(uintptr_t ptr)
 
 #if defined(__i386__) || defined(__x86_64__)
 
-#if defined(DARLING) && defined(__i386__) && !defined(__x86_64__)
-#define _OS_PTR_MUNGE(_reg) \
-	xor %fs:_OS_TSD_OFFSET(__TSD_PTR_MUNGE), _reg
-#else
 #define _OS_PTR_MUNGE(_reg) \
 	xor %gs:_OS_TSD_OFFSET(__TSD_PTR_MUNGE), _reg
-#endif
 
 #define _OS_PTR_UNMUNGE(_reg) \
 	_OS_PTR_MUNGE(_reg)
