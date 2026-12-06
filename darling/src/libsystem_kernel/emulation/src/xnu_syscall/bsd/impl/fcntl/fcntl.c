@@ -19,6 +19,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fstore_passthrough.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
@@ -178,7 +179,7 @@ static long protection_class(int fd, int cmd, int pclass)
 	}
 
 	if (cmd == F_GETPROTECTIONCLASS)
-		return ((st.st_mode & S_IFMT) == S_IFDIR) ? 0 : 3;
+		return darling_protection_class_of_mode(st.st_mode);
 
 	if (pclass >= 1 && pclass <= 4)
 		return 0;

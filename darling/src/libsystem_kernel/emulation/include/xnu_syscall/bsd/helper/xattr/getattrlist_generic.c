@@ -18,13 +18,17 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 
 #define ATTR_BIT_MAP_COUNT 5
 
 #define COMMON_SUPPORTED (ATTR_CMN_FNDRINFO | ATTR_CMN_OBJTAG | 0x00000001 | 0x00000002 | 0x00000004 | \
-	0x00000008 | 0x00000200 | 0x00000400 | 0x00000800 | 0x00001000 | \
+	0x00000008 | ATTR_CMN_OBJID | 0x00000200 | 0x00000400 | 0x00000800 | 0x00001000 | \
 	0x00008000 | 0x00010000 | 0x00020000 | 0x00040000 | \
-	0x00200000 | 0x02000000 | 0x08000000)
+	0x00200000 | 0x02000000 | ATTR_CMN_PARENTID | 0x08000000 | ATTR_CMN_DATA_PROTECT_FLAGS)
+// Attributes that are answered without ENOTSUP but never have a value here (Linux keeps no backup time, and no time of
+// arrival in a directory): they are packed as zero and left out of ATTR_CMN_RETURNED_ATTRS.
+#define COMMON_NO_VALUE (ATTR_CMN_BKUPTIME | ATTR_CMN_ADDEDTIME)
 // bsd/sys/attr.h. ATTR_VOL_VALIDMASK is 0xF0FFFFFF; the bits between 0x00800000 and 0x10000000 are not attributes.
 #define ATTR_VOL_FSTYPE 0x00000001
 #define ATTR_VOL_MOUNTPOINT 0x00001000
@@ -63,6 +67,11 @@
 #define ATTR_CMN_OBJTAG 0x00000010
 #define ATTR_CMN_RETURNED_ATTRS 0x80000000
 #define ATTR_CMN_ERROR 0x20000000
+#define ATTR_CMN_OBJID 0x00000020
+#define ATTR_CMN_BKUPTIME 0x00002000
+#define ATTR_CMN_PARENTID 0x04000000
+#define ATTR_CMN_ADDEDTIME 0x10000000
+#define ATTR_CMN_DATA_PROTECT_FLAGS 0x40000000
 #define ATTR_DIR_ENTRYCOUNT 0x00000002
 
 // bsd/sys/attr.h. These are the subset of ATTR_VOL_CAPABILITIES bits backed by
@@ -298,6 +307,47 @@ static int attribute_vchroot_expand(int dfd, const char* path, unsigned long opt
 }
 #endif
 
+// ATTR_CMN_PARENTID: the file ID of the directory that holds the object, found from the object's guest path. The root
+// of a volume has no parent directory; HFS Plus and APFS number it 1 (kHFSRootParentID of TN1150). The caller says
+// whether the object is the root of its volume (a mount point, by ATTR_DIR_MOUNTSTATUS's own test), or -1 when that
+// could not be told; the root of the guest is known from its path.
+static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t* parent)
+{
+	struct vchroot_expand_args vc = { .flags = VCHROOT_FOLLOW, .dfd = -100 };
+	struct linux_stat parentStat;
+	__SIZE_TYPE__ end = strlen(guestPath);
+	long rv;
+
+	while (end > 1 && guestPath[end - 1] == '/')
+		--end;
+	if (end <= 1 || volumeRoot > 0) {
+		*parent = 1;
+		return 0;
+	}
+	if (volumeRoot < 0)
+		return -EIO;
+	while (end > 1 && guestPath[end - 1] != '/')
+		--end;
+	while (end > 1 && guestPath[end - 1] == '/')
+		--end;
+	if (end >= sizeof(vc.path))
+		return -ENAMETOOLONG;
+	memcpy(vc.path, guestPath, end);
+	vc.path[end] = '\0';
+	rv = vchroot_expand(&vc);
+	if (rv < 0)
+		return errno_linux_to_bsd(rv);
+#ifdef __NR_newfstatat
+	rv = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &parentStat, 0);
+#else
+	rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &parentStat, 0);
+#endif
+	if (rv < 0)
+		return errno_linux_to_bsd(rv);
+	*parent = parentStat.st_ino;
+	return 0;
+}
+
 // What the volume attributes of an object are made of.
 struct volume_attrs {
 	const char* name;               // ATTR_VOL_NAME, with the length including the NUL
@@ -473,7 +523,7 @@ static int attribute_validate_request_for_kind(struct xnu_attrlist* alist, unsig
 		return -EINVAL;
 
 	uint32_t forkSupported = (options & FSOPT_ATTR_CMN_EXTENDED) ? EXTENDED_SUPPORTED : FORK_SUPPORTED;
-	if (!returnSupportedAttributes && (alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
+	if (!returnSupportedAttributes && (alist->commonattr & (COMMON_SUPPORTED | COMMON_NO_VALUE)) != alist->commonattr)
 		return -ENOTSUP;
 	if (!returnSupportedAttributes && (alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
 		return -ENOTSUP;
@@ -538,6 +588,8 @@ int bulk)
 	struct attribute_linux_statx birthStat = {0};
 	uint32_t userAccess = 0;
 	uint32_t bsdFlags = 0;
+	uint64_t parentId = 0;
+	int fullPathValid = 0;
 	char volumeName[1024];
 	struct bsd_statfs64 volumeFs;
 	struct volume_attrs volume = { .name = volumeName, .fs = &volumeFs };
@@ -590,17 +642,22 @@ int bulk)
 			return rv;
 	}
 
-	if ((alist->dirattr & 4) && S_ISDIR(fileStat.st_mode)) {
+	// the mount status also tells ATTR_CMN_PARENTID that a directory is the root of its volume
+	int parentNeeded = (alist->commonattr & availableCommon & ATTR_CMN_PARENTID) != 0;
+	int directoryRootKnown = 1;
+	if (((alist->dirattr & 4) || parentNeeded) && S_ISDIR(fileStat.st_mode)) {
 #if HAS_PATH
 		rv = attribute_directory_mount_status(vc.dfd, vc.path, &mountStatus);
 #else
 		rv = attribute_directory_mount_status(fd, NULL, &mountStatus);
 #endif
-		if (rv < 0)
+		if (rv < 0) {
 			availableDir &= ~4U;
+			directoryRootKnown = 0;
+		}
 	}
 
-	int needGuestPath = (alist->commonattr & 0x08000000) ||
+	int needGuestPath = (alist->commonattr & 0x08000000) || parentNeeded ||
 		(!bulk && (alist->commonattr & ATTR_CMN_NAME));
 #if HAS_PATH
 	int haveGuestPath = 0;
@@ -629,9 +686,9 @@ int bulk)
 			if (alist->commonattr & ATTR_CMN_NAME)
 				return rv;
 #endif
-			if (alist->commonattr & 0x08000000)
-				availableCommon &= ~0x08000000U;
+			availableCommon &= ~(alist->commonattr & (0x08000000 | ATTR_CMN_PARENTID));
 		} else {
+			fullPathValid = 1;
 #if HAS_PATH
 			haveGuestPath = 1;
 #endif
@@ -639,6 +696,18 @@ int bulk)
 				fullPathLength = strlen(fullPath) + 1;
 		}
 	}
+
+	if (parentNeeded) {
+		rv = fullPathValid ? attribute_parent_id(fullPath,
+			S_ISDIR(fileStat.st_mode) ? (directoryRootKnown ? (int)mountStatus : -1) : 0, &parentId) : -1;
+		if (rv < 0)
+			availableCommon &= ~ATTR_CMN_PARENTID;
+	}
+
+	// ATTR_CMN_DATA_PROTECT_FLAGS: a file or directory has the class macOS gives one whose class was never set;
+	// any other kind of object has none.
+	if (darling_protection_class_of_mode(fileStat.st_mode) < 0)
+		availableCommon &= ~ATTR_CMN_DATA_PROTECT_FLAGS;
 
 	if (alist->commonattr & ATTR_CMN_NAME) {
 #if HAS_PATH
@@ -815,6 +884,11 @@ int bulk)
 		} else if (width->bit == 0x00000008) {
 			if (!alist->volattr)
 				*((uint32_t*)next) = linux_mode_to_vtype(fileStat.st_mode);
+		} else if (width->bit == ATTR_CMN_OBJID) {
+			// A volume with 64-bit object IDs (VOL_CAP_FMT_64BIT_OBJECT_IDS, as ours) leaves the 32-bit
+			// fid_objno undefined: it is the low half of the file ID, with no generation.
+			((uint32_t*)next)[0] = (uint32_t)fileStat.st_ino;
+			((uint32_t*)next)[1] = 0;
 		} else if (width->bit == ATTR_CMN_OBJTAG) {
 			*((uint32_t*)next) = VT_HFS;
 		} else if (width->bit == 0x00000200) {
@@ -865,6 +939,9 @@ int bulk)
 		} else if (width->bit == 0x02000000) {
 			if (availableCommon & 0x02000000)
 				pack_uint64(next, fileStat.st_ino);
+		} else if (width->bit == ATTR_CMN_PARENTID) {
+			if (availableCommon & ATTR_CMN_PARENTID)
+				pack_uint64(next, parentId);
 		} else if (width->bit == 0x08000000) {
 			if (fullPathLength) {
 				int32_t* reference = (int32_t*)next;
@@ -873,14 +950,13 @@ int bulk)
 				memcpy(variable, fullPath, fullPathLength);
 				variable += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
 			}
-		} else if (width->bit == 0x10000000) {
+		} else if (width->bit == ATTR_CMN_ADDEDTIME) {
 			// Linux stat does not expose arrival time in this directory.
 			// Keep PACK_INVAL's zero placeholder; do not advertise ctime
 			// as ADDEDTIME (chmod and other metadata updates change it).
-		} else if (width->bit == 0x40000000) {
-			// No Darwin data-protection class is supplied by this bridge.
-			// Reserve only an invalid placeholder, not a supported value.
-			*((uint32_t*)next) = 0;
+		} else if (width->bit == ATTR_CMN_DATA_PROTECT_FLAGS) {
+			if (availableCommon & ATTR_CMN_DATA_PROTECT_FLAGS)
+				*((uint32_t*)next) = (uint32_t)darling_protection_class_of_mode(fileStat.st_mode);
 		}
 		next += width->width;
 	}
