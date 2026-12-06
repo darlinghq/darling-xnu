@@ -268,6 +268,38 @@ long pthread_cancelable_syscall(long a1, long a2, long a3, long a4, long a5, lon
 #endif
 }
 
+void pthread_abortable_wait_begin(struct pthread_abortable_wait* wait)
+{
+	volatile uint8_t* slot = cancel_slot();
+
+	wait->slot = slot;
+	if (slot == NULL)
+		return;
+
+	// a thread marked before the wait is not interrupted by it
+	wait->marked_before = __atomic_load_n(&slot[CANCEL_MARKED_BYTE], __ATOMIC_RELAXED) != 0;
+
+	// the waiting byte is what makes darlingserver interrupt the thread when it marks it (see cancelable_syscall())
+	wait->was_waiting = __atomic_load_n(&slot[CANCEL_WAITING_BYTE], __ATOMIC_RELAXED);
+	__atomic_store_n(&slot[CANCEL_WAITING_BYTE], 1, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+bool pthread_abortable_wait_end(struct pthread_abortable_wait* wait, long ret)
+{
+	volatile uint8_t* slot = wait->slot;
+
+	if (slot == NULL)
+		return false;
+
+	__atomic_store_n(&slot[CANCEL_WAITING_BYTE], wait->was_waiting, __ATOMIC_RELAXED);
+
+	// darlingserver interrupts a waiting thread when it marks it, unless cancellation is disabled
+	return ret == -LINUX_EINTR && !wait->marked_before
+		&& __atomic_load_n(&slot[CANCEL_MARKED_BYTE], __ATOMIC_RELAXED) != 0
+		&& __atomic_load_n(&slot[CANCEL_DISABLED_BYTE], __ATOMIC_ACQUIRE) == 0;
+}
+
 long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
 	// without libpthread's TSD there is no way to tell what interrupted the syscall
