@@ -148,7 +148,8 @@ static void test_common(const char* dir, const char* file, const char* subdir)
 		CHECK(root.parentid == (uint64_t) root_st.st_ino);
 	}
 
-	// a mount point other than "/" is the root of its own volume too (devfs and autofs refuse the attribute on macOS)
+	// a mount point other than "/" is the root of its own volume too (devfs and autofs refuse the attribute on macOS;
+	// procfs, which only the guest lists, is no volume of files)
 	{
 		struct statfs* mounts;
 		int count = getmntinfo(&mounts, MNT_NOWAIT), found = 0;
@@ -159,7 +160,8 @@ static void test_common(const char* dir, const char* file, const char* subdir)
 			struct stat mount_st;
 
 			if (strcmp(mounts[i].f_mntonname, "/") == 0 || strcmp(mounts[i].f_fstypename, "devfs") == 0 ||
-				strcmp(mounts[i].f_fstypename, "autofs") == 0 || stat(mounts[i].f_mntonname, &mount_st) != 0)
+				strcmp(mounts[i].f_fstypename, "autofs") == 0 ||
+				strcmp(mounts[i].f_fstypename, "proc") == 0 || stat(mounts[i].f_mntonname, &mount_st) != 0)
 				continue;
 			found = 1;
 			memset(&mount, 0, sizeof(mount));
