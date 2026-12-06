@@ -20,6 +20,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_msg_order.h>
 
 #include <darlingserver/rpc.h>
 #include <darlingserver/rpc-supplement.h>
@@ -142,8 +143,30 @@ retry:
 		struct ool_free_range ool[OOL_FREE_MAX];
 		int nool = (option & MACH_SEND_MSG) ? ool_free_collect(msg, send_size, ool) : 0;
 
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+		if (option & MACH_SEND_MSG)
+			mach_msg_order_send(msg, send_size);
+#endif
+
 		code = dserver_rpc_mach_msg_overwrite(msg, nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option,
 			send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+		// what is in the buffers now: the message sent, unless a message (or with MACH_RCV_LARGE, the header of one
+		// too large) was received into the same buffer
+		{
+			mach_msg_header_t* const rcv_buffer = rcv_msg ? rcv_msg : msg;
+			const mach_msg_return_t mr = (code >= 0) ? (code & ~DSERVER_MACH_MSG_OOL_COPIED_IN) : MACH_MSG_SUCCESS;
+			const bool received = (option & MACH_RCV_MSG) && code >= 0 && mr == MACH_MSG_SUCCESS;
+			const bool too_large = (option & MACH_RCV_MSG) && (option & MACH_RCV_LARGE) && code >= 0 && mr == MACH_RCV_TOO_LARGE;
+			if ((option & MACH_SEND_MSG) && !((received || too_large) && rcv_buffer == msg))
+				mach_msg_order_unsend(msg, send_size);
+			if (received)
+				mach_msg_order_received(rcv_buffer, rcv_size);
+			else if (too_large)
+				mach_msg_order_header(rcv_buffer);
+		}
+#endif
 
 		// copied in (a send's restart only comes after its copyin): XNU has removed the memory by now
 		if (nool > 0 && ((code >= 0 && (code & DSERVER_MACH_MSG_OOL_COPIED_IN)) || code == -DSERVER_RPC_RESTART))

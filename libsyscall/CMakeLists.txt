@@ -795,6 +795,8 @@ if (DARLING_PPC)
 	set(libsyscall_ppc_options
 		-D__DARWIN_UNIX03 -DPRIVATE=1 -D__DARWIN_C_LEVEL=20150101 "-D__XNU_PRIVATE_EXTERN="
 		-DIOKIT_ALL_IPC=1 -DIOKIT=1
+		# the MIG stubs convert the data of messages in the other byte order (cmake/mig.cmake generates them with -n)
+		-D__NDR_convert__=1
 		-include "${CMAKE_CURRENT_SOURCE_DIR}/nolegacy.h"
 		-I${CMAKE_CURRENT_SOURCE_DIR}/wrappers -I${CMAKE_CURRENT_SOURCE_DIR}/mach
 		-I${CMAKE_CURRENT_SOURCE_DIR}/os -I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/libproc
