@@ -85,12 +85,6 @@ uint64_t mach_boottime_usec(void)
 	return 0;
 }
 
-// libplatform hands its optimised string functions to the kernel library at start up; this one keeps using the generic ones
-int __libkernel_platform_init(const void *string_functions)
-{
-	return 0; // KERN_SUCCESS
-}
-
 // Whether the processor has AltiVec, which the GCC runtime asks when it saves and restores registers: the answer comes
 // from the commpage (or sysctl hw.optional.altivec), neither of which exists yet, so no vector register is assumed
 int _cpu_has_altivec = 0;
