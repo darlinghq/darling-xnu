@@ -438,7 +438,7 @@ static void* mmap_low(unsigned long len, int prot, int flags, int fd, long pos)
 }
 #endif
 
-void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long pos)
+void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long long pos)
 {
 	int linux_prot;
 	int linux_flags = 0;
