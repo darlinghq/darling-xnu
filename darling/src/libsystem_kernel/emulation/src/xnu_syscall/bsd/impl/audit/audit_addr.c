@@ -66,8 +66,11 @@ long audit_session_lookup(au_asid_t asid, struct auditinfo_addr* out) {
 	long ret = -EINVAL;
 
 	libsimple_lock_lock(&info_lock);
-	if (asid == info.ai_asid) {
+	// darlingserver stamps every audit token with asid 0 while the initial session has another id, so asid 0
+	// answers with the caller's own session.
+	if (asid == info.ai_asid || asid == AU_DEFAUDITSID) {
 		memcpy(out, &info, sizeof(auditinfo_addr_t));
+		out->ai_asid = asid;
 		ret = 0;
 	}
 	libsimple_lock_unlock(&info_lock);
