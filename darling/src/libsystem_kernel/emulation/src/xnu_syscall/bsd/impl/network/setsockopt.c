@@ -54,7 +54,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 		static const int lname[6] = { 42, 45, 46, 47, 43, 44 };
 		int nsa = optname >= 82 ? 2 : 1;
 		// the Linux structs align the sockaddr_storage to 8 bytes, except for a 32-bit process, where it is 4
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__)
 		const int gap = 0;
 #else
 		const int gap = 4;

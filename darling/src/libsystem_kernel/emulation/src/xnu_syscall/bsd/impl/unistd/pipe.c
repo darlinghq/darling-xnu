@@ -35,6 +35,9 @@ long sys_pipe(int fd[2])
 	__asm__ __volatile__("movl %0, %%edx" :: "m"(fd[1]) : "edx");
 #elif defined(__aarch64__) || defined(__arm64__)
 	__asm__ __volatile__("mov x1, %0" :: "r"((unsigned long)(unsigned int)fd[1]) : "x1");
+#elif defined(__ppc__)
+	// the ppc __pipe stub takes the second descriptor from r4
+	__asm__ __volatile__("lwz r4, %0" :: "m"(fd[1]) : "r4");
 #else
 #	warning Missing assembly!
 #endif
