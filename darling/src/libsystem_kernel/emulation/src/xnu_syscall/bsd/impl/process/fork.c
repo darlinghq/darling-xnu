@@ -127,5 +127,10 @@ long sys_fork(void)
 			;
 	}
 
+#if defined(__ppc__)
+	// the ppc ___fork and ___vfork stubs tell the child by r4: 1 in the child, 0 in the parent
+	int in_child = ret == 0;
+	__asm__ __volatile__("lwz r4, %0" :: "m"(in_child) : "r4");
+#endif
 	return ret;
 }
