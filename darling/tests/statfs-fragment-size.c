@@ -3,6 +3,8 @@
 // transfer size as f_iosize. The two Linux fields are equal on most local filesystems, so a guest run cannot show a
 // difference; this test feeds the conversion filesystems where they differ.
 #define _DEFAULT_SOURCE
+// common.c converts to struct stat64 (darling_stat64_t), which glibc only declares with the LFS64 interfaces
+#define _LARGEFILE64_SOURCE
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
