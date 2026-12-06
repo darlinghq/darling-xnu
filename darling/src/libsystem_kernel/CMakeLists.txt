@@ -75,6 +75,15 @@ if (DARLING_PPC)
 				rtsig_h generate_dserver_rpc_wrappers)
 		endif ()
 	endforeach ()
+	# The static library the ppc dyld links, as system_kernel_static32 is for the i386 one
+	darling_ppc_static_library(system_kernel_static
+		SOURCES
+			${libsyscall_ppc_sources}
+			${CMAKE_CURRENT_SOURCE_DIR}/ppc/darling_ppc_support.c
+		COMPILE_OPTIONS ${libsyscall_ppc_options}
+		OBJECT_LIBRARIES emulation_dyld
+		DEPENDS libsyscall_generate_mig_headers libsyscall_generate_mig_internal_headers
+			libsyscall_generate_mig_ppc_sources rtsig_h generate_dserver_rpc_wrappers)
 endif ()
 #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
 make_fat(system_kernel)

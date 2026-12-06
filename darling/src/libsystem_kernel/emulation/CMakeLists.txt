@@ -465,4 +465,8 @@ if (DARLING_PPC)
 	set(PPC_OBJECT_OPTIONS_emulation -fvisibility=hidden -fno-builtin -std=gnu99 -DLIBSIMPLE_DARLING=1
 		-I${CMAKE_SOURCE_DIR}/src/libsimple/include)
 	darling_ppc_object_library(emulation)
+	# The variant dyld links (system_kernel_static): the same sources, with the -DVARIANT_DYLD of emulation_dyld
+	set(PPC_OBJECT_SOURCES_emulation_dyld ${PPC_OBJECT_SOURCES_emulation})
+	set(PPC_OBJECT_OPTIONS_emulation_dyld ${PPC_OBJECT_OPTIONS_emulation} -ffunction-sections -DVARIANT_DYLD)
+	darling_ppc_object_library(emulation_dyld)
 endif ()
