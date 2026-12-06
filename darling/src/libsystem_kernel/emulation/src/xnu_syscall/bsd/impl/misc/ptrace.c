@@ -71,10 +71,10 @@ static void tracee_remove(int pid)
 	}
 }
 
-// Reads the exit status (Linux wait status format) of a process that has just exited
-// from /proc. Returns 0 if it cannot be known, for example because its real parent
-// already reaped it.
-static int tracee_exit_status(int pid)
+// Reads the state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be
+// read (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
+// Linux wait status format, or 0 if it cannot be known.
+static char tracee_proc_state(int pid, int* out_exit_code)
 {
 	char path[32] = "/proc/";
 	int len = 6;
@@ -88,6 +88,7 @@ static int tracee_exit_status(int pid)
 	for (int i = 0; i < (int) sizeof(suffix); i++)
 		path[len++] = suffix[i];
 
+	*out_exit_code = 0;
 	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return 0;
@@ -128,7 +129,18 @@ static int tracee_exit_status(int pid)
 		while (*p != ' ' && *p != '\0')
 			p++;
 	}
-	return (state == 'Z' && field == 52) ? (int) exit_code : 0;
+	if (state == 'Z' && field == 52)
+		*out_exit_code = (int) exit_code;
+	return state;
+}
+
+// Reads the exit status (Linux wait status format) of a process that has just exited
+// from /proc. Returns 0 if it cannot be known, for example because its real parent
+// already reaped it.
+static int tracee_exit_status(int pid)
+{
+	int exit_code;
+	return tracee_proc_state(pid, &exit_code) == 'Z' ? exit_code : 0;
 }
 
 long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
@@ -200,17 +212,18 @@ static void resume_stopped_at_start(int pid)
 		sys_kill(pid, SIGCONT, 1);
 }
 
-// Whether this process may resume `pid`: a process it attached to, or one of its children (the tracer of a
-// PT_TRACE_ME child is its parent). XNU also requires the target to be stopped; a process attached with
-// PT_ATTACHEXC is held by its exception handling, not by Linux, so that is not checked here.
-static bool is_traced_by_caller(int pid)
+static bool is_attached_by_caller(int pid)
 {
 	for (int i = 0; i < TRACEE_MAX; i++)
 	{
 		if (__atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE) == pid)
 			return true;
 	}
+	return false;
+}
 
+static bool is_child_of_caller(int pid)
+{
 	// waitid() fails with ECHILD for a process that is not a child, whatever state it is in
 	return sys_waitid_nocancel(1 /* P_PID */, pid, NULL, BSD_WNOHANG | BSD_WEXITED | BSD_WSTOPPED | BSD_WCONTINUED | BSD_WNOWAIT) >= 0;
 }
@@ -226,8 +239,24 @@ static long ptrace_continue(int pid, void* addr, int data)
 	long ret = sys_kill(pid, 0, 1);
 	if (ret < 0 && ret != -EPERM)
 		return ret; // ESRCH
-	if (!is_traced_by_caller(pid))
+
+	// a process that has exited is gone, also before its parent reaps it
+	int exit_code;
+	const char state = tracee_proc_state(pid, &exit_code);
+	if (state == 'Z' || state == 0)
+		return -ESRCH;
+
+	// "Traced by this process" is approximated by "attached by this process, or its child" (the tracer of a
+	// PT_TRACE_ME child is its parent): darlingserver has no query for another process's tracer. So a child that is
+	// not traced is accepted here where XNU answers EPERM, and the EBUSY for a process traced by another one is EPERM.
+	const bool attached = is_attached_by_caller(pid);
+	if (!attached && !is_child_of_caller(pid))
 		return -EPERM;
+
+	// XNU resumes only a stopped tracee. A process attached with PT_ATTACHEXC is held by its exception handling,
+	// which Linux does not see as a stop, so only a PT_TRACE_ME child is checked
+	if (!attached && state != 'T' && state != 't')
+		return -EBUSY;
 
 	if (addr != (void*) 1)
 		return -ENOTSUP;

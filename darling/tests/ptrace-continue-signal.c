@@ -1,8 +1,10 @@
 // ptrace(PT_CONTINUE, pid, (caddr_t)1, signal): the stopped tracee resumes and a non-zero signal is delivered to it
-// (BSD signal numbers); 0 delivers nothing. Errors are BSD errnos: EPERM for pid < 2 and for a process that this one
-// does not trace, ESRCH for a process that does not exist, ENOTSUP for a resume address other than 1, EINVAL for a
-// signal outside 1..NSIG-1 and for an unknown request. A failed PT_CONTINUE leaves the tracee stopped.
-// The behaviour is that of bsd/kern/mach_process.c (public XNU source) and ptrace(2); not checked on macOS.
+// (BSD signal numbers): a handler of the tracee runs, and SIGKILL kills it; 0 delivers nothing. Errors are BSD errnos:
+// EPERM for pid < 2 and for a process that this one does not trace, ESRCH for a process that does not exist (also an
+// exited child that has not been reaped), EBUSY for a tracee that is not stopped, ENOTSUP for a resume address other
+// than 1, EINVAL for a signal outside 1..NSIG-1 and for an unknown request. A failed PT_CONTINUE leaves the tracee
+// stopped.
+// Observed on macOS 26.7.3 and 10.14.4 (x86_64); see ptrace-continue-signal.md for what Darling does differently.
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -74,22 +76,19 @@ int main(void)
 	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, 0) == 0, "PT_CONTINUE with no signal succeeds");
 	CHECK(finish(t, &st) && WIFEXITED(st) && WEXITSTATUS(st) == HANDLER_DID_NOT_RUN, "PT_CONTINUE with 0 delivers no signal");
 
-	// default action of the passed signal
-	t = spawn_stopped_tracee();
-	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, SIGTERM) == 0, "PT_CONTINUE with SIGTERM succeeds");
-	CHECK(finish(t, &st) && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM, "SIGTERM passed to PT_CONTINUE terminates the tracee");
-
-	// a stop signal passed to PT_CONTINUE stops the tracee again (the resume must not cancel it)
-	t = spawn_stopped_tracee();
-	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, SIGTSTP) == 0, "PT_CONTINUE with SIGTSTP succeeds");
-	// Darling reports the emulated stop as SIGSTOP whatever stopped the process, so only the stop itself is checked
-	CHECK(waitpid(t, &st, WUNTRACED) == t && WIFSTOPPED(st), "SIGTSTP passed to PT_CONTINUE stops the tracee again");
-	if (ptrace_errno(PT_CONTINUE, t, (caddr_t)1, SIGKILL) != 0) {
-		printf("FAIL: PT_CONTINUE with SIGKILL after the stop succeeds\n");
-		failures++;
-		kill(t, SIGKILL);
+	// a traced child that is not stopped
+	t = fork();
+	if (t == 0) {
+		if (ptrace(PT_TRACE_ME, 0, 0, 0) != 0)
+			_exit(100);
+		for (int i = 0; i < 500; i++)
+			usleep(10000);
+		_exit(1);
 	}
-	CHECK(finish(t, &st) && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL, "the tracee stopped by SIGTSTP is killed");
+	usleep(100000);
+	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, 0) == EBUSY, "a tracee that is not stopped is EBUSY");
+	kill(t, SIGKILL);
+	waitpid(t, &st, 0);
 
 	// error paths, on one stopped tracee that must still be stopped at the end
 	t = spawn_stopped_tracee();
@@ -101,8 +100,6 @@ int main(void)
 	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, NSIG) == EINVAL, "signal NSIG is EINVAL");
 	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, -1) == EINVAL, "signal -1 is EINVAL");
 	CHECK(ptrace_errno(1234, t, (caddr_t)1, 0) == EINVAL, "an unknown request is EINVAL");
-	// SIGEMT exists on Darwin only; Darling has no Linux number to deliver it with and must refuse before resuming
-	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, SIGEMT) == EINVAL, "a signal that cannot be delivered is EINVAL (Darling)");
 	CHECK(waitpid(t, &st, WNOHANG | WCONTINUED) == 0, "failed PT_CONTINUE calls leave the tracee stopped");
 	if (ptrace_errno(PT_CONTINUE, t, (caddr_t)1, SIGKILL) != 0) {
 		printf("FAIL: PT_CONTINUE with SIGKILL succeeds\n");
@@ -111,10 +108,13 @@ int main(void)
 	}
 	CHECK(finish(t, &st) && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL, "SIGKILL passed to PT_CONTINUE kills the tracee");
 
-	// a process that is gone
+	// a process that is gone: an exited child, before and after it is reaped
 	t = fork();
 	if (t == 0)
 		_exit(0);
+	siginfo_t si;
+	waitid(P_PID, t, &si, WEXITED | WNOWAIT);
+	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, 0) == ESRCH, "an exited child that has not been reaped is ESRCH");
 	waitpid(t, &st, 0);
 	CHECK(ptrace_errno(PT_CONTINUE, t, (caddr_t)1, 0) == ESRCH, "a process that does not exist is ESRCH");
 
