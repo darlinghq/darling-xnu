@@ -5,6 +5,7 @@
 // The checks follow what clonefile(2) does on macOS 26.7.3 and 10.14.4 (black-box observation).
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,17 +15,17 @@
 #include <unistd.h>
 
 static int g_failures = 0;
-static char g_dir[] = "/tmp/clonefile-reflink-XXXXXX";
+static char g_dir[512] = "/tmp/clonefile-reflink-XXXXXX";
 
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %d: %s (errno %d)\n", __LINE__, #cond, errno); g_failures++; } } while (0)
 
 static const char* path(const char* name)
 {
-	static char buffers[6][256];
+	static char buffers[6][1024];
 	static int next;
 	char* buffer = buffers[next++ % 6];
 
-	snprintf(buffer, 256, "%s/%s", g_dir, name);
+	snprintf(buffer, 1024, "%s/%s", g_dir, name);
 	return buffer;
 }
 
@@ -186,10 +187,22 @@ static void check_symlinks(void)
 	CHECK(lstat(path("x10"), &(struct stat){ 0 }) != 0);
 }
 
-int main(void)
+static int remove_entry(const char* entry, const struct stat* st, int type, struct FTW* position)
 {
-	char command[300];
+	(void) st;
+	(void) type;
+	(void) position;
+	return remove(entry);
+}
 
+// An optional first argument is the directory to test in, to pick the filesystem (for example one without reflink).
+int main(int argc, char** argv)
+{
+	if (argc > 1 && (strlen(argv[1]) > 300 || snprintf(g_dir, sizeof(g_dir), "%s/clonefile-reflink-XXXXXX", argv[1]) >= (int) sizeof(g_dir)))
+	{
+		printf("FAIL: directory argument too long\n");
+		return 1;
+	}
 	if (mkdtemp(g_dir) == NULL)
 	{
 		perror("mkdtemp");
@@ -200,8 +213,7 @@ int main(void)
 	check_symlinks();
 	check_reflink();
 
-	snprintf(command, sizeof(command), "rm -rf %s", g_dir);
-	if (system(command) != 0)
+	if (nftw(g_dir, remove_entry, 16, FTW_DEPTH | FTW_PHYS) != 0)
 		CHECK(!"cleanup");
 
 	if (g_failures)
