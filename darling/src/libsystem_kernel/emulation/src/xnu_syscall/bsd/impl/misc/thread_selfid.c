@@ -5,7 +5,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 VISIBLE // made visible for xtrace
-long sys_thread_selfid(void)
+long long sys_thread_selfid(void)
 {
 	int ret;
 
