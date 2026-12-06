@@ -1,26 +1,13 @@
 /*
  * Copyright (C) 2026 Lubos Dolezel
  *
- * The parts of the ppc slice of libsystem_kernel that the Linux translation layer provides on the Intel and
- * arm64 slices (emulation/), which has no ppc counterpart yet: a clock from the time base register, the
- * initialisers that set that layer up (nothing to set up here), no commpage, and no vouchers.
+ * The parts of the ppc slice of libsystem_kernel that the other slices get from their own sources (libsyscall's
+ * machine dependent files, the commpage): the clock variants, no commpage, and the thread-specific data base.
  */
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/time.h>
 #include <mach/mach_time.h>
-
-uint64_t mach_absolute_time(void)
-{
-	// The 64-bit time base is read in two halves: the upper half is read again to catch a carry in between.
-	uint32_t upper, lower, check;
-	do {
-		__asm__ volatile ("mftbu %0" : "=r" (upper));
-		__asm__ volatile ("mftb %0" : "=r" (lower));
-		__asm__ volatile ("mftbu %0" : "=r" (check));
-	} while (upper != check);
-	return ((uint64_t)upper << 32) | lower;
-}
 
 uint64_t mach_continuous_time(void)
 {
@@ -71,45 +58,12 @@ void _init_cpu_capabilities(void)
 {
 }
 
-void mach_driver_init(const char **applep)
-{
-}
+void sys_thread_set_tsd_base(void* ptr, int unk);
 
-void mach_sq_init(const char **envp)
-{
-}
-
-void psynch_inproc_init(const char **envp)
-{
-}
-
-void dserver_rpc_spin_init(const char **envp)
-{
-}
-
-void sigexc_setup(void)
-{
-}
-
-// Mac OS X 10.5 has no vouchers
-int voucher_mach_msg_adopt(void *msg)
-{
-	return 0;
-}
-
-void voucher_mach_msg_revert(int state)
-{
-}
-
-int voucher_mach_msg_set(void *msg)
-{
-	return 0;
-}
-
-// The thread-specific data base is the one place where the kernel is told about the thread's data block: with no
-// translation layer yet, the call is ignored (the block is found through the thread's own registers on this slice)
+// The machine dependent call that tells the kernel the thread-specific data block (machdep call 3 on the other slices)
 int __thread_set_tsd_base(void *tsd_base)
 {
+	sys_thread_set_tsd_base(tsd_base, 0);
 	return 0;
 }
 
@@ -131,12 +85,6 @@ uint64_t mach_boottime_usec(void)
 	return 0;
 }
 
-// Sleeping through the host kernel is one of the entries the translation layer provides (see darling_syscall_stubs.S)
-int __darling_nanosleep(int cancelable, int64_t tv_sec, int32_t tv_nsec)
-{
-	return 78; // ENOSYS
-}
-
 // libplatform hands its optimised string functions to the kernel library at start up; this one keeps using the generic ones
 int __libkernel_platform_init(const void *string_functions)
 {
@@ -146,10 +94,3 @@ int __libkernel_platform_init(const void *string_functions)
 // Whether the processor has AltiVec, which the GCC runtime asks when it saves and restores registers: the answer comes
 // from the commpage (or sysctl hw.optional.altivec), neither of which exists yet, so no vector register is assumed
 int _cpu_has_altivec = 0;
-
-/*
- * The host call table the wrappers of the host libraries (src/native) resolve their functions through. The
- * execution layer of the ppc slice sets it when the process starts; there is no host to call before that.
- */
-struct elf_calls;
-struct elf_calls *_elfcalls = 0;
