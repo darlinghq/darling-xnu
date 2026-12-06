@@ -10,7 +10,7 @@ int __linux_eventfd (int __count, int __flags)
 {
 	int rv;
 
-	#if defined(__x86_64__) || defined(__i386__)
+	#if defined(__x86_64__) || defined(__i386__) || defined(__ppc__)
 		rv = LINUX_SYSCALL(__flags ? __NR_eventfd2 : __NR_eventfd, __count,
 				__flags);
 	#else

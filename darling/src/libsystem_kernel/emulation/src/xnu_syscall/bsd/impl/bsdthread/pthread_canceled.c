@@ -189,16 +189,49 @@ __asm__(
 	".text\n"
 );
 
+#elif defined(__ppc__)
+
+// The arguments in r3-r8, the number in r9 and the slot in r10, as linux_syscall() takes them. "sc 1" is the
+// Darling-private system call of the ppc backend (linux-syscall.S); it returns to the next instruction.
+__asm__(
+	".text\n"
+	".align 2\n"
+	".globl _linux_syscall_cancelable\n"
+	".private_extern _linux_syscall_cancelable\n"
+	"_linux_syscall_cancelable:\n"
+	"Lcancelable_start:\n"
+	"	lbz r11, 0(r10)\n"
+	"	cmpwi r11, 0\n"
+	"	bne Lcancelable_exit\n"
+	"	mr r0, r9\n"
+	"	.long 0x44000022\n"
+	"Lcancelable_end:\n"
+	"	blr\n"
+	"Lcancelable_exit:\n"
+	"	li r3, -" CANCELABLE_XSTR(LINUX_EINTR) "\n"
+	"	blr\n"
+	"\n"
+	".section __DATA,__const\n"
+	".align 2\n"
+	".globl _linux_syscall_cancelable_window\n"
+	".private_extern _linux_syscall_cancelable_window\n"
+	"_linux_syscall_cancelable_window:\n"
+	"	.long Lcancelable_start\n"
+	"	.long Lcancelable_end\n"
+	"	.long Lcancelable_exit\n"
+	".text\n"
+);
+
 #else
 #	error Missing assembly!
 #endif
 
-long pthread_cancelable_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+static long cancelable_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
 	volatile uint8_t* slot = cancel_slot();
 
 	if (slot == NULL)
-		return linux_syscall(a1, a2, a3, a4, a5, a6, nr);
+		return linux_syscall_direct(a1, a2, a3, a4, a5, a6, nr);
 
 	if (__atomic_load_n(&slot[CANCEL_MARKED_BYTE], __ATOMIC_RELAXED) != 0)
 	{
@@ -207,7 +240,7 @@ long pthread_cancelable_syscall(long a1, long a2, long a3, long a4, long a5, lon
 
 		// cancellation is disabled (or the cancel was already acted on), and darlingserver
 		// neither marks nor interrupts a marked thread again, so there is nothing to watch for
-		return linux_syscall(a1, a2, a3, a4, a5, a6, nr);
+		return linux_syscall_direct(a1, a2, a3, a4, a5, a6, nr);
 	}
 
 	// a signal handler may get here while the thread it interrupted is in here too
@@ -224,6 +257,15 @@ long pthread_cancelable_syscall(long a1, long a2, long a3, long a4, long a5, lon
 	__atomic_store_n(&slot[CANCEL_WAITING_BYTE], was_waiting, __ATOMIC_RELAXED);
 
 	return ret;
+}
+
+long pthread_cancelable_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+{
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	return linux_abi_call(cancelable_syscall, a1, a2, a3, a4, a5, a6, nr);
+#else
+	return cancelable_syscall(a1, a2, a3, a4, a5, a6, nr);
+#endif
 }
 
 long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long a5, long a6, int nr)

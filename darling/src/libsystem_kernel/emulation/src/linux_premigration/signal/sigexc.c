@@ -51,6 +51,8 @@ static void restartable_sync_handler(int signum, struct linux_siginfo* info, str
 	ctxt->uc_mcontext.gregs.eip = (int) darling_restartable_sync_interrupted((unsigned int) ctxt->uc_mcontext.gregs.eip);
 #elif defined(__aarch64__) || defined(__arm64__)
 	ctxt->uc_mcontext.gregs.pc = darling_restartable_sync_interrupted(ctxt->uc_mcontext.gregs.pc);
+#elif defined(__ppc__)
+	ctxt->uc_mcontext.gregs.srr0 = darling_restartable_sync_interrupted(ctxt->uc_mcontext.gregs.srr0);
 #endif
 }
 
@@ -211,6 +213,23 @@ __asm__(
 	"	mov sp, x29\n"
 	"	ldp x29, x30, [sp], #16\n"
 	"	ret\n"
+#elif defined(__ppc__)
+	// a frame on the new stack whose back chain is the old stack pointer
+	".align 2\n"
+	"_sigexc_call_on_stack:\n"
+	"	mflr r0\n"
+	"	stw r0, 8(r1)\n"
+	"	addi r3, r3, -64\n"
+	"	rlwinm r3, r3, 0, 0, 27\n"
+	"	stw r1, 0(r3)\n"
+	"	mr r1, r3\n"
+	"	mtctr r4\n"
+	"	mr r3, r5\n"
+	"	bctrl\n"
+	"	lwz r1, 0(r1)\n"
+	"	lwz r0, 8(r1)\n"
+	"	mtlr r0\n"
+	"	blr\n"
 #endif
 );
 
@@ -230,6 +249,8 @@ static uintptr_t interrupted_sp(const struct linux_ucontext* ctxt)
 	return ctxt->uc_mcontext.gregs.esp;
 #elif defined(__aarch64__) || defined(__arm64__)
 	return ctxt->uc_mcontext.gregs.sp;
+#elif defined(__ppc__)
+	return ctxt->uc_mcontext.gregs.r[1];
 #endif
 }
 
@@ -518,6 +539,8 @@ static void cancel_interrupted_syscall(struct linux_ucontext* ctxt)
 	ctxt->uc_mcontext.gregs.eip = pthread_cancelable_syscall_interrupted(ctxt->uc_mcontext.gregs.eip);
 #elif defined(__aarch64__) || defined(__arm64__)
 	ctxt->uc_mcontext.gregs.pc = pthread_cancelable_syscall_interrupted(ctxt->uc_mcontext.gregs.pc);
+#elif defined(__ppc__)
+	ctxt->uc_mcontext.gregs.srr0 = pthread_cancelable_syscall_interrupted(ctxt->uc_mcontext.gregs.srr0);
 #endif
 }
 
@@ -544,6 +567,10 @@ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext
 #elif defined(__aarch64__) || defined(__arm64__)
 	arm_thread_state64_t tstate;
 	arm_neon_state64_t_linux fstate;
+#elif defined(__ppc__)
+	// Darwin's ppc thread and float states (the frame holds them already, sigaction.h)
+	struct bsd_thread_state tstate;
+	struct bsd_float_state fstate;
 #endif
 
 	kern_printf("sigexc: sigrt_handler SUSPEND\n");
@@ -690,6 +717,9 @@ static void state_to_kernel(struct linux_ucontext* ctxt, void* tstate, void* fst
 #elif defined(__aarch64__) || defined(__arm64__)
 	mcontext_to_thread_state(&ctxt->uc_mcontext.gregs, (arm_thread_state64_t*) tstate);
 	mcontext_to_float_state(ctxt->uc_mcontext.__reserved, (arm_neon_state64_t_linux*) fstate);
+#elif defined(__ppc__)
+	memcpy(tstate, &ctxt->uc_mcontext.gregs, sizeof(struct bsd_thread_state));
+	memcpy(fstate, &ctxt->uc_mcontext.fs, sizeof(struct bsd_float_state));
 #endif
 
 }
@@ -709,6 +739,9 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
 #elif defined(__aarch64__) || defined(__arm64__)
 	thread_state_to_mcontext((const arm_thread_state64_t*) tstate, &ctxt->uc_mcontext.gregs);
 	float_state_to_mcontext((const arm_neon_state64_t_linux*) fstate, ctxt->uc_mcontext.__reserved);
+#elif defined(__ppc__)
+	memcpy(&ctxt->uc_mcontext.gregs, tstate, sizeof(struct bsd_thread_state));
+	memcpy(&ctxt->uc_mcontext.fs, fstate, sizeof(struct bsd_float_state));
 #endif
 }
 
@@ -932,6 +965,11 @@ void restart_if_in_restartable_range(struct linux_ucontext* ctxt)
 
 	if (recovery)
 		ctxt->uc_mcontext.gregs.pc = recovery;
+#elif defined(__ppc__)
+	uint64_t recovery = darling_restartable_recovery_pc(ctxt->uc_mcontext.gregs.srr0);
+
+	if (recovery)
+		ctxt->uc_mcontext.gregs.srr0 = (unsigned int) recovery;
 #endif
 }
 
@@ -1058,6 +1096,10 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 #elif defined(__aarch64__) || defined(__arm64__)
 	arm_thread_state64_t tstate;
 	arm_neon_state64_t_linux fstate;
+#elif defined(__ppc__)
+	// Darwin's ppc thread and float states (the frame holds them already, sigaction.h)
+	struct bsd_thread_state tstate;
+	struct bsd_float_state fstate;
 #endif
 
 	state_to_kernel(ctxt, &tstate, &fstate);

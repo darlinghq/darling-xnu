@@ -76,11 +76,11 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			// translate termios fields
 			memset(&out, 0, sizeof(out));
 			cc_bsd_to_linux(in->c_cc, out.c_cc);
-			iflag_bsd_to_linux(in->c_iflag, &out.c_iflag);
-			oflag_bsd_to_linux(in->c_oflag, &out.c_oflag);
-			cflag_bsd_to_linux(in->c_cflag, &out.c_cflag);
-			lflag_bsd_to_linux(in->c_lflag, &out.c_lflag);
-			cflag_speed_bsd_to_linux(in->c_ispeed, in->c_ospeed, &out.c_cflag);
+			{ unsigned int v = 0; iflag_bsd_to_linux(in->c_iflag, &v); out.c_iflag = v; }
+			{ unsigned int v = 0; oflag_bsd_to_linux(in->c_oflag, &v); out.c_oflag = v; }
+			{ unsigned int v = 0; cflag_bsd_to_linux(in->c_cflag, &v); out.c_cflag = v; }
+			{ unsigned int v = 0; lflag_bsd_to_linux(in->c_lflag, &v); out.c_lflag = v; }
+			{ unsigned int v = out.c_cflag; cflag_speed_bsd_to_linux(in->c_ispeed, in->c_ospeed, &v); out.c_cflag = v; }
 
 			*retval = __real_ioctl(fd, op, &out);
 			
@@ -113,8 +113,8 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			// of the parameters not specified in struct sgttyb.
 			__real_ioctl(fd, LINUX_TCGETS, &out);
 
-			speed_bsd_to_linux(in->sg_ispeed, &out.c_ispeed);
-			speed_bsd_to_linux(in->sg_ospeed, &out.c_ospeed);
+			{ unsigned int v = 0; speed_bsd_to_linux(in->sg_ispeed, &v); out.c_ispeed = v; }
+			{ unsigned int v = 0; speed_bsd_to_linux(in->sg_ospeed, &v); out.c_ospeed = v; }
 			out.c_cc[LINUX_VERASE] = in->sg_erase;
 			out.c_cc[LINUX_VKILL] = in->sg_kill;
 			sgflag_bsd_to_linux(in->sg_flags, &out);

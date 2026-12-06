@@ -37,7 +37,7 @@ static long sys_accept_common(int fd, void* from, int* socklen, bool cancelable)
 	int capacity = (from != NULL && socklen != NULL) ? *socklen : 0;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_ACCEPT, ((long[6]) { fd, from, socklen }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_ACCEPT, fd, from, socklen);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_accept, fd, from, socklen);
 #endif

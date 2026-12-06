@@ -25,6 +25,7 @@
 // Enough of Linux's struct fiemap and struct fiemap_extent to ask for one
 // extent. The 64-bit fields are split into (low, high) long words on 32-bit
 // hosts by LL_ARG for the syscalls below.
+LINUX_ABI_BEGIN
 struct linux_fiemap_extent {
 	unsigned long long fe_logical;
 	unsigned long long fe_physical;
@@ -33,7 +34,9 @@ struct linux_fiemap_extent {
 	unsigned long long fe_reserved64[2];
 	unsigned int fe_reserved[3];
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_fiemap_one {
 	unsigned long long fm_start;
 	unsigned long long fm_length;
@@ -43,6 +46,7 @@ struct linux_fiemap_one {
 	unsigned int fm_reserved;
 	struct linux_fiemap_extent fm_extents[1];
 };
+LINUX_ABI_END
 
 static long host_error(long ret)
 {

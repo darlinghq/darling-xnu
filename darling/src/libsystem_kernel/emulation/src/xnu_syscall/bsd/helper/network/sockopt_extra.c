@@ -23,8 +23,7 @@ extern void* memset(void* dest, int c, __SIZE_TYPE__ n);
 static long l_getsockopt(int fd, int level, int name, void* value, unsigned int* len)
 {
 #ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, L_SYS_GETSOCKOPT,
-			((long[6]) { fd, level, name, (long)value, (long)len, 0 }));
+	return LINUX_SOCKETCALL(L_SYS_GETSOCKOPT, fd, level, name, (long)value, (long)len, 0);
 #else
 	return LINUX_SYSCALL(__NR_getsockopt, fd, level, name, value, len);
 #endif
@@ -33,8 +32,7 @@ static long l_getsockopt(int fd, int level, int name, void* value, unsigned int*
 static long l_setsockopt(int fd, int level, int name, const void* value, unsigned int len)
 {
 #ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, L_SYS_SETSOCKOPT,
-			((long[6]) { fd, level, name, (long)value, len, 0 }));
+	return LINUX_SOCKETCALL(L_SYS_SETSOCKOPT, fd, level, name, (long)value, len, 0);
 #else
 	return LINUX_SYSCALL(__NR_setsockopt, fd, level, name, value, len);
 #endif

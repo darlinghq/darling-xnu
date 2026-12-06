@@ -52,8 +52,7 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 		linux_flags |= LINUX_MSG_NOSIGNAL;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_SENDTO,
-			((long[6]) { fd, buffer, length, linux_flags, fixed, socklen }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_SENDTO, fd, buffer, length, linux_flags, fixed, socklen);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_sendto, fd, buffer, length,
 			linux_flags, fixed, socklen);

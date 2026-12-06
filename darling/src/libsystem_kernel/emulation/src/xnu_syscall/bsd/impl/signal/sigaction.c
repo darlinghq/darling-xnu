@@ -65,7 +65,11 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 		else
 			sa.sa_sigaction = (linux_sig_handler*) nsa->sa_sigaction;
 
-		sigset_bsd_to_linux(&nsa->sa_mask, &sa.sa_mask);
+		{
+			linux_sigset_t sa_mask;
+			sigset_bsd_to_linux(&nsa->sa_mask, &sa_mask);
+			sa.sa_mask = sa_mask;
+		}
 		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;
 		sa.sa_restorer = sig_restorer;
 
@@ -78,11 +82,14 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 
 		if (osa != NULL)
 		{
-			if (olsa.sa_sigaction == handler_linux_to_bsd_wrapper)
+			if ((linux_sig_handler*) olsa.sa_sigaction == handler_linux_to_bsd_wrapper)
 				osa->sa_sigaction = sig_handlers[linux_signum];
 			else // values such as SIG_DFL
 				osa->sa_sigaction = (bsd_sig_handler*) olsa.sa_sigaction;
-			sigset_linux_to_bsd(&olsa.sa_mask, &osa->sa_mask);
+			{
+				const linux_sigset_t olsa_mask = olsa.sa_mask;
+				sigset_linux_to_bsd(&olsa_mask, &osa->sa_mask);
+			}
 			osa->sa_flags = sigflags_reported(linux_signum);
 		}
 	}
@@ -157,7 +164,11 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 		else
 			sa.sa_sigaction = (linux_sig_handler*) nsa->sa_sigaction;
 
-		sigset_bsd_to_linux(&nsa->sa_mask, &sa.sa_mask);
+		{
+			linux_sigset_t sa_mask;
+			sigset_bsd_to_linux(&nsa->sa_mask, &sa_mask);
+			sa.sa_mask = sa_mask;
+		}
 		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;
 		sa.sa_restorer = sig_restorer;
 	}
@@ -174,7 +185,10 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 			osa->sa_sigaction = sig_handlers[linux_signum];
 		else // values such as SIG_DFL
 			osa->sa_sigaction = (bsd_sig_handler*) olsa.sa_sigaction;
-		sigset_linux_to_bsd(&olsa.sa_mask, &osa->sa_mask);
+		{
+			const linux_sigset_t olsa_mask = olsa.sa_mask;
+			sigset_linux_to_bsd(&olsa_mask, &osa->sa_mask);
+		}
 		osa->sa_flags = sigflags_linux_to_bsd(olsa.sa_flags);
 	}
 	

@@ -74,8 +74,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			sa[0] = (unsigned char) fam; sa[1] = (unsigned char) (fam >> 8);
 		}
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-				((long[6]) { fd, level, lname[optname - 80], gr, linux_len, 0 }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, level, lname[optname - 80], gr, linux_len, 0);
 #else
 		ret = LINUX_SYSCALL(__NR_setsockopt, fd, level, lname[optname - 80], gr, linux_len);
 #endif
@@ -92,8 +91,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			return -EINVAL;
 		struct { unsigned int multiaddr, address; int ifindex; } mr = { 0, 0, *(const int*) optval };
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-				((long[6]) { fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr), 0 }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr), 0);
 #else
 		ret = LINUX_SYSCALL(__NR_setsockopt, fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr));
 #endif
@@ -105,8 +103,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 		int on = *(const int*) optval != 0;
 		int v = on || sockopt_extra_recvif(fd) || sockopt_extra_recvdst(fd);
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-				((long[6]) { fd, 0, LINUX_IP_PKTINFO, &v, sizeof(v), 0 }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, 0, LINUX_IP_PKTINFO, &v, sizeof(v), 0);
 #else
 		ret = LINUX_SYSCALL(__NR_setsockopt, fd, 0, LINUX_IP_PKTINFO, &v, sizeof(v));
 #endif
@@ -147,8 +144,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 	}
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-			((long[6]) { fd, linux_level, linux_optname, optval, optlen, 0 }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, linux_level, linux_optname, optval, optlen, 0);
 #else
 	ret = LINUX_SYSCALL(__NR_setsockopt, fd, linux_level, linux_optname,
 			optval, optlen);

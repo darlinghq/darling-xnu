@@ -46,8 +46,7 @@ struct select_linux_timespec {
 static long select_getsockopt(int fd, int level, int name, void* value, unsigned int* len)
 {
 #ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKOPT,
-			((long[6]) { fd, level, name, (long)value, (long)len, 0 }));
+	return LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, level, name, (long)value, (long)len, 0);
 #else
 	return LINUX_SYSCALL(__NR_getsockopt, fd, level, name, value, len);
 #endif

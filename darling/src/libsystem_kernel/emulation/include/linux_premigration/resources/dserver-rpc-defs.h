@@ -28,6 +28,7 @@ enum dserver_rpc_architecture {
 	dserver_rpc_architecture_x86_64,
 	dserver_rpc_architecture_arm32,
 	dserver_rpc_architecture_arm64,
+	dserver_rpc_architecture_ppc,
 };
 
 typedef enum dserver_rpc_architecture dserver_rpc_architecture_t;
@@ -35,22 +36,34 @@ typedef enum dserver_rpc_architecture dserver_rpc_architecture_t;
 
 extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ n);
 
+LINUX_ABI_BEGIN
 struct linux_sockaddr_un {
 	unsigned short int sun_family;
 	char sun_path[108];
 };
+LINUX_ABI_END
 
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+// The RPC code builds its messages in the guest's byte order (the same layout as the i386 Linux one), and the hooks
+// that send and receive them convert the headers and the descriptors to the Linux order and back.
+#define dserver_rpc_hooks_msghdr_t struct bsd_msghdr
+#define dserver_rpc_hooks_iovec_t struct iovec
+#define dserver_rpc_hooks_cmsghdr_t struct bsd_cmsghdr
+#define DSERVER_RPC_HOOKS_CMSG_SPACE BSD_CMSG_SPACE
+#define DSERVER_RPC_HOOKS_CMSG_LEN BSD_CMSG_LEN
+#else
 #define dserver_rpc_hooks_msghdr_t struct linux_msghdr
 #define dserver_rpc_hooks_iovec_t struct iovec
 #define dserver_rpc_hooks_cmsghdr_t struct linux_cmsghdr
 #define DSERVER_RPC_HOOKS_CMSG_SPACE LINUX_CMSG_SPACE
+#define DSERVER_RPC_HOOKS_CMSG_LEN LINUX_CMSG_LEN
+#endif
 #define DSERVER_RPC_HOOKS_CMSG_FIRSTHDR(msghdr) ({ \
-		struct linux_msghdr* _msghdr = (msghdr); \
-		(_msghdr->msg_controllen >= sizeof(struct linux_cmsghdr)) ? ((struct linux_cmsghdr*)(_msghdr->msg_control)) : NULL; \
+		dserver_rpc_hooks_msghdr_t* _msghdr = (msghdr); \
+		(_msghdr->msg_controllen >= sizeof(dserver_rpc_hooks_cmsghdr_t)) ? ((dserver_rpc_hooks_cmsghdr_t*)(_msghdr->msg_control)) : NULL; \
 	})
 #define DSERVER_RPC_HOOKS_SOL_SOCKET LINUX_SOL_SOCKET
 #define DSERVER_RPC_HOOKS_SCM_RIGHTS 1
-#define DSERVER_RPC_HOOKS_CMSG_LEN LINUX_CMSG_LEN
 #define DSERVER_RPC_HOOKS_CMSG_DATA(cmsghdr) (&(cmsghdr)->cmsg_data[0])
 #define DSERVER_RPC_HOOKS_ATTRIBUTE static
 
@@ -64,6 +77,8 @@ struct linux_sockaddr_un {
 	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_i386
 #elif __aarch64__
 	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_arm64
+#elif __ppc__
+	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_ppc
 #elif __arm__
 	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_arm32
 #else
@@ -76,9 +91,17 @@ struct linux_sockaddr_un {
 
 #define dserver_rpc_hooks_memcpy memcpy
 
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+// sendmsg() and recvmsg() of an RPC message in the guest's byte order (dserver-rpc-defs.c)
+long __dserver_rpc_guest_sendmsg(int socket, const dserver_rpc_hooks_msghdr_t* message, int flags);
+long __dserver_rpc_guest_recvmsg(int socket, dserver_rpc_hooks_msghdr_t* message, int flags);
+#endif
+
 static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hooks_msghdr_t* message) {
-#ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDMSG, ((long[6]) { socket, message, 0 }));
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	return __dserver_rpc_guest_sendmsg(socket, message, 0);
+#elif defined(__NR_socketcall)
+	return LINUX_SOCKETCALL(LINUX_SYS_SENDMSG, socket, message, 0);
 #else
 	return LINUX_SYSCALL(__NR_sendmsg, socket, message, 0);
 #endif
@@ -172,8 +195,10 @@ retry:
 	for (int spin = looks; ; spin--) {
 		out_message->msg_controllen = controllen;
 		const int flags = (spin > 0) ? LINUX_MSG_DONTWAIT : 0;
-#ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, flags }));
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+		ret = __dserver_rpc_guest_recvmsg(socket, out_message, flags);
+#elif defined(__NR_socketcall)
+		ret = LINUX_SOCKETCALL(LINUX_SYS_RECVMSG, socket, out_message, flags);
 #else
 		ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, flags);
 #endif
@@ -229,7 +254,9 @@ retry:
 							__simple_printf("Bad S2C call: no FD, but expected one");
 							__simple_abort();
 						}
-						dserver_rpc_hooks_memcpy(&mmap_call->fd, DSERVER_RPC_HOOKS_CMSG_DATA(reply_cmsg), sizeof(int));
+						int received_fd;
+						dserver_rpc_hooks_memcpy(&received_fd, DSERVER_RPC_HOOKS_CMSG_DATA(reply_cmsg), sizeof(int));
+						mmap_call->fd = received_fd;
 					} else if (mmap_call->fd != -1) {
 						__simple_printf("Bad S2C call: invalid FD number");
 						__simple_abort();
@@ -254,7 +281,7 @@ retry:
 					}
 
 #ifdef __NR_socketcall
-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
@@ -286,7 +313,7 @@ retry:
 					}
 
 #ifdef __NR_socketcall
-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
@@ -318,7 +345,7 @@ retry:
 					}
 
 #ifdef __NR_socketcall
-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
@@ -350,7 +377,7 @@ retry:
 					}
 
 #ifdef __NR_socketcall
-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif

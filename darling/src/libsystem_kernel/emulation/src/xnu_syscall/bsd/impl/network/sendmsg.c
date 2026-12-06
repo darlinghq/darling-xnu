@@ -102,8 +102,7 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 		linux_flags |= LINUX_MSG_NOSIGNAL;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_SENDMSG,
-			((long[6]) { socket, &lmsg, linux_flags }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_SENDMSG, socket, &lmsg, linux_flags);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_sendmsg, socket, &lmsg, linux_flags);
 #endif

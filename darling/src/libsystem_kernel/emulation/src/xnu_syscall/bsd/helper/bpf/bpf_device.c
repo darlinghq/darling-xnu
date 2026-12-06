@@ -201,6 +201,7 @@ _Static_assert(offsetof(struct bpf_ext_record_header, svc) == 44, "bh_svc offset
 #define DARWIN_AF_INET 2
 #define DARWIN_AF_INET6 30
 
+LINUX_ABI_BEGIN
 struct linux_sockaddr_ll {
 	uint16_t sll_family;
 	uint16_t sll_protocol; // network byte order
@@ -210,15 +211,19 @@ struct linux_sockaddr_ll {
 	uint8_t sll_halen;
 	uint8_t sll_addr[8];
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_packet_mreq {
 	int32_t mr_ifindex;
 	uint16_t mr_type;
 	uint16_t mr_alen;
 	uint8_t mr_address[8];
 };
+LINUX_ABI_END
 
 // PACKET_AUXDATA control message payload.
+LINUX_ABI_BEGIN
 struct linux_tpacket_auxdata {
 	uint32_t tp_status;
 	uint32_t tp_len;     // length before any truncation
@@ -228,34 +233,45 @@ struct linux_tpacket_auxdata {
 	uint16_t tp_vlan_tci;
 	uint16_t tp_vlan_tpid;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_tpacket_stats {
 	uint32_t tp_packets;
 	uint32_t tp_drops;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_sock_fprog {
 	unsigned short len;
-	const struct bpf_program_insn* filter;
+	LINUX_PTR(const struct bpf_program_insn*) filter;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_timespec {
 	long tv_sec;
 	long tv_nsec;
 };
+LINUX_ABI_END
 
 // SO_TIMESTAMP's control message payload: the old timeval of the process's
 // ABI (two longs).
+LINUX_ABI_BEGIN
 struct linux_timeval {
 	long tv_sec;
 	long tv_usec;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_pollfd {
 	int fd;
 	short events;
 	short revents;
 };
+LINUX_ABI_END
 
 struct bpf_desc {
 	int refs;
@@ -323,7 +339,7 @@ volatile int bpf_device_fd_count = 0;
 // --- Linux socket calls ---------------------------------------------------
 
 #ifdef __NR_socketcall
-#	define SOCKCALL(call, nr, ...) LINUX_SYSCALL(__NR_socketcall, call, ((long[6]) { __VA_ARGS__ }))
+#	define SOCKCALL(call, nr, ...) LINUX_SOCKETCALL(call, __VA_ARGS__)
 #else
 #	define SOCKCALL(call, nr, ...) LINUX_SYSCALL(nr, __VA_ARGS__)
 #endif

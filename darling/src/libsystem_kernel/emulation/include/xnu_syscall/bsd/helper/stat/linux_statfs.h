@@ -12,7 +12,7 @@
 
 static inline long linux_statfs_path(const char* host_path, struct linux_statfs64* lbuf)
 {
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__)
 	return LINUX_SYSCALL3(__NR_statfs64, host_path, sizeof(*lbuf), lbuf);
 #else
 	return LINUX_SYSCALL2(__NR_statfs, host_path, lbuf);
@@ -21,7 +21,7 @@ static inline long linux_statfs_path(const char* host_path, struct linux_statfs6
 
 static inline long linux_statfs_fd(int fd, struct linux_statfs64* lbuf)
 {
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__)
 	return LINUX_SYSCALL3(__NR_fstatfs64, fd, sizeof(*lbuf), lbuf);
 #else
 	return LINUX_SYSCALL2(__NR_fstatfs, fd, lbuf);

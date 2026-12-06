@@ -1,6 +1,9 @@
 #ifndef LINUX_STAT_COMMON_H
 #define LINUX_STAT_COMMON_H
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 #ifdef __i386__
 
 #ifdef st_atime
@@ -9,6 +12,7 @@
 #	undef st_ctime
 #endif
 
+LINUX_ABI_BEGIN
 struct linux_stat {
 	unsigned long long      st_dev;
 	unsigned char   __pad0[4];
@@ -41,6 +45,7 @@ struct linux_stat {
 
 	unsigned long long      st_ino;
 };
+LINUX_ABI_END
 
 #elif defined(__aarch64__) || defined(__arm64__)
 
@@ -59,6 +64,7 @@ typedef long long __kernel_long_t;
 #	undef __unused
 #endif
 
+LINUX_ABI_BEGIN
 struct linux_stat {
 	__kernel_ulong_t  st_dev;          /* 0 */
 	__kernel_ulong_t  st_ino;          /* 8 */
@@ -82,6 +88,7 @@ struct linux_stat {
 	unsigned int      __unused4;       /* 120 */
 	unsigned int      __unused5;       /* 124 */
 };
+LINUX_ABI_END
 
 #else
 
@@ -95,6 +102,7 @@ typedef long long __kernel_long_t;
 #	undef __unused
 #endif
 
+LINUX_ABI_BEGIN
 struct linux_stat {
 	__kernel_ulong_t        st_dev;
 	__kernel_ulong_t        st_ino;
@@ -117,6 +125,7 @@ struct linux_stat {
 	__kernel_ulong_t        st_ctime_nsec;
 	__kernel_long_t         __unused_var[3];
 };
+LINUX_ABI_END
 
 #endif
 
@@ -174,6 +183,7 @@ struct bsd_statfs64
 
 _Static_assert(sizeof(struct bsd_statfs64) == 2168, "struct statfs64 layout");
 
+LINUX_ABI_BEGIN
 struct linux_statfs64
 {
 	long f_type;
@@ -189,6 +199,7 @@ struct linux_statfs64
 	long f_flags;
 	long f_spare[4];
 };
+LINUX_ABI_END
 
 #include <darling/emulation/conversion/stat/types.h>
 

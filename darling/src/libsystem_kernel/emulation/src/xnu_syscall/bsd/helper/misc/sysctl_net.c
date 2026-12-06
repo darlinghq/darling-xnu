@@ -265,7 +265,7 @@ static int do_iflist(void* old, unsigned long* oldlen, int modern, unsigned int 
     if (lifc.lifc_len < 0 || lifc.lifc_len % sizeof(struct linux_ifreq)) { status = -EIO; goto out; }
 
 	for (int i = 0; i < lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
-		struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
+		struct linux_ifreq* curr = &((struct linux_ifreq*) lifc.lifc_req)[i / sizeof(struct linux_ifreq)];
         struct linux_ifreq index_request = {0};
         memcpy(index_request.lifr_name, curr->lifr_name, LINUX_IFNAMSIZ);
         if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFINDEX, &index_request)) < 0) goto out;

@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_NETWORK_RECVMSG
 #define DARLING_CONVERSION_NETWORK_RECVMSG
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 #include <stdint.h>
 #include <stddef.h>
 
@@ -18,16 +21,18 @@ struct bsd_msghdr
 	int msg_flags;
 };
 
+LINUX_ABI_BEGIN
 struct linux_msghdr
 {
-	void* msg_name;
+	LINUX_PTR(void*) msg_name;
 	linux_socklen_t msg_namelen;
-	struct iovec* msg_iov;
+	LINUX_PTR(struct iovec*) msg_iov;
 	size_t msg_iovlen;
-	void* msg_control;
+	LINUX_PTR(void*) msg_control;
 	size_t msg_controllen;
 	int msg_flags;
 };
+LINUX_ABI_END
 
 struct bsd_cmsghdr
 {
@@ -37,6 +42,7 @@ struct bsd_cmsghdr
 	unsigned char cmsg_data[];
 };
 
+LINUX_ABI_BEGIN
 struct linux_cmsghdr
 {
 	size_t cmsg_len;
@@ -44,6 +50,7 @@ struct linux_cmsghdr
 	int cmsg_type;
 	unsigned char cmsg_data[];
 };
+LINUX_ABI_END
 
 int socket_level_bsd_to_linux(int level);
 int socket_level_linux_to_bsd(int level);
