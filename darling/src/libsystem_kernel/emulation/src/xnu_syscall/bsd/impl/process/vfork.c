@@ -10,5 +10,11 @@ long sys_vfork(void)
 {
 	// this used to be a separate implementation, but it did everything exactly the same as sys_fork,
 	// so now it just calls sys_fork to avoid duplicating code
-	return sys_fork();
+	long ret = sys_fork();
+#if defined(__ppc__)
+	// r4 as sys_fork sets it, for the ppc ___vfork stub
+	int in_child = ret == 0;
+	__asm__ __volatile__("lwz r4, %0" :: "m"(in_child) : "r4");
+#endif
+	return ret;
 }
