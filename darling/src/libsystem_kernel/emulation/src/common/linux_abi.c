@@ -95,6 +95,11 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 			if (ret == 0)
 				words_out(a1, 2);
 			break;
+		case __NR_wait4:
+			// the status of the child that was waited for
+			if (ret > 0)
+				words_out(a2, 1);
+			break;
 		case __NR_rt_sigprocmask:
 			if (ret == 0 && a3 != 0 && a4 == sizeof(unsigned long long))
 				*(unsigned long long*) a3 = linux_le64(*(unsigned long long*) a3);
