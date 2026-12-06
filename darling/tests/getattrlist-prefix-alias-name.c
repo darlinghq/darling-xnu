@@ -52,6 +52,13 @@ static int name_of(const char* path, unsigned long options, char* out, size_t ou
 	return 0;
 }
 
+static int same_object(const char* a, const char* b)
+{
+	struct stat sa, sb;
+
+	return stat(a, &sa) == 0 && stat(b, &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static void expect_name(const char* path, unsigned long options, const char* expected)
 {
 	char name[PATH_MAX];
@@ -106,12 +113,16 @@ int main(int argc, char** argv)
 	snprintf(path, sizeof(path), "%s/usr/..", alias);
 	expect_name(path, FSOPT_NOFOLLOW, "/");
 
-	// the consequence: realpath() walks through the alias
+	// the consequence: realpath() walks through the alias. Where the prefix is a mount of its own (an overlay), Libc's
+	// realpath() sees the device change at the alias and continues from the volume's mount point instead, so the result
+	// is the guest spelling ("/usr"); otherwise it keeps the host spelling. Either names the same object.
 	snprintf(path, sizeof(path), "%s/usr", alias);
 	CHECK(realpath(path, resolved) != NULL);
-	CHECK(strcmp(resolved, path) == 0);
+	CHECK(strcmp(resolved, path) == 0 || strcmp(resolved, "/usr") == 0);
+	CHECK(same_object(resolved, path));
 	CHECK(realpath(alias, resolved) != NULL);
-	CHECK(strcmp(resolved, alias) == 0);
+	CHECK(strcmp(resolved, alias) == 0 || strcmp(resolved, "/") == 0);
+	CHECK(same_object(resolved, alias));
 
 	// a symbolic link to "/" keeps its own name when it is not followed, and is named "/" when it is
 	CHECK(mkdtemp(tmpdir) != NULL);
