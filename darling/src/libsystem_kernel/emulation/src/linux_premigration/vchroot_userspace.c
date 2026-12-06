@@ -1318,6 +1318,8 @@ static bool next_component(const char* from, const char** end)
 	return *from;
 }
 
+static bool vch_top_linked(const char* top, size_t len);
+
 int vchroot_fdpath(struct vchroot_fdpath_args* args)
 {
 #ifndef TEST
@@ -1354,6 +1356,12 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 			return -LINUX_ENAMETOOLONG;
 		strcpy(args->path, guest_path);
 	}
+	else if (link[0] == '/' && vch_top_linked(link + 1, strcspn(link + 1, "/")))
+	{
+		if (args->maxlen < (unsigned int) rv + 1)
+			return -LINUX_ENAMETOOLONG;
+		memcpy(args->path, link, rv + 1);
+	}
 	else
 	{
 		if (args->maxlen < sizeof(EXIT_PATH) + rv)
@@ -1366,6 +1374,29 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	return 0;
 }
 
+// whether the prefix's own /TOP (LEN bytes) is a link to /Volumes/SystemRoot/TOP, which names the host's /TOP
+// (a prefix can link each top-level host dir the macOS root lacks, /home, /srv, ...): then a host path
+// under it is the same path in the prefix. A program whose working directory is the host's /home/me/src sees
+// /home/me/src (as the paths it was given name it), not /Volumes/SystemRoot/home/me/src, which SwiftLint's
+// excluded paths (from a /home/... config path) never matched.
+static bool vch_top_linked(const char* top, size_t len)
+{
+	char link[4096], target[sizeof(EXIT_PATH) + 256];
+	if (len == 0 || len > 255 || prefix_path_len + 1 + len >= sizeof(link))
+		return false;
+	memcpy(link, prefix_path, prefix_path_len);
+	link[prefix_path_len] = '/';
+	memcpy(link + prefix_path_len + 1, top, len);
+	link[prefix_path_len + 1 + len] = '\0';
+#if defined(__NR_readlink)
+	int n = LINUX_SYSCALL(__NR_readlink, link, target, sizeof(target));
+#else
+	int n = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, target, sizeof(target));
+#endif
+	return n == (int) (sizeof(EXIT_PATH) + len) && memcmp(target, EXIT_PATH, sizeof(EXIT_PATH) - 1) == 0
+		&& target[sizeof(EXIT_PATH) - 1] == '/' && memcmp(target + sizeof(EXIT_PATH), top, len) == 0;
+}
+
 int vchroot_unexpand(struct vchroot_unexpand_args* args)
 {
 	if (memcmp(args->path, prefix_path, prefix_path_len) == 0)
@@ -1376,6 +1407,8 @@ int vchroot_unexpand(struct vchroot_unexpand_args* args)
 		if (args->path[0] == '\0')
 			strcpy(args->path, "/");
 	}
+	else if (args->path[0] == '/' && vch_top_linked(args->path + 1, strcspn(args->path + 1, "/")))
+		;
 	else
 	{
 		int bytes = strlen(args->path) + 1;
