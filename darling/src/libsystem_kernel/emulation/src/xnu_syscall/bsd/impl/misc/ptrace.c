@@ -13,6 +13,8 @@
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/waitid.h>
+#include <darling/emulation/conversion/process/wait4.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
@@ -198,6 +200,49 @@ static void resume_stopped_at_start(int pid)
 		sys_kill(pid, SIGCONT, 1);
 }
 
+// Whether this process may resume `pid`: a process it attached to, or one of its children (the tracer of a
+// PT_TRACE_ME child is its parent). XNU also requires the target to be stopped; a process attached with
+// PT_ATTACHEXC is held by its exception handling, not by Linux, so that is not checked here.
+static bool is_traced_by_caller(int pid)
+{
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		if (__atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE) == pid)
+			return true;
+	}
+
+	// waitid() fails with ECHILD for a process that is not a child, whatever state it is in
+	return sys_waitid_nocancel(1 /* P_PID */, pid, NULL, BSD_WNOHANG | BSD_WEXITED | BSD_WSTOPPED | BSD_WCONTINUED | BSD_WNOWAIT) >= 0;
+}
+
+// PT_CONTINUE as XNU (bsd/kern/mach_process.c) answers it: the target resumes, and a non-zero `data` is delivered
+// to it as a signal. Only addr == (caddr_t)1 ("continue where it stopped") is supported, as there.
+static long ptrace_continue(int pid, void* addr, int data)
+{
+	// never the kernel or launchd, and never a process group: kill() treats pid <= 0 specially
+	if (pid < 2)
+		return -EPERM;
+
+	long ret = sys_kill(pid, 0, 1);
+	if (ret < 0 && ret != -EPERM)
+		return ret; // ESRCH
+	if (!is_traced_by_caller(pid))
+		return -EPERM;
+
+	if (addr != (void*) 1)
+		return -ENOTSUP;
+	// checked before resuming: a failed call must leave the target stopped. Signals that exist on Darwin only
+	// (SIGEMT) have no Linux number and cannot be delivered
+	if ((unsigned) data >= NSIG || (data != 0 && signum_bsd_to_linux(data) == 0))
+		return -EINVAL;
+
+	// resume first: a stop signal passed in `data` must stop the target again, not be cancelled by the SIGCONT
+	ret = sys_kill(pid, SIGCONT, 1);
+	if (ret >= 0 && data != 0)
+		ret = sys_kill(pid, data, 1);
+	return ret;
+}
+
 long sys_ptrace(int request, int pid, void* addr, int data)
 {
 	const char* cmd = NULL;
@@ -319,19 +364,7 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 		}
 		case XNU_PT_CONTINUE:
 		{
-			ret = sys_kill(pid, SIGCONT, 1);
-
-			/*
-			int signal = 0;
-			if (data != -1)
-				signal = signum_bsd_to_linux(data);
-			ret = LINUX_SYSCALL(__NR_ptrace, LINUX_PTRACE_CONT, pid, NULL, signal);
-			
-			if (ret < 0)
-				ret = errno_linux_to_bsd(ret);
-			*/
-			
-			// return ret;
+			ret = ptrace_continue(pid, addr, data);
 			cmd = "PT_CONTINUE"; break;
 		}
 		case XNU_PT_THUPDATE:
