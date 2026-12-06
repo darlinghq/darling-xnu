@@ -135,6 +135,22 @@ void __dserver_close_process_lifetime_pipe(int fd) {
 	return elfcalls()->dserver_close_process_lifetime_pipe(fd);
 };
 
+#if defined(__i386__)
+__attribute__((visibility("hidden")))
+long __linux_syscall_kernel(long a1, long a2, long a3, long a4, long a5, long a6, int nr);
+
+// linux_syscall() comes here for rt_sigaction, rt_sigprocmask and sigaltstack. A loader that runs
+// this code in the processor's compatibility mode inside a 64-bit process installs the handlers
+// itself (see linux_signal_syscall in elfcalls.h); otherwise they go to the kernel.
+__attribute__((visibility("hidden")))
+long __linux_signal_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+{
+	if (_elfcalls && _elfcalls->linux_signal_syscall)
+		return _elfcalls->linux_signal_syscall(nr, a1, a2, a3, a4);
+	return __linux_syscall_kernel(a1, a2, a3, a4, a5, a6, nr);
+}
+#endif
+
 int __darling_free_host_block(void* ptr) {
 #if defined(__aarch64__)
 	if (!ELFCALLS_HAS_FIELD(free_host_block))

@@ -22,6 +22,23 @@ _linux_syscall:
 
 #elif defined(__i386__)
 
+	// The syscalls that change how signals are handled may belong to the loader, which then keeps
+	// the handlers itself (see __linux_signal_syscall).
+	mov		28(%esp), %eax
+	cmp		$174, %eax	// rt_sigaction
+	je		1f
+	cmp		$175, %eax	// rt_sigprocmask
+	je		1f
+	cmp		$186, %eax	// sigaltstack
+	jne		___linux_syscall_kernel
+1:
+	jmp		___linux_signal_syscall
+
+// The same, always to the kernel.
+.globl ___linux_syscall_kernel
+.private_extern ___linux_syscall_kernel
+___linux_syscall_kernel:
+
 	// With 32in64, we cannot use sysenter, because our process doesn't have a 32-bit VDSO mapped
 	// and sysenter needs that for returning to user space.
 
