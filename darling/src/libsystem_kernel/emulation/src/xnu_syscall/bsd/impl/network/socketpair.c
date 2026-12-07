@@ -37,6 +37,12 @@ long sys_socketpair(int domain, int type, int protocol, int sv[2])
 	ret = LINUX_SYSCALL(__NR_socketpair, linux_domain, type, protocol, sv);
 #endif
 
+	if (ret >= 0) {
+		// the kernel stored the two descriptors in its byte order
+		sv[0] = (int) linux_le32(sv[0]);
+		sv[1] = (int) linux_le32(sv[1]);
+	}
+
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else if (nofile_limit_exceeded(sv[0]) || nofile_limit_exceeded(sv[1])) {
