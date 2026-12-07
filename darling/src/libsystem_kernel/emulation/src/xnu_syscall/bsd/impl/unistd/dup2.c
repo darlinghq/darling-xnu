@@ -11,6 +11,9 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <_libkernel_init.h>
+
+extern _libkernel_functions_t _libkernel_functions;
 
 extern void kqueue_dup(int oldfd, int newfd);
 
@@ -25,6 +28,17 @@ long sys_dup2(int fd_from, int fd_to)
 	if (fd_from != fd_to && guard_table_check(fd_to, guard_flag_prevent_close)) {
 		__simple_kprintf("*** Someone tried to close a guarded FD (%d) via dup2! ***", fd_to);
 		__simple_abort();
+	}
+
+	// dup2() closes fd_to; drop its kqueue registrations first, as close() does.
+	if (fd_from != fd_to && _libkernel_functions && _libkernel_functions->kqueue_closed_fd) {
+		#ifdef __NR_fcntl64
+			int valid = LINUX_SYSCALL(__NR_fcntl64, fd_from, LINUX_F_GETFD, 0);
+		#else
+			int valid = LINUX_SYSCALL(__NR_fcntl, fd_from, LINUX_F_GETFD, 0);
+		#endif
+		if (valid >= 0)
+			_libkernel_functions->kqueue_closed_fd(fd_to);
 	}
 
 	#if defined(__NR_dup2)
