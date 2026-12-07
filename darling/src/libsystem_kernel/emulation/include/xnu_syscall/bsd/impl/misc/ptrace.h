@@ -39,4 +39,9 @@ long ptrace_wait_tracee_stop(int pid, int* bsd_status);
 // Forgets an attached process that has exited, so that waits stop looking for it.
 void ptrace_forget_tracee(int pid);
 
+// The state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be read
+// (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
+// Linux wait status format, or 0 if it cannot be known.
+char tracee_proc_state(int pid, int* out_exit_code);
+
 #endif // LINUX_PTRACE_H
