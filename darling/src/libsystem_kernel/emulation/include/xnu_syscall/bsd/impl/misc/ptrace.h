@@ -23,4 +23,9 @@ long sys_ptrace(int request, int pid, void* addr, int data);
 // process matches).
 long ptrace_wait_tracee(int pid, int* linux_status, int nohang);
 
+// The state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be read
+// (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
+// Linux wait status format, or 0 if it cannot be known.
+char tracee_proc_state(int pid, int* out_exit_code);
+
 #endif // LINUX_PTRACE_H
