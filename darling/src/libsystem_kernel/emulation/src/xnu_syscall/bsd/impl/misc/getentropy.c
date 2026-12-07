@@ -9,13 +9,13 @@
 
 long sys_getentropy(void* buf, unsigned long size)
 {
-	int ret;
+	long ret = LINUX_SYSCALL(__NR_getrandom, buf, size, 0);
 
-	ret = LINUX_SYSCALL(__NR_getrandom, buf, size, 0);
+	// ret is a count or a negative errno: test the sign before comparing with the unsigned size.
 	if (ret < 0)
-		ret = errno_linux_to_bsd(ret);
+		return errno_linux_to_bsd(ret);
 
-	if (ret < size)
+	if ((unsigned long) ret < size)
 		return -EIO;
 
 	return 0;
