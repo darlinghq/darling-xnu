@@ -51,7 +51,8 @@
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
 
 // A few system calls compare a register argument with a word in memory (futex), or take plain C types whose layout
-// is the i386 one but whose callers fill them in natively (struct timespec, int[2], linux_sigset_t):
+// is the i386 one but whose callers fill them in natively (struct timespec, int[2], linux_sigset_t, the socklen_t of
+// the socket calls and the integer values of socket options):
 // linux_abi_call() converts what these calls read before it makes the call with fn, and what they wrote after it.
 // linux_syscall() is linux_abi_call() with linux_syscall_direct(), which makes the call as it is.
 typedef long (*linux_abi_syscall_fn)(long a1, long a2, long a3, long a4, long a5, long a6, int nr);

@@ -33,8 +33,8 @@ static long linux_bind(int fd, const void* addr, int len)
 
 static long linux_v6only(int fd, int set, int* value)
 {
-	unsigned int len = linux_le32(sizeof(*value));
-	int linux_value = linux_le32(set ? *value : 0);
+	unsigned int len = sizeof(*value);
+	int linux_value = set ? *value : 0;
 	long ret;
 #ifdef __NR_socketcall
 	if (set)
@@ -48,7 +48,7 @@ static long linux_v6only(int fd, int set, int* value)
 		ret = LINUX_SYSCALL(__NR_getsockopt, fd, 41 /* IPPROTO_IPV6 */, LINUX_IPV6_V6ONLY, &linux_value, &len);
 #endif
 	if (!set && ret >= 0)
-		*value = linux_le32(linux_value);
+		*value = linux_value;
 	return ret;
 }
 
@@ -64,7 +64,7 @@ static long linux_v6only(int fd, int set, int* value)
 static int v6_wildcard(const struct sockaddr_fixup* a, int len)
 {
 	const unsigned char* b = (const unsigned char*) a;
-	if (len < 24 || a->linux_family != LINUX_PF_INET6)
+	if (len < 24 || linux_le16(a->linux_family) != LINUX_PF_INET6)
 		return 0;
 	for (int i = 8; i < 24; i++) // sin6_addr
 		if (b[i])
