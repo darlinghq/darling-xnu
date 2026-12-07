@@ -52,6 +52,7 @@ set(common_sources
 	src/common/base.c
 	src/common/simple.c
 	src/common/linux_abi.c
+	src/common/xsym.c
 )
 
 set(conversion_sources

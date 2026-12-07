@@ -7,6 +7,8 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
+#include <darling/emulation/common/xsym.h>
+#include <darling/emulation/conversion/duct_errno.h>
 
 extern __SIZE_TYPE__ strlen(const char* str);
 extern char* strcpy(char* dst, const char* src);
@@ -26,6 +28,13 @@ long sys_readlinkat(int fd, const char* path, char* buf, int count)
 		return errno_linux_to_bsd(ret);
 
 	ret = LINUX_SYSCALL(__NR_readlinkat, vc.dfd, vc.path, buf, count);
+	if (ret == -LINUX_EINVAL)
+	{
+		// Not a Linux symlink; it may be one stored as an XSym file
+		ret = xsym_read(vc.dfd, vc.path, buf, count);
+		if (ret > count)
+			ret = count;
+	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

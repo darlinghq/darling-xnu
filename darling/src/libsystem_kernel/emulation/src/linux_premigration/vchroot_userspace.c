@@ -56,6 +56,7 @@ static locale_t vch_c_locale(void)
 #	include <darling/emulation/conversion/stat/common.h>
 #	include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
 #	include <darling/emulation/conversion/common_at.h>
+#	include <darling/emulation/common/xsym.h>
 
 #include <darlingserver/rpc.h>
 
@@ -680,6 +681,30 @@ static int vchroot_run(const char* path, struct context* ctxt);
 static void vch_prefix_fd_reset(void);
 
 #ifndef TEST
+static bool maybe_xsym_link(const stat_t* st)
+{
+	return (st->st_mode & LINUX_S_IFMT) == 0100000 && st->st_size == XSYM_FILE_SIZE;
+}
+
+static int read_xsym_link(const char* path, char* buf, int bufsize)
+{
+	return xsym_read(LINUX_AT_FDCWD, path, buf, bufsize);
+}
+#else
+static bool maybe_xsym_link(const stat_t* st)
+{
+	(void) st;
+	return false;
+}
+
+static int read_xsym_link(const char* path, char* buf, int bufsize)
+{
+	(void) path; (void) buf; (void) bufsize;
+	return -LINUX_ENOENT;
+}
+#endif
+
+#ifndef TEST
 VISIBLE
 #endif
 int __darling_vchroot(int dfd)
@@ -1206,22 +1231,33 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 after_icase:;
 #endif
 					}
-					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
+					else if (status == 0 && ((st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK || maybe_xsym_link(&st)))
 					{
 						// Follow symlink if follow is true or if we haven't reached the end of the input path yet
 						if (ctxt->follow || *end)
 						{
-							char link[512];
+							char link[1024];
 							int rv;
 
+							if ((st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
+							{
 							#if defined(__NR_readlink)
 								rv = LINUX_SYSCALL(__NR_readlink, ctxt->current_path, link, sizeof(link) - 1);
 							#else
 								rv = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, ctxt->current_path, link, sizeof(link) - 1);
 							#endif
 
-							if (rv < 0)
-								return rv;
+								if (rv < 0)
+									return rv;
+							}
+							else
+							{
+								// A regular file that may be a symbolic link stored as an XSym file
+								// (FAT, exFAT; see xsym.c); if it is not one, it is just a file.
+								rv = read_xsym_link(ctxt->current_path, link, sizeof(link) - 1);
+								if (rv < 0)
+									goto ignore_symlink;
+							}
 
 							link[rv] = '\0';
 

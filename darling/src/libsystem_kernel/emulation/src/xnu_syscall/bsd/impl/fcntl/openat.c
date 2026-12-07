@@ -14,6 +14,8 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/common/xsym.h>
 
 #include <darlingserver/rpc.h>
 
@@ -127,6 +129,21 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	int bpf_minor = bpf_device_minor(vc.path);
 	if (bpf_minor >= 0)
 		return bpf_device_open(bpf_minor, flags);
+
+	// O_NOFOLLOW must refuse a symbolic link stored as an XSym file (FAT,
+	// exFAT), which Linux sees as a regular file.
+	if ((flags & BSD_O_NOFOLLOW) && !(flags & BSD_O_SYMLINK)
+		&& (flags & (BSD_O_CREAT | BSD_O_EXCL)) != (BSD_O_CREAT | BSD_O_EXCL))
+	{
+		struct linux_stat st;
+#ifdef __NR_newfstatat
+		int st_ret = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &st, LINUX_AT_SYMLINK_NOFOLLOW);
+#else
+		int st_ret = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &st, LINUX_AT_SYMLINK_NOFOLLOW);
+#endif
+		if (st_ret == 0 && xsym_stat_fixup(vc.dfd, vc.path, &st))
+			return errno_linux_to_bsd(-LINUX_ELOOP);
+	}
 
 	// when we're given O_SYMLINK, `oflags_bsd_to_linux` translates it into
 	// O_NOFOLLOW and O_PATH
