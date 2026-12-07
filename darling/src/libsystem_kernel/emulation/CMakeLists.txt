@@ -56,6 +56,7 @@ set(common_sources
 
 set(conversion_sources
 	src/conversion/fcntl/open.c
+	src/conversion/iovec.c
 	src/conversion/network/cmsg.c
 	src/conversion/network/duct.c
 	src/conversion/network/getsockopt.c

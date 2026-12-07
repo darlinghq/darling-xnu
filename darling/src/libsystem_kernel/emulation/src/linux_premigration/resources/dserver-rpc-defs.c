@@ -3,6 +3,7 @@
 #include <libsimple/lock.h>
 
 #include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/conversion/iovec.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
@@ -36,14 +37,6 @@ unsigned int dserver_rpc_spin_now_us(void) {
 }
 
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
-
-LINUX_ABI_BEGIN
-struct linux_iovec
-{
-	LINUX_PTR(void*) iov_base;
-	unsigned long iov_len;
-};
-LINUX_ABI_END
 
 #define RPC_MAX_IOVECS 4
 
