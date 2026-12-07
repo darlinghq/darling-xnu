@@ -513,6 +513,23 @@ attr_dir_entrycount_out:
 	return rv < 0 ? rv : 0;
 }
 
+#if HAS_PATH
+// The last component of a caller's path, or NULL when the path ends in "/", ".", ".." or has no component (it then names
+// the directory it was resolved from, never an entry of its own).
+static const char* attribute_last_component(const char* path, __SIZE_TYPE__* length)
+{
+	__SIZE_TYPE__ end = strlen(path);
+	while (end > 0 && path[end - 1] == '/') --end;
+	__SIZE_TYPE__ start = end;
+	while (start > 0 && path[start - 1] != '/') --start;
+	__SIZE_TYPE__ n = end - start;
+	if (n == 0 || (n == 1 && path[start] == '.') || (n == 2 && path[start] == '.' && path[start + 1] == '.'))
+		return NULL;
+	*length = n;
+	return path + start;
+}
+#endif
+
 static uint32_t linux_mode_to_vtype(unsigned int mode)
 {
 	if (S_ISREG(mode)) return 1; // VREG
@@ -759,6 +776,35 @@ int bulk)
 		for (__SIZE_TYPE__ i = 0; i < end; ++i)
 			if (namePath[i] == '/' && i + 1 < end) itemName = (char*)namePath + i + 1;
 		itemNameLength = namePath + end - itemName + 1;
+#if HAS_PATH
+		// The prefix directory spelled through the host (/Volumes/SystemRoot/<prefix>) is the guest's "/", and the guest
+		// path then names it "/". The directory has an entry name of its own, which Libc's realpath() copies back into
+		// the path it is walking: with "/" the walk moves to the parent and loses everything below the prefix.
+		// The caller's last component is that name, unless it is a symbolic link that was followed: the link is named
+		// by its target, "/". vc was expanded with the caller's follow option, so the link is looked for in a second
+		// expansion that never follows (a link written with a trailing slash is still taken for its target there).
+		// The name is the caller's spelling; the on-disk case is not restored.
+		if (!bulk && haveGuestPath && end == 1 && namePath[0] == '/')
+		{
+			__SIZE_TYPE__ entryLength;
+			const char* entry = attribute_last_component(path, &entryLength);
+			struct vchroot_expand_args entryVc;
+			struct linux_stat entryStat;
+			if (entry && attribute_vchroot_expand(fd, path, options | FSOPT_NOFOLLOW, &entryVc) == 0)
+			{
+#ifdef __NR_newfstatat
+				int lrv = LINUX_SYSCALL(__NR_newfstatat, entryVc.dfd, entryVc.path, &entryStat, LINUX_AT_SYMLINK_NOFOLLOW);
+#else
+				int lrv = LINUX_SYSCALL(__NR_fstatat64, entryVc.dfd, entryVc.path, &entryStat, LINUX_AT_SYMLINK_NOFOLLOW);
+#endif
+				if (lrv == 0 && !S_ISLNK(entryStat.st_mode))
+				{
+					itemName = (char*)entry;
+					itemNameLength = entryLength + 1;
+				}
+			}
+		}
+#endif
 	}
 
 	if (alist->commonattr & 0x00000200) {
