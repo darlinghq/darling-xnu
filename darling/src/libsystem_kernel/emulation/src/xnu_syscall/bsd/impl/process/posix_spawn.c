@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <sys/spawn.h>
 #include <sys/fcntl.h>
+#include <sys/errno.h>
+#include <sys/signal.h>
 #include <_libkernel_init.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve.h>
@@ -25,6 +27,8 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setgid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setpgid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/setsid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/guarded/table.h>
@@ -92,6 +96,31 @@ no_fork:
 				ret = sys_sigprocmask(3 /* SIG_SETMASK */, &desc->attrp->psa_sigmask, NULL);
 				if (ret != 0)
 					goto fail;
+			}
+			// As in XNU (bsd/kern/kern_exec.c, posix_spawn()): the new session, then the signals named in the
+			// default set go back to SIG_DFL. (Of the Linux dispositions only SIGCHLD's ignore survives into the
+			// new image; the others are reinstalled when it starts, so for them this resets Darling's own table.)
+			if (desc->attrp->psa_flags & POSIX_SPAWN_SETSID)
+			{
+				ret = sys_setsid();
+				if (ret < 0)
+					goto fail;
+			}
+			if (desc->attrp->psa_flags & POSIX_SPAWN_SETSIGDEF)
+			{
+				for (int sig = 1; sig < 32; sig++)
+				{
+					struct bsd___sigaction dfl = { .sa_sigaction = XNU_SIG_DFL };
+
+					if (!(desc->attrp->psa_sigdefault & (1u << (sig - 1))))
+						continue;
+					// SIGKILL and SIGSTOP have no disposition to reset
+					if (sig == SIGKILL || sig == SIGSTOP)
+						continue;
+					ret = sys_sigaction(sig, &dfl, NULL);
+					if (ret < 0)
+						goto fail;
+				}
 			}
 			if (desc->attrp->psa_flags & _POSIX_SPAWN_DISABLE_ASLR)
 			{
@@ -209,7 +238,7 @@ no_fork:
 				}
 			}
 
-			// TODO: other attributes
+			// TODO: other attributes (the CPU monitor, the apptype, the persona and the like)
 		}
 		if (desc && desc->factp)
 		{
@@ -264,11 +293,10 @@ no_fork:
 							int fd = ret;
 							ret = sys_dup2(ret, act->psfaa_filedes);
 
+							// the descriptor open() picked is only a stepping stone; as in XNU, it does not stay in the child
+							close_internal(fd);
 							if (ret < 0)
-							{
-								close_internal(fd);
 								goto fail;
-							}
 						}
 						break;
 					}
@@ -302,9 +330,17 @@ no_fork:
 						}
 					} break;
 
+					case XNU_PSFA_FILEPORT_DUP2:
+						// never implemented here. Skipping it would also leave the parent's descriptor of the target
+						// number open in the child, which the CLOEXEC_DEFAULT pass above exempts for this action
+						ret = -ENOTSUP;
+						goto fail;
+
 					default:
-						//__simple_kprintf("unknown PSFA type %d\n", act->psfaa_type);
-						;
+						// an action this layer does not know must not be skipped silently: the child would run
+						// with a descriptor table the caller did not ask for
+						ret = -EINVAL;
+						goto fail;
 				}
 			}
 
