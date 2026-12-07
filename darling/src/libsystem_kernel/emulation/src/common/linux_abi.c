@@ -13,12 +13,100 @@
 
 #define LINUX_TIMER_ABSTIME 1
 
+// socketcall()'s call numbers
+#define SOCKETCALL_ACCEPT 5
+#define SOCKETCALL_GETSOCKNAME 6
+#define SOCKETCALL_GETPEERNAME 7
+#define SOCKETCALL_RECVFROM 12
+#define SOCKETCALL_SETSOCKOPT 14
+#define SOCKETCALL_GETSOCKOPT 15
+#define SOCKETCALL_ACCEPT4 18
+
+// The longest option value converted on its way to the kernel
+#define SOCKOPT_WORDS_MAX 16
+
 // What the kernel reads, copied in its byte order
 struct scratch
 {
 	unsigned int timespec[2];
 	unsigned long long sigset;
+	struct linux_socketcall_args socketcall;
+	unsigned int sockopt[SOCKOPT_WORDS_MAX];
 };
+
+// Whether the value of a Linux socket option is made of 32-bit integers in the host's byte order: an int, or a
+// struct of them (linger, ucred). Options whose value holds addresses (in network byte order), names or other
+// structures are passed as they are, as are SO_RCVTIMEO and SO_SNDTIMEO, whose callers use the Linux struct timeval.
+static int sockopt_is_words(long level, long name)
+{
+	switch (level)
+	{
+		case 1: // SOL_SOCKET
+			return (name >= 1 && name <= 19) || name == 29 || name == 30 || name == 32 || name == 33 || name == 38 || name == 39;
+		case 0: // IPPROTO_IP: TOS to BIND_ADDRESS_NO_PORT without OPTIONS (4), PKTOPTIONS (9) and the IPsec and XFRM
+			// policies (16, 17), MULTICAST_TTL, MULTICAST_LOOP, MULTICAST_ALL
+			return (name >= 1 && name <= 24 && name != 4 && name != 9 && name != 16 && name != 17)
+				|| name == 33 || name == 34 || name == 49;
+		case 6: // IPPROTO_TCP: NODELAY to WINDOW_CLAMP, QUICKACK, USER_TIMEOUT (TCP_INFO and the like are structures)
+			return (name >= 1 && name <= 10) || name == 12 || name == 18;
+		case 41: // IPPROTO_IPV6: the flags of RFC 2292, CHECKSUM, HOPLIMIT, UNICAST_HOPS to MULTICAST_LOOP, ROUTER_ALERT to
+			// V6ONLY, the RECV* flags, DONTFRAG, RECVTCLASS, TCLASS
+			return (name >= 2 && name <= 5) || name == 7 || name == 8 || (name >= 16 && name <= 19) || (name >= 22 && name <= 26)
+				|| name == 49 || name == 51 || name == 53 || name == 56 || name == 58 || name == 60 || name == 62
+				|| name == 66 || name == 67;
+	}
+	return 0;
+}
+
+// The socklen_t that a socket call reads and writes through a pointer, or NULL
+static unsigned int* socketcall_length(long call, const struct linux_socketcall_args* args)
+{
+	switch (call)
+	{
+		case SOCKETCALL_ACCEPT:
+		case SOCKETCALL_ACCEPT4:
+		case SOCKETCALL_GETSOCKNAME:
+		case SOCKETCALL_GETPEERNAME:
+			return (unsigned int*) args->args[2];
+		case SOCKETCALL_RECVFROM:
+			return (unsigned int*) args->args[5];
+		case SOCKETCALL_GETSOCKOPT:
+			return (unsigned int*) args->args[4];
+	}
+	return 0;
+}
+
+// The arguments of socketcall() (the call and its argument array): the length the kernel reads is converted in place
+// (and back afterwards), and an option value is copied to the scratch area converted
+static void socketcall_in(long call, long* args, struct scratch* scratch)
+{
+	const struct linux_socketcall_args* a = (const struct linux_socketcall_args*) *args;
+	unsigned int* length = socketcall_length(call, a);
+	if (length != 0)
+		*length = linux_le32(*length);
+
+	if (call == SOCKETCALL_SETSOCKOPT && a->args[3] != 0 && sockopt_is_words(a->args[1], a->args[2])
+			&& (unsigned long) a->args[4] <= sizeof(scratch->sockopt))
+	{
+		unsigned long size = (unsigned long) a->args[4];
+		__builtin_memcpy(scratch->sockopt, (const void*) a->args[3], size);
+		linux_le32_array(scratch->sockopt, size / sizeof(unsigned int));
+		scratch->socketcall = *a;
+		scratch->socketcall.args[3] = (long) scratch->sockopt;
+		*args = (long) &scratch->socketcall;
+	}
+}
+
+static void socketcall_out(long call, long args, long ret)
+{
+	const struct linux_socketcall_args* a = (const struct linux_socketcall_args*) args;
+	unsigned int* length = socketcall_length(call, a);
+	if (length != 0)
+		*length = linux_le32(*length);
+
+	if (call == SOCKETCALL_GETSOCKOPT && ret == 0 && a->args[3] != 0 && length != 0 && sockopt_is_words(a->args[1], a->args[2]))
+		linux_le32_array((void*) a->args[3], *length / sizeof(unsigned int));
+}
 
 // A struct timespec of the guest (two longs, as in the i386 kernel's 32-bit timespec): copied to the scratch
 // area for the kernel to read
@@ -63,6 +151,9 @@ static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a
 		case __NR_clock_nanosleep:
 			*a3 = timespec_in(*a3, scratch);
 			break;
+		case __NR_socketcall:
+			socketcall_in(*a1, a2, scratch);
+			break;
 		case __NR_rt_sigprocmask:
 			if (*a2 != 0 && *a4 == sizeof(unsigned long long))
 			{
@@ -94,6 +185,9 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 		case __NR_pipe2:
 			if (ret == 0)
 				words_out(a1, 2);
+			break;
+		case __NR_socketcall:
+			socketcall_out(a1, a2, ret);
 			break;
 		case __NR_wait4:
 			// the status of the child that was waited for
