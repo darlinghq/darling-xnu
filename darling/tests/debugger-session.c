@@ -10,8 +10,7 @@
 //      replies KERN_FAILURE: the child is killed by SIGSEGV, as without a debugger.
 //   3. attach, in debugserver's order: task_for_pid(), exception port for EXC_MASK_SOFTWARE on the child's task, then
 //      ptrace(PT_ATTACHEXC) to a running child blocked in read(). The SIGSTOP the attach sends arrives as EXC_SOFTWARE with
-//      code EXC_SOFT_SIGNAL and the signal number; waitpid() sees the child stopped, task_threads() and thread_get_state()
-//      work, the debugger replies and PT_CONTINUE resumes it and it exits normally.
+//      code EXC_SOFT_SIGNAL and the signal number; task_threads() and thread_get_state() work, the debugger replies and PT_CONTINUE resumes it and it exits normally.
 //
 // Needs the right to get a child's task port: on macOS root, or a caller authorised by taskgated (for example a developer
 // user with Developer Tools access enabled, or a binary signed with com.apple.security.cs.debugger and a child with
@@ -318,6 +317,75 @@ static void scenario_fault(const char* self) {
 	kill_child(&c);
 }
 
+static void scenario_attach(const char* self) {
+	child_t c = { 0 };
+	int rc = spawn_child(self, "wait", 0, &c);
+	CHECK(rc == 0, "attach: posix_spawn: %s", strerror(rc));
+	if (rc)
+		return;
+	char ready = 0;
+	CHECK(wait_readable(c.from_child, TIMEOUT_MS) && read(c.from_child, &ready, 1) == 1, "attach: the child is not ready");
+	usleep(200000); // let it block in read()
+
+	// debugserver's order: the task port and the EXC_SOFTWARE port first, then the attach
+	mach_port_t task = child_task(c.pid, "attach");
+	mach_port_t port = new_exception_port();
+	if (task != MACH_PORT_NULL) {
+		kern_return_t kr = task_set_exception_ports(task, EXC_MASK_SOFTWARE, port, EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES, THREAD_STATE_NONE);
+		CHECK(kr == KERN_SUCCESS, "attach: task_set_exception_ports on the child: %s (%d)", mach_error_string(kr), kr);
+	}
+
+	int r = ptrace(PT_ATTACHEXC, c.pid, 0, 0);
+	CHECK(r == 0, "attach: PT_ATTACHEXC: %s", strerror(errno));
+	if (r == 0) {
+		request_t req;
+		kern_return_t kr = receive_exception(port, &req);
+		CHECK(kr == KERN_SUCCESS, "attach: no EXC_SOFTWARE exception for the attach SIGSTOP: %s (%d)", mach_error_string(kr), kr);
+		if (kr == KERN_SUCCESS) {
+			CHECK(req.exception == EXC_SOFTWARE, "attach: exception %d, expected EXC_SOFTWARE (%d)", req.exception, EXC_SOFTWARE);
+			CHECK(req.code_count == 2 && req.code[0] == EXC_SOFT_SIGNAL && req.code[1] == SIGSTOP, "attach: codes %#llx, %lld (count %u), expected EXC_SOFT_SIGNAL and SIGSTOP",
+				(long long)req.code[0], (long long)req.code[1], req.code_count);
+		}
+
+		int status = 0;
+		// XNU reports the stop of an attached child that is held by exception handling: bsd/kern/kern_sig.c (P_LSIGEXC,
+		// SSTOP) and bsd/kern/kern_exit.c (one W_STOPCODE under WUNTRACED). Darling does not yet (darlinghq/darling#2253 lists
+		// the wait4 gap), so this check is expected to fail until that is fixed.
+		pid_t w = -1;
+		for (int i = 0; i < TIMEOUT_MS / 20 && w != c.pid; ++i) {
+			w = waitpid(c.pid, &status, WUNTRACED | WNOHANG);
+			if (w != c.pid)
+				usleep(20000);
+		}
+		CHECK(w == c.pid && WIFSTOPPED(status), "attach: waitpid did not report the attached child stopped (%d, status %#x)", (int)w, status);
+
+		if (task != MACH_PORT_NULL) {
+			thread_act_array_t threads = NULL;
+			mach_msg_type_number_t n = 0;
+			kr = task_threads(task, &threads, &n);
+			CHECK(kr == KERN_SUCCESS && n >= 1, "attach: task_threads of the child: %s (%d), %u threads", mach_error_string(kr), kr, n);
+			if (kr == KERN_SUCCESS && n >= 1) {
+				gp_state_t state;
+				mach_msg_type_number_t count = GP_COUNT;
+				memset(&state, 0, sizeof state);
+				kr = thread_get_state(threads[0], GP_FLAVOR, (thread_state_t)&state, &count);
+				CHECK(kr == KERN_SUCCESS, "attach: thread_get_state of the stopped child: %s (%d)", mach_error_string(kr), kr);
+				CHECK(kr != KERN_SUCCESS || (STATE_PC(state) != 0 && STATE_SP(state) != 0), "attach: pc or sp of the stopped child is 0");
+			}
+		}
+		// the debugger handled the signal exception: the child's SIGSTOP is consumed, then it is continued with no signal
+		reply_exception(&req, KERN_SUCCESS);
+
+		r = ptrace(PT_CONTINUE, c.pid, (caddr_t)1, 0);
+		CHECK(r == 0, "attach: PT_CONTINUE: %s", strerror(errno));
+		CHECK(write(c.to_child, "g", 1) == 1, "attach: write to the child");
+		int exited = wait_exit(c.pid, &status, TIMEOUT_MS);
+		CHECK(exited, "attach: the child did not exit after PT_CONTINUE");
+		CHECK(!exited || (WIFEXITED(status) && WEXITSTATUS(status) == 0), "attach: child status %#x, expected exit 0", status);
+	}
+	kill_child(&c);
+}
+
 static void timed_out(int sig) {
 	static const char msg[] = "FAIL: timed out\nFAIL debugger session\n";
 	if (live_child > 0)
@@ -349,6 +417,7 @@ int main(int argc, char** argv) {
 	}
 	scenario_trap(self);
 	scenario_fault(self);
+	scenario_attach(self);
 	printf("%s debugger session\n", failures ? "FAIL" : "PASS");
 	return failures != 0;
 }
