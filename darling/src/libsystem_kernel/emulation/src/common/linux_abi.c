@@ -25,6 +25,18 @@
 // The longest option value converted on its way to the kernel
 #define SOCKOPT_WORDS_MAX 16
 
+// ioctl() requests whose argument points to one int
+#define LINUX_TIOCGPGRP 0x540f
+#define LINUX_TIOCSPGRP 0x5410
+#define LINUX_FIONREAD 0x541b
+#define LINUX_FIONBIO 0x5421
+#define LINUX_FIOASYNC 0x5452
+#define LINUX_FIOSETOWN 0x8901
+#define LINUX_FIOGETOWN 0x8903
+// and to a struct winsize (four unsigned shorts)
+#define LINUX_TIOCGWINSZ 0x5413
+#define LINUX_TIOCSWINSZ 0x5414
+
 // What the kernel reads, copied in its byte order
 struct scratch
 {
@@ -126,10 +138,70 @@ static void words_out(long p, unsigned long n)
 		linux_le32_array((void*) p, n);
 }
 
-static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a6, struct scratch* scratch)
+// The struct pollfd array of poll() and ppoll() (an int and two shorts each), which the kernel reads and writes:
+// converted in place before the call and back after it
+static void pollfds_convert(long fds, unsigned long count)
+{
+	if (fds == 0)
+		return;
+	unsigned char* entry = (unsigned char*) fds;
+	for (unsigned long i = 0; i < count; i++, entry += 8)
+	{
+		unsigned int* fd = (unsigned int*) entry;
+		unsigned short* events = (unsigned short*) (entry + 4);
+		*fd = linux_le32(*fd);
+		events[0] = linux_le16(events[0]);
+		events[1] = linux_le16(events[1]);
+	}
+}
+
+// The argument of an ioctl() request that the kernel reads or writes as integers, converted in place (in both
+// directions)
+static void ioctl_convert(long request, long arg)
+{
+	if (arg == 0)
+		return;
+	switch (request)
+	{
+		case LINUX_TIOCGPGRP:
+		case LINUX_TIOCSPGRP:
+		case LINUX_FIONREAD:
+		case LINUX_FIONBIO:
+		case LINUX_FIOASYNC:
+		case LINUX_FIOSETOWN:
+		case LINUX_FIOGETOWN:
+			linux_le32_array((void*) arg, 1);
+			break;
+		case LINUX_TIOCGWINSZ:
+		case LINUX_TIOCSWINSZ:
+		{
+			unsigned short* size = (unsigned short*) arg;
+			for (int i = 0; i < 4; i++)
+				size[i] = linux_le16(size[i]);
+			break;
+		}
+	}
+}
+
+static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long a5, long* a6, struct scratch* scratch)
 {
 	switch (nr)
 	{
+		case __NR_poll:
+			pollfds_convert(*a1, *a2);
+			break;
+		case __NR_ppoll:
+			pollfds_convert(*a1, *a2);
+			*a3 = timespec_in(*a3, scratch);
+			if (*a4 != 0 && a5 == sizeof(unsigned long long))
+			{
+				scratch->sigset = linux_le64(*(const unsigned long long*) *a4);
+				*a4 = (long) &scratch->sigset;
+			}
+			break;
+		case __NR_ioctl:
+			ioctl_convert(*a2, *a3);
+			break;
 		case __NR_futex:
 			// The calls that wait compare the futex word with a value: the word is in the guest's byte order, so the
 			// value is given in the order the host reads the word in
@@ -168,6 +240,13 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 {
 	switch (nr)
 	{
+		case __NR_poll:
+		case __NR_ppoll:
+			pollfds_convert(a1, a2);
+			break;
+		case __NR_ioctl:
+			ioctl_convert(a2, a3);
+			break;
 		case __NR_clock_gettime:
 		case __NR_clock_getres:
 			if (ret == 0)
@@ -206,7 +285,7 @@ long linux_abi_call(linux_abi_syscall_fn fn, long a1, long a2, long a3, long a4,
 	struct scratch scratch;
 	const long out1 = a1, out2 = a2, out3 = a3, out4 = a4;
 
-	convert_args(nr, &a1, &a2, &a3, &a4, &a6, &scratch);
+	convert_args(nr, &a1, &a2, &a3, &a4, a5, &a6, &scratch);
 	long ret = fn(a1, a2, a3, a4, a5, a6, nr);
 	convert_results(nr, ret, out1, out2, out3, out4);
 	return ret;
