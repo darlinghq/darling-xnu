@@ -202,6 +202,47 @@ long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
 	return candidates[ready];
 }
 
+bool ptrace_has_tracee(int pid)
+{
+	if (pid != -1 && pid <= 0)
+		return false;
+
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		int p = __atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE);
+		if (p != 0 && (pid == -1 || pid == p))
+			return true;
+	}
+	return false;
+}
+
+void ptrace_forget_tracee(int pid)
+{
+	tracee_remove(pid);
+}
+
+long ptrace_wait_tracee_stop(int pid, int* bsd_status)
+{
+	if (pid != -1 && pid <= 0)
+		return 0;
+
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		int p = __atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE);
+		int32_t signal = 0;
+
+		if (p == 0 || (pid != -1 && pid != p))
+			continue;
+		// a tracee that is gone or no longer ours has no stop to report; its exit is reported by wait4 as before
+		if (dserver_rpc_take_sigexc_stop(p, &signal) >= 0 && signal != 0)
+		{
+			*bsd_status = 0x7f | (signal << 8);
+			return p;
+		}
+	}
+	return 0;
+}
+
 // A process started with POSIX_SPAWN_START_SUSPENDED is stopped by Linux, so it cannot run the handler that reports
 // the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs first, and the process is
 // then held by the debugger's exception handling like any other attached process.

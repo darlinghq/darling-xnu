@@ -10,7 +10,8 @@
 //      replies KERN_FAILURE: the child is killed by SIGSEGV, as without a debugger.
 //   3. attach, in debugserver's order: task_for_pid(), exception port for EXC_MASK_SOFTWARE on the child's task, then
 //      ptrace(PT_ATTACHEXC) to a running child blocked in read(). The SIGSTOP the attach sends arrives as EXC_SOFTWARE with
-//      code EXC_SOFT_SIGNAL and the signal number; task_threads() and thread_get_state() work, the debugger replies and PT_CONTINUE resumes it and it exits normally.
+//      code EXC_SOFT_SIGNAL and the signal number; waitpid() reports the child stopped, once; task_threads() and thread_get_state()
+//      work, the debugger replies and PT_CONTINUE resumes it and it exits normally.
 //
 // Needs the right to get a child's task port: on macOS root, or a caller authorised by taskgated (for example a developer
 // user with Developer Tools access enabled, or a binary signed with com.apple.security.cs.debugger and a child with
@@ -349,16 +350,18 @@ static void scenario_attach(const char* self) {
 		}
 
 		int status = 0;
-		// XNU reports the stop of an attached child that is held by exception handling: bsd/kern/kern_sig.c (P_LSIGEXC,
-		// SSTOP) and bsd/kern/kern_exit.c (one W_STOPCODE under WUNTRACED). Darling does not yet (darlinghq/darling#2253 lists
-		// the wait4 gap), so this check is expected to fail until that is fixed.
+		// XNU holds the child stopped while the debugger handles the signal exception, and wait4() reports that stop once:
+		// bsd/kern/kern_sig.c (P_LSIGEXC, SSTOP, P_LWAITED cleared) and bsd/kern/kern_exit.c (W_STOPCODE under WUNTRACED, or
+		// whenever the child is traced). debugserver does not rely on it (darlinghq/darling#2253 lists the wait4 gap).
 		pid_t w = -1;
 		for (int i = 0; i < TIMEOUT_MS / 20 && w != c.pid; ++i) {
 			w = waitpid(c.pid, &status, WUNTRACED | WNOHANG);
 			if (w != c.pid)
 				usleep(20000);
 		}
-		CHECK(w == c.pid && WIFSTOPPED(status), "attach: waitpid did not report the attached child stopped (%d, status %#x)", (int)w, status);
+		CHECK(w == c.pid && WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP, "attach: waitpid did not report the attached child stopped by SIGSTOP (%d, status %#x)", (int)w, status);
+		w = waitpid(c.pid, &status, WUNTRACED | WNOHANG);
+		CHECK(w == 0, "attach: waitpid reported the same stop twice (%d, status %#x)", (int)w, status);
 
 		if (task != MACH_PORT_NULL) {
 			thread_act_array_t threads = NULL;
