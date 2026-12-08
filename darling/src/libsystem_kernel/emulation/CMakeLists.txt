@@ -227,6 +227,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/network/sendmsg.c
 	src/xnu_syscall/bsd/impl/network/sendfile.c
 	src/xnu_syscall/bsd/impl/network/msg_x.c
+	src/xnu_syscall/bsd/impl/network/necp.c
 	src/xnu_syscall/bsd/impl/network/sendto.c
 	src/xnu_syscall/bsd/impl/network/setsockopt.c
 	src/xnu_syscall/bsd/impl/network/shutdown.c
