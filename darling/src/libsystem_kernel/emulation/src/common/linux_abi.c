@@ -42,6 +42,7 @@ struct scratch
 {
 	unsigned int timespec[2];
 	unsigned long long sigset;
+	unsigned int sigmask_arg[2];
 	struct linux_socketcall_args socketcall;
 	unsigned int sockopt[SOCKOPT_WORDS_MAX];
 };
@@ -155,6 +156,19 @@ static void pollfds_convert(long fds, unsigned long count)
 	}
 }
 
+// The three descriptor sets of select() (nfds bits each, in 32-bit words), which the kernel reads and writes:
+// converted in place before the call and back after it
+static void fdsets_convert(long nfds, long rfds, long wfds, long efds)
+{
+	unsigned long words = nfds > 0 ? ((unsigned long) nfds + 31) / 32 : 0;
+	if (rfds != 0)
+		linux_le32_array((void*) rfds, words);
+	if (wfds != 0)
+		linux_le32_array((void*) wfds, words);
+	if (efds != 0)
+		linux_le32_array((void*) efds, words);
+}
+
 // The argument of an ioctl() request that the kernel reads or writes as integers, converted in place (in both
 // directions)
 static void ioctl_convert(long request, long arg)
@@ -183,17 +197,33 @@ static void ioctl_convert(long request, long arg)
 	}
 }
 
-static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long a5, long* a6, struct scratch* scratch)
+static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a5, long* a6, struct scratch* scratch)
 {
 	switch (nr)
 	{
+		case __NR_pselect6:
+			fdsets_convert(*a1, *a2, *a3, *a4);
+			*a5 = timespec_in(*a5, scratch);
+			if (*a6 != 0)
+			{
+				// {pointer to the signal mask, its size}: two words of the kernel's byte order
+				const long* arg = (const long*) *a6;
+				if (arg[0] != 0 && arg[1] == sizeof(unsigned long long))
+				{
+					scratch->sigset = linux_le64(*(const unsigned long long*) arg[0]);
+					scratch->sigmask_arg[0] = linux_le32((unsigned int) &scratch->sigset);
+					scratch->sigmask_arg[1] = linux_le32(sizeof(unsigned long long));
+					*a6 = (long) scratch->sigmask_arg;
+				}
+			}
+			break;
 		case __NR_poll:
 			pollfds_convert(*a1, *a2);
 			break;
 		case __NR_ppoll:
 			pollfds_convert(*a1, *a2);
 			*a3 = timespec_in(*a3, scratch);
-			if (*a4 != 0 && a5 == sizeof(unsigned long long))
+			if (*a4 != 0 && *a5 == sizeof(unsigned long long))
 			{
 				scratch->sigset = linux_le64(*(const unsigned long long*) *a4);
 				*a4 = (long) &scratch->sigset;
@@ -247,6 +277,9 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 		case __NR_ioctl:
 			ioctl_convert(a2, a3);
 			break;
+		case __NR_pselect6:
+			fdsets_convert(a1, a2, a3, a4);
+			break;
 		case __NR_clock_gettime:
 		case __NR_clock_getres:
 			if (ret == 0)
@@ -285,7 +318,7 @@ long linux_abi_call(linux_abi_syscall_fn fn, long a1, long a2, long a3, long a4,
 	struct scratch scratch;
 	const long out1 = a1, out2 = a2, out3 = a3, out4 = a4;
 
-	convert_args(nr, &a1, &a2, &a3, &a4, a5, &a6, &scratch);
+	convert_args(nr, &a1, &a2, &a3, &a4, &a5, &a6, &scratch);
 	long ret = fn(a1, a2, a3, a4, a5, a6, nr);
 	convert_results(nr, ret, out1, out2, out3, out4);
 	return ret;
