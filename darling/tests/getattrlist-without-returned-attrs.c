@@ -341,7 +341,7 @@ static void test_directory_and_symlink(const char *dir, const char *file_path, c
 		.bitmapcount = ATTR_BIT_MAP_COUNT,
 		.commonattr = ATTR_CMN_OBJTYPE,
 		.dirattr = ATTR_DIR_ENTRYCOUNT,
-		.fileattr = ATTR_FILE_ALLOCSIZE,
+		.fileattr = ATTR_FILE_FORKCOUNT,
 	};
 	struct {
 		uint32_t length;
@@ -392,7 +392,7 @@ static void test_errors(const char *dir, const char *file_path)
 	// Missing path with unsupported bit must still report ENOENT, not ENOTSUP
 	struct attrlist unsup = {
 		.bitmapcount = ATTR_BIT_MAP_COUNT,
-		.commonattr = ATTR_CMN_OBJID,
+		.commonattr = ATTR_CMN_PAROBJID,
 	};
 	errno = 0;
 	CHECK(getattrlist(missing, &unsup, buf, sizeof(buf), 0) == -1);
@@ -405,7 +405,7 @@ static void test_errors(const char *dir, const char *file_path)
 
 	struct attrlist unsup_file = {
 		.bitmapcount = ATTR_BIT_MAP_COUNT,
-		.fileattr = ATTR_FILE_ALLOCSIZE,
+		.fileattr = ATTR_FILE_FORKCOUNT,
 	};
 	errno = 0;
 	CHECK(getattrlist(file_path, &unsup_file, buf, sizeof(buf), 0) == -1);

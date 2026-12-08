@@ -65,7 +65,11 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			return -EINVAL;
 		const unsigned char* in = optval;
 		for (int i = 0; i < linux_len; i++) gr[i] = 0;
-		for (int i = 0; i < 4; i++) gr[i] = in[i];
+		// the interface index, an integer in the kernel's byte order
+		unsigned int ifindex;
+		__builtin_memcpy(&ifindex, in, sizeof(ifindex));
+		ifindex = linux_le32(ifindex);
+		__builtin_memcpy(gr, &ifindex, sizeof(ifindex));
 		for (int k = 0; k < nsa; k++) {
 			const unsigned char* bsa = in + 4 + 128 * k;
 			unsigned char* sa = gr + 4 + gap + 128 * k;
@@ -89,7 +93,8 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 	{
 		if (optval == NULL || optlen < (int)sizeof(int))
 			return -EINVAL;
-		struct { unsigned int multiaddr, address; int ifindex; } mr = { 0, 0, *(const int*) optval };
+		// the addresses are in network byte order, the index in the kernel's
+		struct { unsigned int multiaddr, address; int ifindex; } mr = { 0, 0, (int) linux_le32(*(const int*) optval) };
 #ifdef __NR_socketcall
 		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr), 0);
 #else

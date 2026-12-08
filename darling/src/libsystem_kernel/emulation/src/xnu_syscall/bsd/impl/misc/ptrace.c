@@ -74,7 +74,7 @@ static void tracee_remove(int pid)
 // Reads the state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be
 // read (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
 // Linux wait status format, or 0 if it cannot be known.
-static char tracee_proc_state(int pid, int* out_exit_code)
+char tracee_proc_state(int pid, int* out_exit_code)
 {
 	char path[32] = "/proc/";
 	int len = 6;
@@ -200,6 +200,47 @@ long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
 	tracee_remove(candidates[ready]);
 	*linux_status = tracee_exit_status(candidates[ready]);
 	return candidates[ready];
+}
+
+bool ptrace_has_tracee(int pid)
+{
+	if (pid != -1 && pid <= 0)
+		return false;
+
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		int p = __atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE);
+		if (p != 0 && (pid == -1 || pid == p))
+			return true;
+	}
+	return false;
+}
+
+void ptrace_forget_tracee(int pid)
+{
+	tracee_remove(pid);
+}
+
+long ptrace_wait_tracee_stop(int pid, int* bsd_status)
+{
+	if (pid != -1 && pid <= 0)
+		return 0;
+
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		int p = __atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE);
+		int32_t signal = 0;
+
+		if (p == 0 || (pid != -1 && pid != p))
+			continue;
+		// a tracee that is gone or no longer ours has no stop to report; its exit is reported by wait4 as before
+		if (dserver_rpc_take_sigexc_stop(p, &signal) >= 0 && signal != 0)
+		{
+			*bsd_status = 0x7f | (signal << 8);
+			return p;
+		}
+	}
+	return 0;
 }
 
 // A process started with POSIX_SPAWN_START_SUSPENDED is stopped by Linux, so it cannot run the handler that reports

@@ -1,5 +1,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/process/posix_spawn.h>
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/spawn.h>
@@ -30,6 +31,12 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setsid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/waitid.h>
+#include <darling/emulation/conversion/process/wait4.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/ptrace.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/common/simple.h>
@@ -57,6 +64,69 @@ static void close_fileport_fds(const int* fds, size_t count)
 		if (fds[i] >= 0)
 			close_internal(fds[i]);
 	}
+}
+
+// How long a parent waits for a child spawned with POSIX_SPAWN_START_SUSPENDED to stop (milliseconds, roughly).
+#define START_SUSPENDED_WAIT_MS 10000
+
+// XNU's posix_spawn() returns after the image is activated and, with POSIX_SPAWN_START_SUSPENDED, after the child is
+// suspended (bsd/kern/kern_exec.c, posix_spawn() calls exec_activate_image() and then returns; exec_mach_imgact()
+// suspends the task, 1651-1660). The child's task is the one task_for_pid() returns from then on. Here the exec pipe
+// closes at execve(), before the new image checks in with darlingserver, and darlingserver replaces the process' task at
+// that check-in, which kills the old task's ports: a debugger that called task_for_pid() right after the spawn would get
+// a port that dies under it. After its check-in the new image tells darlingserver that it is "stopped at start" and
+// then stops itself (sigexc_setup()). The flag comes first, and a SIGCONT that reaches the child in between is dropped,
+// so wait for the flag and then for Linux to show the stop (state T in /proc, which another waiter cannot consume the
+// way it can a wait event). A flag that is back to false means the child stopped and was resumed already; if that
+// happens between two polls, the "continued" event of the child shows it. Without /proc the Linux stop is not checked.
+static long wait_for_stop_at_start(int pid)
+{
+	struct { long tv_sec; long tv_nsec; } ms = { 0, 1000000 };
+	bool flag_seen = false;
+	long ret = -ETIMEDOUT;
+
+	for (int i = 0; i < START_SUSPENDED_WAIT_MS; i++)
+	{
+		bool stopped = false;
+		int status = dserver_rpc_stopped_at_start(pid, &stopped);
+
+		if (status == -LINUX_ESRCH)
+			return 0; // gone already: its exit reports the rest, as for any spawned child
+		if (status < 0)
+		{
+			ret = errno_linux_to_bsd(status);
+			break;
+		}
+		if (stopped)
+		{
+			int exit_code;
+			char state = tracee_proc_state(pid, &exit_code);
+
+			if (state == 'T' || state == 't' || state == 'Z' || state == 0)
+				return 0;
+			flag_seen = true;
+		}
+		else if (flag_seen)
+		{
+			return 0;
+		}
+		else
+		{
+			// stopped and resumed between two polls: the flag is gone and the state is not T, but Linux still has the
+			// "continued" event unless another waiter of the caller took it
+			siginfo_t si = { 0 };
+
+			if (sys_waitid_nocancel(1 /* P_PID */, pid, &si, BSD_WNOHANG | BSD_WCONTINUED | BSD_WNOWAIT) >= 0 && si.si_pid == pid)
+				return 0;
+		}
+		LINUX_SYSCALL(__NR_nanosleep, &ms, NULL);
+	}
+
+	__simple_printf("posix_spawn: pid %d did not stop at its start (%ld)\n", pid, ret);
+	// a spawn that reports an error leaves no child behind
+	sys_kill(pid, SIGKILL, 1);
+	sys_wait4_nocancel(pid, NULL, 0, NULL);
+	return ret;
 }
 
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
@@ -480,6 +550,14 @@ fail:
 		if (sys_read_nocancel(pipe[0], &ret, sizeof(ret)) != sizeof(ret))
 			ret = 0;
 		close_internal(pipe[0]);
+
+		if (ret == 0 && desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_START_SUSPENDED))
+		{
+			ret = wait_for_stop_at_start(my_pid);
+			// the child was reaped on failure: its pid means nothing to the caller
+			if (ret != 0 && pid != NULL)
+				*pid = 0;
+		}
 	}
 
 out:

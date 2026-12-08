@@ -46,13 +46,14 @@ long sys_close_nocancel(int fd)
 	select_fd_closed(fd);
 	sockopt_extra_closed(fd);
 
+	// Drop libkqueue's registrations for this number before releasing it: once it is
+	// released, another thread can get the same number and register it with a kqueue.
+	if (_libkernel_functions && _libkernel_functions->kqueue_closed_fd)
+		_libkernel_functions->kqueue_closed_fd(fd);
+
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else {
-		if (_libkernel_functions && _libkernel_functions->kqueue_closed_fd)
-			_libkernel_functions->kqueue_closed_fd(fd);
-	}
 
 	return ret;
 }
