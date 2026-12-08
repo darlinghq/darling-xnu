@@ -490,9 +490,9 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
 				vm_prot_t cur_protection
 )
 {
-	// We cannot allocate memory in other processes
+	// like XNU's trap, which maps only into the caller: MACH_SEND_INVALID_DEST sends libsyscall to the MIG path
 	if (target != 0 && target != mach_task_self())
-		return KERN_FAILURE;
+		return MACH_SEND_INVALID_DEST;
 
 	void* addr;
 	int prot = 0;
