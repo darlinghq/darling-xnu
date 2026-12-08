@@ -4,7 +4,7 @@
 //  - POSIX_SPAWN_SETSID makes the child the leader of a new session
 //  - a file action that opens a file leaves the child with that descriptor only, not with the
 //    descriptor open() chose first
-//  - a fileport dup2 action, which this layer cannot carry out, fails the spawn
+//  - a fileport dup2 action whose port names no file fails the spawn
 // The expectations follow the posix_spawn(2) and posix_spawnattr_setflags(3) manual pages. The program
 // is its own child: "posix-spawn-attributes MODE" runs one probe and reports on standard output.
 #include <errno.h>
@@ -201,7 +201,7 @@ int main(int argc, char **argv)
 	pid_t pid;
 	char *cargs[] = { self, "child", "fds", NULL };
 	int rc = posix_spawn(&pid, self, &fp, NULL, cargs, environ);
-	CHECK(rc != 0, "a FILEPORT_DUP2 action that cannot be carried out fails the spawn");
+	CHECK(rc != 0, "a FILEPORT_DUP2 action whose port names no file fails the spawn");
 	if (rc == 0)
 		waitpid(pid, &st, 0);
 	posix_spawn_file_actions_destroy(&fp);
