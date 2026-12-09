@@ -82,6 +82,10 @@ int sockaddr_fixup_from_bsd_for_call(struct sockaddr_fixup* out, const void* bsd
 	// the Linux family is an integer the kernel reads in its byte order
 	out->linux_family = linux_le16(sfamily_bsd_to_linux(out->bsd_family));
 
+	// the scope of an IPv6 address (at offset 24 in both layouts) is an integer in the host's byte order
+	if (out->bsd_family == 30 /* AF_INET6 */ && bsd_sockaddr_len >= 28)
+		linux_le32_array((unsigned char*) out + 24, 1);
+
 	if (linux_le16(out->linux_family) == LINUX_PF_LOCAL) {
 		struct vchroot_expand_args vc;
 		vc.flags = VCHROOT_FOLLOW;
@@ -141,6 +145,8 @@ int sockaddr_fixup_from_linux(struct sockaddr_fixup* out, const void* linux_sock
 		return ret;
 
 	out->bsd_family = sfamily_linux_to_bsd(linux_le16(out->linux_family));
+	if (out->bsd_family == 30 /* AF_INET6 */ && in_len >= 28)
+		linux_le32_array((unsigned char*) out + 24, 1);
 
 	// An unnamed AF_UNIX address (such as the peer of an accepted
 	// connection) ends after the family, and an abstract one starts with

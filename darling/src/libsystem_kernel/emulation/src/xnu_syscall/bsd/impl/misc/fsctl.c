@@ -56,6 +56,7 @@ struct fsioc_cas_bsdflags
 #define APFSIOC_MAINTAIN_DIR_STATS 0x80084a02UL
 
 // Linux statx (fixed 256-byte ABI), the fields used
+LINUX_ABI_BEGIN
 struct fsctl_statx
 {
 	uint32_t mask;
@@ -75,6 +76,7 @@ struct fsctl_statx
 	uint32_t dev_major, dev_minor;
 	unsigned char remainder[112];
 };
+LINUX_ABI_END
 _Static_assert(sizeof(struct fsctl_statx) == 256, "Linux statx size");
 _Static_assert(offsetof(struct fsctl_statx, dev_major) == 136, "Linux statx device offset");
 

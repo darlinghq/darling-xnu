@@ -47,6 +47,8 @@ long __getgroups(unsigned int size, unsigned int* gidset) {
 			if (dserver_rpc_groups(NULL, 0, groups, sizeof(groups) / sizeof(*groups), NULL) < 0) {
 				__simple_abort();
 			}
+			// the server stores the group ids in its own byte order
+			linux_le32_array(groups, sizeof(groups) / sizeof(*groups));
 		}
 		memcpy(groups_copy, groups, sizeof(groups_copy));
 		libsimple_rwlock_unlock_write(&groups_rwlock);
@@ -76,9 +78,19 @@ long __setgroups(unsigned int size, const unsigned int* gidset) {
 	}
 
 	libsimple_rwlock_lock_write(&groups_rwlock);
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	// the server reads the group ids in its own byte order
+	gid_t wire[NGROUPS_MAX];
+	memcpy(wire, gidset, size * sizeof(gid_t));
+	linux_le32_array(wire, size);
+	if (dserver_rpc_groups(wire, size, NULL, 0, NULL) < 0) {
+		__simple_abort();
+	}
+#else
 	if (dserver_rpc_groups(gidset, size, NULL, 0, NULL) < 0) {
 		__simple_abort();
 	}
+#endif
 	memset(groups, 0xff, sizeof(groups)); // effectively fills the array with `-1`
 	memcpy(groups, gidset, size * sizeof(gid_t));
 	libsimple_rwlock_unlock_write(&groups_rwlock);

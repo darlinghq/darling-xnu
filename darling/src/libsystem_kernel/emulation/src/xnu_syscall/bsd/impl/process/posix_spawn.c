@@ -44,7 +44,9 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/chdir.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/fchdir.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makefd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
 #include <darlingserver/rpc.h>
 
@@ -55,6 +57,15 @@
 #define LINUX_ADDR_NO_RANDOMIZE 0x40000
 
 extern _libkernel_functions_t _libkernel_functions;
+
+static void close_fileport_fds(const int* fds, size_t count)
+{
+	for (size_t i = 0; i < count; i++)
+	{
+		if (fds[i] >= 0)
+			close_internal(fds[i]);
+	}
+}
 
 // How long a parent waits for a child spawned with POSIX_SPAWN_START_SUSPENDED to stop (milliseconds, roughly).
 #define START_SUSPENDED_WAIT_MS 10000
@@ -124,13 +135,37 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 {
 	int ret, my_pid;
 	int pipe[2] = { -1, -1 };
+	size_t act_count = (desc && desc->factp) ? desc->factp->psfa_act_count : 0;
+	int* fileport_fds = __builtin_alloca((act_count + 1) * sizeof(int));
+
+	// As in XNU (bsd/kern/kern_exec.c, PSFA_FILEPORT_DUP2), a fileport is looked up in the spawning task's port
+	// space. The forked child is a new darlingserver task with a port space of its own, so every fileport of a
+	// dup2 action becomes a descriptor here; the child moves it into place and the parent closes it afterwards
+	for (size_t i = 0; i < act_count; i++)
+	{
+		const struct xnu__psfa_action* act = &desc->factp->psfa_act_acts[i];
+
+		fileport_fds[i] = -1;
+		if (act->psfaa_type != XNU_PSFA_FILEPORT_DUP2)
+			continue;
+		ret = sys_fileport_makefd(act->psfaa_fileport);
+		if (ret < 0)
+		{
+			close_fileport_fds(fileport_fds, i);
+			return ret;
+		}
+		fileport_fds[i] = ret;
+	}
 
 	if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
 		goto no_fork;
 
 	ret = LINUX_SYSCALL(__NR_pipe2, pipe, LINUX_O_CLOEXEC);
 	if (ret < 0)
+	{
+		close_fileport_fds(fileport_fds, act_count);
 		return ret;
+	}
 
 	// we don't want to call user atfork callbacks, but we *do* want to call most
 	// libsystem atfork callbacks to set up the environment for some of the calls we need
@@ -324,7 +359,7 @@ no_fork:
 
 				act = &desc->factp->psfa_act_acts[i];
 
-				if (act->psfaa_filedes == pipe[1] || (act->psfaa_type == XNU_PSFA_DUP2 && act->psfaa_dup2args.psfad_newfiledes == pipe[1]))
+				if (act->psfaa_filedes == pipe[1] || ((act->psfaa_type == XNU_PSFA_DUP2 || act->psfaa_type == XNU_PSFA_FILEPORT_DUP2) && act->psfaa_dup2args.psfad_newfiledes == pipe[1]))
 				{
 					ret = sys_dup(pipe[1]);
 					if (ret < 0)
@@ -332,6 +367,23 @@ no_fork:
 
 					close_internal(pipe[1]);
 					pipe[1] = ret;
+				}
+
+				// a descriptor from a later fileport action must survive the actions before it
+				int target = -1;
+				if (act->psfaa_type == XNU_PSFA_DUP2 || act->psfaa_type == XNU_PSFA_FILEPORT_DUP2)
+					target = act->psfaa_dup2args.psfad_newfiledes;
+				else if (act->psfaa_type == XNU_PSFA_OPEN || act->psfaa_type == XNU_PSFA_CLOSE)
+					target = act->psfaa_filedes;
+				for (size_t j = 0; target >= 0 && j < act_count; j++)
+				{
+					if (fileport_fds[j] != target || j == (size_t) i)
+						continue;
+					ret = sys_dup(target);
+					if (ret < 0)
+						goto fail;
+					close_internal(target);
+					fileport_fds[j] = ret;
 				}
 
 				switch (act->psfaa_type)
@@ -401,10 +453,25 @@ no_fork:
 					} break;
 
 					case XNU_PSFA_FILEPORT_DUP2:
-						// never implemented here. Skipping it would also leave the parent's descriptor of the target
-						// number open in the child, which the CLOEXEC_DEFAULT pass above exempts for this action
-						ret = -ENOTSUP;
-						goto fail;
+					{
+						// the fileport became a descriptor in the parent; move it to the requested number
+						int fd = fileport_fds[i];
+
+						fileport_fds[i] = -1;
+						if (fd == act->psfaa_dup2args.psfad_newfiledes)
+						{
+							// makefd closes its descriptors on exec; dup2 would have cleared that
+							ret = sys_fcntl_nocancel(fd, F_SETFD, 0);
+							if (ret < 0)
+								goto fail;
+							break;
+						}
+						ret = sys_dup2(fd, act->psfaa_dup2args.psfad_newfiledes);
+						close_internal(fd);
+						if (ret < 0)
+							goto fail;
+						break;
+					}
 
 					default:
 						// an action this layer does not know must not be skipped silently: the child would run
@@ -417,8 +484,26 @@ no_fork:
 			//__simple_kprintf("act count (on finish): %d\n", desc->factp->psfa_act_count);
 		}
 
+		// The architectures the caller wants (posix_spawnattr_setbinpref_np), or else the exec affinity of this
+		// process. mldr chooses the slice from them (__mldr_bprefs); a list none of whose entries is in a
+		// universal binary fails the spawn here, as it fails in the kernel.
 		char binprefs[64];
+		cpu_type_t affinity_prefs[BINPREF_COUNT];
+		const cpu_type_t* prefs = NULL;
+
 		if (desc && desc->attrp && desc->attrp->psa_binprefs[0])
+		{
+			prefs = (const cpu_type_t*) desc->attrp->psa_binprefs;
+			ret = binpref_check_file(path, prefs);
+			if (ret < 0)
+				goto fail;
+		}
+		else if (exec_affinity_prefs(affinity_prefs))
+		{
+			prefs = affinity_prefs;
+		}
+
+		if (prefs != NULL)
 		{
 			char** new_envp;
 			int i, env_len = 0;
@@ -434,11 +519,7 @@ no_fork:
 			// +1 for our new entry
 			new_envp = (char**) __builtin_alloca((env_len + 1) * sizeof(char*));
 
-			__simple_sprintf(binprefs, "__mldr_bprefs=%x,%x,%x,%x",
-				desc->attrp->psa_binprefs[0],
-				desc->attrp->psa_binprefs[1],
-				desc->attrp->psa_binprefs[2],
-				desc->attrp->psa_binprefs[3]);
+			__simple_sprintf(binprefs, "__mldr_bprefs=%x,%x,%x,%x", prefs[0], prefs[1], prefs[2], prefs[3]);
 
 			new_envp[0] = binprefs;
 			for (i = 0; i < env_len; i++)
@@ -450,8 +531,8 @@ no_fork:
 fail:
 		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
 		{
-			// no_fork case
-			ret = errno_linux_to_bsd(ret);
+			// no_fork case: ret is already a BSD errno from sys_execve or local setup.
+			close_fileport_fds(fileport_fds, act_count);
 			return ret;
 		}
 		else
@@ -494,5 +575,6 @@ fail:
 	}
 
 out:
+	close_fileport_fds(fileport_fds, act_count);
 	return ret;
 }

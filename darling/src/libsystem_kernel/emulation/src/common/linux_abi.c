@@ -13,6 +13,12 @@
 
 #define LINUX_TIMER_ABSTIME 1
 
+// Structures that hold only 32-bit words in the kernel's (i386) layout, in words: struct rusage (two timevals and 14
+// longs), struct timex and the siginfo of waitid
+#define LINUX_RUSAGE_WORDS 18
+#define LINUX_TIMEX_WORDS 32
+#define LINUX_SIGINFO_WORDS 32
+
 // socketcall()'s call numbers
 #define SOCKETCALL_ACCEPT 5
 #define SOCKETCALL_GETSOCKNAME 6
@@ -25,11 +31,22 @@
 // The longest option value converted on its way to the kernel
 #define SOCKOPT_WORDS_MAX 16
 
-// ioctl() requests whose argument points to one int
+// ioctl() requests whose argument points to one int (the terminal, pseudo-terminal, modem and descriptor ones that the
+// ioctl emulation passes on)
 #define LINUX_TIOCGPGRP 0x540f
 #define LINUX_TIOCSPGRP 0x5410
+#define LINUX_TIOCOUTQ 0x5411
+#define LINUX_TIOCMGET 0x5415
+#define LINUX_TIOCMBIS 0x5416
+#define LINUX_TIOCMBIC 0x5417
+#define LINUX_TIOCMSET 0x5418
 #define LINUX_FIONREAD 0x541b
+#define LINUX_TIOCPKT 0x5420
 #define LINUX_FIONBIO 0x5421
+#define LINUX_TIOCSETD 0x5423
+#define LINUX_TIOCGETD 0x5424
+#define LINUX_TIOCGPTN 0x80045430u
+#define LINUX_TIOCSPTLCK 0x40045431u
 #define LINUX_FIOASYNC 0x5452
 #define LINUX_FIOSETOWN 0x8901
 #define LINUX_FIOGETOWN 0x8903
@@ -42,6 +59,7 @@ struct scratch
 {
 	unsigned int timespec[2];
 	unsigned long long sigset;
+	unsigned int sigmask_arg[2];
 	struct linux_socketcall_args socketcall;
 	unsigned int sockopt[SOCKOPT_WORDS_MAX];
 };
@@ -132,6 +150,17 @@ static long timespec_in(long ts, struct scratch* scratch)
 	return (long) scratch->timespec;
 }
 
+// A signal mask of the guest (a 64-bit integer) that the kernel reads, copied to the scratch area in its byte order:
+// *mask, if it points to a mask of the size that the call is given
+static void sigset_in(long* mask, long size, struct scratch* scratch)
+{
+	if (*mask != 0 && size == sizeof(unsigned long long))
+	{
+		scratch->sigset = linux_le64(*(const unsigned long long*) *mask);
+		*mask = (long) &scratch->sigset;
+	}
+}
+
 static void words_out(long p, unsigned long n)
 {
 	if (p != 0)
@@ -155,16 +184,39 @@ static void pollfds_convert(long fds, unsigned long count)
 	}
 }
 
+// The three descriptor sets of select() (nfds bits each, in 32-bit words), which the kernel reads and writes:
+// converted in place before the call and back after it
+static void fdsets_convert(long nfds, long rfds, long wfds, long efds)
+{
+	unsigned long words = nfds > 0 ? ((unsigned long) nfds + 31) / 32 : 0;
+	if (rfds != 0)
+		linux_le32_array((void*) rfds, words);
+	if (wfds != 0)
+		linux_le32_array((void*) wfds, words);
+	if (efds != 0)
+		linux_le32_array((void*) efds, words);
+}
+
 // The argument of an ioctl() request that the kernel reads or writes as integers, converted in place (in both
 // directions)
 static void ioctl_convert(long request, long arg)
 {
 	if (arg == 0)
 		return;
-	switch (request)
+	switch ((unsigned int) request)
 	{
 		case LINUX_TIOCGPGRP:
 		case LINUX_TIOCSPGRP:
+		case LINUX_TIOCOUTQ:
+		case LINUX_TIOCMGET:
+		case LINUX_TIOCMBIS:
+		case LINUX_TIOCMBIC:
+		case LINUX_TIOCMSET:
+		case LINUX_TIOCPKT:
+		case LINUX_TIOCSETD:
+		case LINUX_TIOCGETD:
+		case LINUX_TIOCGPTN:
+		case LINUX_TIOCSPTLCK:
 		case LINUX_FIONREAD:
 		case LINUX_FIONBIO:
 		case LINUX_FIOASYNC:
@@ -183,17 +235,33 @@ static void ioctl_convert(long request, long arg)
 	}
 }
 
-static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long a5, long* a6, struct scratch* scratch)
+static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a5, long* a6, struct scratch* scratch)
 {
 	switch (nr)
 	{
+		case __NR_pselect6:
+			fdsets_convert(*a1, *a2, *a3, *a4);
+			*a5 = timespec_in(*a5, scratch);
+			if (*a6 != 0)
+			{
+				// {pointer to the signal mask, its size}: two words of the kernel's byte order
+				const long* arg = (const long*) *a6;
+				if (arg[0] != 0 && arg[1] == sizeof(unsigned long long))
+				{
+					scratch->sigset = linux_le64(*(const unsigned long long*) arg[0]);
+					scratch->sigmask_arg[0] = linux_le32((unsigned int) &scratch->sigset);
+					scratch->sigmask_arg[1] = linux_le32(sizeof(unsigned long long));
+					*a6 = (long) scratch->sigmask_arg;
+				}
+			}
+			break;
 		case __NR_poll:
 			pollfds_convert(*a1, *a2);
 			break;
 		case __NR_ppoll:
 			pollfds_convert(*a1, *a2);
 			*a3 = timespec_in(*a3, scratch);
-			if (*a4 != 0 && a5 == sizeof(unsigned long long))
+			if (*a4 != 0 && *a5 == sizeof(unsigned long long))
 			{
 				scratch->sigset = linux_le64(*(const unsigned long long*) *a4);
 				*a4 = (long) &scratch->sigset;
@@ -226,6 +294,38 @@ static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long a5
 		case __NR_socketcall:
 			socketcall_in(*a1, a2, scratch);
 			break;
+		case __NR_prlimit64:
+			// the new limits (two 64-bit values) are read, the old ones written
+			if (*a3 != 0)
+				linux_le64_array((void*) *a3, 2);
+			break;
+		case __NR_sendfile:
+			// the file offset the kernel reads and advances (a long, as in the i386 kernel)
+			words_out(*a3, 1);
+			break;
+		case __NR_sendfile64:
+			// the same, as a 64-bit value
+			if (*a3 != 0)
+				linux_le64_array((void*) *a3, 1);
+			break;
+		case __NR_rt_sigsuspend:
+			sigset_in(a1, *a2, scratch);
+			break;
+		case __NR_rt_sigtimedwait:
+			sigset_in(a1, *a4, scratch);
+			*a3 = timespec_in(*a3, scratch);
+			break;
+		case __NR_signalfd:
+		case __NR_signalfd4:
+			sigset_in(a2, *a3, scratch);
+			break;
+		case __NR_epoll_pwait:
+			sigset_in(a5, *a6, scratch);
+			break;
+		case __NR_adjtimex:
+			// struct timex of the i386 kernel: 32 words, read and written
+			words_out(*a1, LINUX_TIMEX_WORDS);
+			break;
 		case __NR_rt_sigprocmask:
 			if (*a2 != 0 && *a4 == sizeof(unsigned long long))
 			{
@@ -246,6 +346,9 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 			break;
 		case __NR_ioctl:
 			ioctl_convert(a2, a3);
+			break;
+		case __NR_pselect6:
+			fdsets_convert(a1, a2, a3, a4);
 			break;
 		case __NR_clock_gettime:
 		case __NR_clock_getres:
@@ -269,9 +372,41 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 			socketcall_out(a1, a2, ret);
 			break;
 		case __NR_wait4:
-			// the status of the child that was waited for
+			// the status of the child that was waited for, and its resource usage
 			if (ret > 0)
+			{
 				words_out(a2, 1);
+				words_out(a4, LINUX_RUSAGE_WORDS);
+			}
+			break;
+		case __NR_getrusage:
+			if (ret == 0)
+				words_out(a2, LINUX_RUSAGE_WORDS);
+			break;
+		case __NR_waitid:
+			// the siginfo of the child (all of its fields are 32-bit words)
+			if (ret == 0)
+				words_out(a3, LINUX_SIGINFO_WORDS);
+			break;
+		case __NR_prlimit64:
+			if (a3 != 0)
+				linux_le64_array((void*) a3, 2);
+			if (ret == 0 && a4 != 0)
+				linux_le64_array((void*) a4, 2);
+			break;
+		case __NR_adjtimex:
+			words_out(a1, LINUX_TIMEX_WORDS);
+			break;
+		case __NR_sendfile:
+			words_out(a3, 1);
+			break;
+		case __NR_sendfile64:
+			if (a3 != 0)
+				linux_le64_array((void*) a3, 1);
+			break;
+		case __NR_rt_sigpending:
+			if (ret == 0 && a1 != 0 && a2 == sizeof(unsigned long long))
+				*(unsigned long long*) a1 = linux_le64(*(unsigned long long*) a1);
 			break;
 		case __NR_rt_sigprocmask:
 			if (ret == 0 && a3 != 0 && a4 == sizeof(unsigned long long))
@@ -285,7 +420,7 @@ long linux_abi_call(linux_abi_syscall_fn fn, long a1, long a2, long a3, long a4,
 	struct scratch scratch;
 	const long out1 = a1, out2 = a2, out3 = a3, out4 = a4;
 
-	convert_args(nr, &a1, &a2, &a3, &a4, a5, &a6, &scratch);
+	convert_args(nr, &a1, &a2, &a3, &a4, &a5, &a6, &scratch);
 	long ret = fn(a1, a2, a3, a4, a5, a6, nr);
 	convert_results(nr, ret, out1, out2, out3, out4);
 	return ret;
