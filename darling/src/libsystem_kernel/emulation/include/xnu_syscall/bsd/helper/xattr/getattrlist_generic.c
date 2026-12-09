@@ -18,6 +18,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 
 #define ATTR_BIT_MAP_COUNT 5
@@ -64,7 +65,7 @@
 #define VOLUME_STRING_ATTRS (ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_FSTYPENAME)
 #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
 #define DIR_SUPPORTED_ALL (DIR_SUPPORTED | 0x00000001 | 0x00000004)
-#define FILE_SUPPORTED (ATTR_FILE_RSRCLENGTH)
+#define FILE_SUPPORTED (ATTR_FILE_RSRCLENGTH | ATTR_FILE_RSRCALLOCSIZE)
 #define FILE_SUPPORTED_ALL (FILE_SUPPORTED | 0x00000001 | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE | \
 	ATTR_FILE_IOBLOCKSIZE | 0x00000200 | 0x00000400)
 #define FORK_SUPPORTED 0
@@ -77,6 +78,7 @@
 #define ATTR_FILE_ALLOCSIZE 0x00000004
 #define ATTR_FILE_IOBLOCKSIZE 0x00000008
 #define ATTR_FILE_RSRCLENGTH 0x1000
+#define ATTR_FILE_RSRCALLOCSIZE 0x2000
 #define ATTR_CMN_OBJTAG 0x00000010
 #define ATTR_CMN_RETURNED_ATTRS 0x80000000
 #define ATTR_CMN_ERROR 0x20000000
@@ -1061,16 +1063,29 @@ int bulk)
 			*((uint32_t*)next) = mountStatus;
 		next += width->width;
 	}
-	int64_t resourceLength = 0;
-	if (packedFile & (ATTR_FILE_RSRCLENGTH | ATTR_FILE_TOTALSIZE)) {
+	int64_t resourceLength = 0, resourceAllocation = 0;
+	if (packedFile & (ATTR_FILE_RSRCLENGTH | ATTR_FILE_RSRCALLOCSIZE | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE)) {
+		// the resource fork is an extended attribute, in the host's attributes or the AppleDouble file of the file
+		struct xattr_target forkTarget;
 #if HAS_PATH
-		rv = (options & FSOPT_NOFOLLOW) ?
-			LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
-			LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
+		forkTarget.fd = -1;
+		forkTarget.dfd = vc.dfd;
+		forkTarget.path = vc.path;
+		forkTarget.nofollow = (options & FSOPT_NOFOLLOW) != 0;
 #else
-		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
+		forkTarget.fd = fd;
+		forkTarget.dfd = LINUX_AT_FDCWD;
+		forkTarget.path = NULL;
+		forkTarget.nofollow = 0;
 #endif
-		resourceLength = rv < 0 ? 0 : rv;
+		resourceLength = (int64_t)xattr_store_rsrc_length(&forkTarget);
+		// The host does not report what its attribute space takes; the allocation of the fork is its length
+		// rounded up to a block (as macOS reports 512-byte units on FAT and 4096-byte ones on APFS, the block
+		// size of the file is used). Guess, see the placeholders below.
+		if (resourceLength > 0) {
+			int64_t block = fileStat.st_blksize > 0 ? (int64_t)fileStat.st_blksize : 4096;
+			resourceAllocation = (resourceLength + block - 1) / block * block;
+		}
 	}
 	for (const struct attr_width* width = file_attr_widths; width->bit != 0; ++width) {
 		if (!(packedFile & width->bit))
@@ -1081,9 +1096,8 @@ int bulk)
 			// the size of all the forks: the data fork and the resource fork
 			pack_uint64(next, (uint64_t)fileStat.st_size + (uint64_t)resourceLength);
 		} else if (width->bit == ATTR_FILE_ALLOCSIZE) {
-			// the space of all the forks; Linux reports no allocation size for the extended attribute that holds
-			// the resource fork (see the ATTR_FILE_RSRCALLOCSIZE placeholder below), so this is the data fork's
-			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
+			// the space of all the forks
+			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512 + (uint64_t)resourceAllocation);
 		} else if (width->bit == ATTR_FILE_IOBLOCKSIZE) {
 			*((uint32_t*)next) = (uint32_t)fileStat.st_blksize;
 		} else if (width->bit == 0x00000200) {
@@ -1092,10 +1106,8 @@ int bulk)
 			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
 		} else if (width->bit == ATTR_FILE_RSRCLENGTH) {
 			memcpy(next, &resourceLength, sizeof(resourceLength));
-		} else if (width->bit == 0x00002000) {
-			// Linux exposes xattr length, not its physical allocation.
-			// Zero is an invalid placeholder, not measured storage usage.
-			pack_uint64(next, 0);
+		} else if (width->bit == ATTR_FILE_RSRCALLOCSIZE) {
+			pack_uint64(next, (uint64_t)resourceAllocation);
 		}
 		next += width->width;
 	}
