@@ -53,14 +53,8 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 	// The kernel itself acts on whether these signals are ignored (SIGCHLD: children are
 	// reaped; SIGTTOU and SIGTTIN: a background process group may call tcsetpgrp() and gets
 	// EIO from read()), so their Linux disposition is what the application asked for.
-	// A PowerPC program runs emulated and has no Linux system calls to make, so for it these
-	// signals are only recorded, like all the others.
-#if defined(__ppc__)
-	if (0)
-#else
 	if (nsa != NULL && (linux_signum == LINUX_SIGCHLD || linux_signum == LINUX_SIGTTOU
 			|| linux_signum == LINUX_SIGTTIN))
-#endif
 	{
 		sa_tramp = nsa->sa_tramp;
 		if (nsa->sa_sigaction != XNU_SIG_DFL && nsa->sa_sigaction != XNU_SIG_IGN
