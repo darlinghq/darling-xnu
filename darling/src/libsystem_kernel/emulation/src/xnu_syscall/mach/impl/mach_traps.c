@@ -812,6 +812,12 @@ kern_return_t _kernelrpc_mach_port_get_attributes_impl(
 {
 	int code = dserver_rpc_mach_port_get_attributes(target, name, flavor, port_info_out, port_info_outCnt);
 
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	// the server stores the integers of the port information in its own byte order
+	if (code == KERN_SUCCESS && port_info_outCnt != NULL)
+		linux_le32_array(port_info_out, *port_info_outCnt);
+#endif
+
 	if (code < 0) {
 		__simple_printf("mach_port_get_attributes failed (internally): %d\n", code);
 		__simple_abort();
