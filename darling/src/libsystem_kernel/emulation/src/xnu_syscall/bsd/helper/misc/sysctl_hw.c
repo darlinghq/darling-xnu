@@ -41,6 +41,7 @@ enum {
 	_HW_CACHESIZE,
 	_HW_AVAILCPU_COMPAT,
 	_HW_PACKAGES,
+	_HW_CPUFAMILY,
 };
 
 static sysctl_handler(handle_ncpu);
@@ -54,6 +55,7 @@ static sysctl_handler(handle_pagesize);
 static sysctl_handler(handle_cputype);
 static sysctl_handler(handle_cpusubtype);
 static sysctl_handler(handle_cputhreadtype);
+static sysctl_handler(handle_cpufamily);
 static sysctl_handler(handle_cpu64bitcapable);
 static sysctl_handler(handle_machine);
 static sysctl_handler(handle_model);
@@ -372,6 +374,7 @@ const struct known_sysctl sysctls_hw[] = {
 	{ .oid = _HW_CPUTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputype", .handler = handle_cputype },
 	{ .oid = _HW_CPUSUBTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cpusubtype", .handler = handle_cpusubtype },
 	{ .oid = _HW_CPUTHREADTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputhreadtype", .handler = handle_cputhreadtype },
+	{ .oid = _HW_CPUFAMILY, .type = CTLTYPE_INT, .exttype = "I", .name = "cpufamily", .handler = handle_cpufamily },
 	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
 	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "S", .name = "machine", .handler = handle_machine },
 	{ .oid = HW_MODEL, .type = CTLTYPE_STRING, .exttype = "S", .name = "model", .handler = handle_model },
@@ -535,6 +538,23 @@ sysctl_handler(handle_cputhreadtype)
 {
 	sysctl_handle_size(sizeof(int));
 	*((int*) old) = gethostinfo()->cpu_threadtype;
+	return 0;
+}
+
+sysctl_handler(handle_cpufamily)
+{
+	if (_new)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	sysctl_handle_size(sizeof(int));
+#if defined(__aarch64__) || defined(__arm64__)
+	*((int*) old) = CPUFAMILY_ARM_FIRESTORM_ICESTORM;
+#elif defined(__x86_64__) || defined(__i386__)
+	*((int*) old) = CPUFAMILY_INTEL_SKYLAKE;
+#else
+	*((int*) old) = CPUFAMILY_UNKNOWN;
+#endif
 	return 0;
 }
 
