@@ -34,6 +34,8 @@ include_directories(
 	${CMAKE_CURRENT_BINARY_DIR}/src/other
 	${CMAKE_BINARY_DIR}/src/external/darlingserver/include
 	${CMAKE_SOURCE_DIR}/src/external/darlingserver/include
+	# pef/macbinary.h, the MacBinary rules of LaunchCFMApp (execve_classic.c)
+	${CMAKE_SOURCE_DIR}/src/libpef/include
 )
 
 mig(src/other/signal/mach_exc.defs)
@@ -237,6 +239,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/network/socket.c
 	src/xnu_syscall/bsd/impl/network/socketpair.c
 	src/xnu_syscall/bsd/impl/process/execve.c
+	src/xnu_syscall/bsd/impl/process/execve_classic.c
 	src/xnu_syscall/bsd/impl/process/fork.c
 	src/xnu_syscall/bsd/impl/process/getpriority.c
 	src/xnu_syscall/bsd/impl/process/posix_spawn.c
