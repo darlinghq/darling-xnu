@@ -25,11 +25,22 @@
 // The longest option value converted on its way to the kernel
 #define SOCKOPT_WORDS_MAX 16
 
-// ioctl() requests whose argument points to one int
+// ioctl() requests whose argument points to one int (the terminal, pseudo-terminal, modem and descriptor ones that the
+// ioctl emulation passes on)
 #define LINUX_TIOCGPGRP 0x540f
 #define LINUX_TIOCSPGRP 0x5410
+#define LINUX_TIOCOUTQ 0x5411
+#define LINUX_TIOCMGET 0x5415
+#define LINUX_TIOCMBIS 0x5416
+#define LINUX_TIOCMBIC 0x5417
+#define LINUX_TIOCMSET 0x5418
 #define LINUX_FIONREAD 0x541b
+#define LINUX_TIOCPKT 0x5420
 #define LINUX_FIONBIO 0x5421
+#define LINUX_TIOCSETD 0x5423
+#define LINUX_TIOCGETD 0x5424
+#define LINUX_TIOCGPTN 0x80045430u
+#define LINUX_TIOCSPTLCK 0x40045431u
 #define LINUX_FIOASYNC 0x5452
 #define LINUX_FIOSETOWN 0x8901
 #define LINUX_FIOGETOWN 0x8903
@@ -175,10 +186,20 @@ static void ioctl_convert(long request, long arg)
 {
 	if (arg == 0)
 		return;
-	switch (request)
+	switch ((unsigned int) request)
 	{
 		case LINUX_TIOCGPGRP:
 		case LINUX_TIOCSPGRP:
+		case LINUX_TIOCOUTQ:
+		case LINUX_TIOCMGET:
+		case LINUX_TIOCMBIS:
+		case LINUX_TIOCMBIC:
+		case LINUX_TIOCMSET:
+		case LINUX_TIOCPKT:
+		case LINUX_TIOCSETD:
+		case LINUX_TIOCGETD:
+		case LINUX_TIOCGPTN:
+		case LINUX_TIOCSPTLCK:
 		case LINUX_FIONREAD:
 		case LINUX_FIONBIO:
 		case LINUX_FIOASYNC:
