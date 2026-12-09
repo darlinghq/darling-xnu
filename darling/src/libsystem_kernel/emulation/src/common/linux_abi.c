@@ -150,6 +150,17 @@ static long timespec_in(long ts, struct scratch* scratch)
 	return (long) scratch->timespec;
 }
 
+// A signal mask of the guest (a 64-bit integer) that the kernel reads, copied to the scratch area in its byte order:
+// *mask, if it points to a mask of the size that the call is given
+static void sigset_in(long* mask, long size, struct scratch* scratch)
+{
+	if (*mask != 0 && size == sizeof(unsigned long long))
+	{
+		scratch->sigset = linux_le64(*(const unsigned long long*) *mask);
+		*mask = (long) &scratch->sigset;
+	}
+}
+
 static void words_out(long p, unsigned long n)
 {
 	if (p != 0)
@@ -288,6 +299,29 @@ static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a
 			if (*a3 != 0)
 				linux_le64_array((void*) *a3, 2);
 			break;
+		case __NR_sendfile:
+			// the file offset the kernel reads and advances (a long, as in the i386 kernel)
+			words_out(*a3, 1);
+			break;
+		case __NR_sendfile64:
+			// the same, as a 64-bit value
+			if (*a3 != 0)
+				linux_le64_array((void*) *a3, 1);
+			break;
+		case __NR_rt_sigsuspend:
+			sigset_in(a1, *a2, scratch);
+			break;
+		case __NR_rt_sigtimedwait:
+			sigset_in(a1, *a4, scratch);
+			*a3 = timespec_in(*a3, scratch);
+			break;
+		case __NR_signalfd:
+		case __NR_signalfd4:
+			sigset_in(a2, *a3, scratch);
+			break;
+		case __NR_epoll_pwait:
+			sigset_in(a5, *a6, scratch);
+			break;
 		case __NR_adjtimex:
 			// struct timex of the i386 kernel: 32 words, read and written
 			words_out(*a1, LINUX_TIMEX_WORDS);
@@ -362,6 +396,17 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 			break;
 		case __NR_adjtimex:
 			words_out(a1, LINUX_TIMEX_WORDS);
+			break;
+		case __NR_sendfile:
+			words_out(a3, 1);
+			break;
+		case __NR_sendfile64:
+			if (a3 != 0)
+				linux_le64_array((void*) a3, 1);
+			break;
+		case __NR_rt_sigpending:
+			if (ret == 0 && a1 != 0 && a2 == sizeof(unsigned long long))
+				*(unsigned long long*) a1 = linux_le64(*(unsigned long long*) a1);
 			break;
 		case __NR_rt_sigprocmask:
 			if (ret == 0 && a3 != 0 && a4 == sizeof(unsigned long long))
