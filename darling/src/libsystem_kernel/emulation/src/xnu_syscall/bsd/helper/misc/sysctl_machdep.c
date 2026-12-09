@@ -20,6 +20,15 @@ static const char* configured_brand_string(void)
 	return identity->cpu_brand_string;
 }
 
+enum {
+	_MACHDEP_CPU = 1000,
+	_MACHDEP_VIRTUAL_ADDRESS_SIZE,
+};
+
+#if defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__)
+static sysctl_handler(handle_virtual_address_size);
+#endif
+
 #if defined(__aarch64__) || defined(__arm64__)
 // ARM64: provide stub sysctl tables (no CPUID on ARM)
 
@@ -38,10 +47,6 @@ static sysctl_handler(handle_arm_brand_string)
 }
 
 enum {
-	_MACHDEP_CPU = 1000,
-};
-
-enum {
 	_CPU_VENDOR = 1000,
 	_CPU_BRAND_STRING,
 	_CPU_CORE_COUNT,
@@ -58,6 +63,7 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
 
 const struct known_sysctl sysctls_machdep[] = {
 	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
+	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
 	{ .oid = -1 }
 };
 
@@ -99,10 +105,6 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);;
 
 enum {
-	_MACHDEP_CPU = 1000,
-};
-
-enum {
 	_CPU_VENDOR = 1000,
 	_CPU_MAX_BASIC,
 	_CPU_FAMILY,
@@ -142,6 +144,9 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
 
 const struct known_sysctl sysctls_machdep[] = {
 	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
+#if defined(__x86_64__)
+	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
+#endif
 	{ .oid = -1 }
 };
 
@@ -410,3 +415,21 @@ sysctl_handler(handle_thread_count) {
 }
 
 #endif /* __aarch64__ || __arm64__ */
+
+#if defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__)
+static sysctl_handler(handle_virtual_address_size)
+{
+	if (_new)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	sysctl_handle_size(sizeof(int));
+#if defined(__aarch64__) || defined(__arm64__)
+	// Match XNU's 64 - T0SZ_BOOT (47-bit user VA space, bsd/dev/arm64/sysctl.c).
+	*((int*) old) = 47;
+#else
+	*((int*) old) = 48;
+#endif
+	return 0;
+}
+#endif
