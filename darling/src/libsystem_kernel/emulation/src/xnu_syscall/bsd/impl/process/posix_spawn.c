@@ -46,6 +46,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makefd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
 #include <darlingserver/rpc.h>
 
@@ -483,8 +484,26 @@ no_fork:
 			//__simple_kprintf("act count (on finish): %d\n", desc->factp->psfa_act_count);
 		}
 
+		// The architectures the caller wants (posix_spawnattr_setbinpref_np), or else the exec affinity of this
+		// process. mldr chooses the slice from them (__mldr_bprefs); a list none of whose entries is in a
+		// universal binary fails the spawn here, as it fails in the kernel.
 		char binprefs[64];
+		cpu_type_t affinity_prefs[BINPREF_COUNT];
+		const cpu_type_t* prefs = NULL;
+
 		if (desc && desc->attrp && desc->attrp->psa_binprefs[0])
+		{
+			prefs = (const cpu_type_t*) desc->attrp->psa_binprefs;
+			ret = binpref_check_file(path, prefs);
+			if (ret < 0)
+				goto fail;
+		}
+		else if (exec_affinity_prefs(affinity_prefs))
+		{
+			prefs = affinity_prefs;
+		}
+
+		if (prefs != NULL)
 		{
 			char** new_envp;
 			int i, env_len = 0;
@@ -500,11 +519,7 @@ no_fork:
 			// +1 for our new entry
 			new_envp = (char**) __builtin_alloca((env_len + 1) * sizeof(char*));
 
-			__simple_sprintf(binprefs, "__mldr_bprefs=%x,%x,%x,%x",
-				desc->attrp->psa_binprefs[0],
-				desc->attrp->psa_binprefs[1],
-				desc->attrp->psa_binprefs[2],
-				desc->attrp->psa_binprefs[3]);
+			__simple_sprintf(binprefs, "__mldr_bprefs=%x,%x,%x,%x", prefs[0], prefs[1], prefs[2], prefs[3]);
 
 			new_envp[0] = binprefs;
 			for (i = 0; i < env_len; i++)
