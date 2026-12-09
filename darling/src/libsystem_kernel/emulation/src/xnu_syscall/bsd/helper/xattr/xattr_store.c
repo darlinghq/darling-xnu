@@ -1,0 +1,474 @@
+/*
+ * Copyright (C) 2026 Lubos Dolezel
+ *
+ * Extended attributes: the host's "user." attributes first, the AppleDouble sidecar for what they cannot hold.
+ *
+ * - An attribute is set natively whenever the host takes it. It goes to the sidecar when the host refuses it
+ *   because it is too big (E2BIG), does not fit the file system's attribute space (ENOSPC) or because the file
+ *   system has no user attributes (EOPNOTSUPP), which is when macOS uses its AppleDouble files too.
+ * - An attribute is in one of the two stores, never in both: setting it in one removes it from the other.
+ * - Reading, listing and removing look at both.
+ * - The resource fork is written the way macOS writes it: setxattr writes the data at `position` and the fork
+ *   keeps its old end if the data stops short of it, so a position other than 0 and a shorter value both work
+ *   on the part of the fork they cover; getxattr reads from `position` and stops at the end of the buffer.
+ */
+
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/xattr/xattr_utils.h>
+
+#include <sys/stat.h>
+
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+
+#ifdef __NR_newfstatat
+#	define XS_STATAT __NR_newfstatat
+#else
+#	define XS_STATAT __NR_fstatat64
+#endif
+#ifdef __NR_fstat64
+#	define XS_FSTAT __NR_fstat64
+#else
+#	define XS_FSTAT __NR_fstat
+#endif
+
+#define XS_PATH_MAX 4128
+
+static int xs_is_rsrc(const char* name)
+{
+	const char* rsrc = APPLEDOUBLE_RESOURCEFORK_NAME;
+
+	while (*name != '\0' && *name == *rsrc)
+	{
+		name++;
+		rsrc++;
+	}
+	return *name == *rsrc;
+}
+
+static void* xs_alloc(unsigned long size)
+{
+	void* p = sys_mmap(NULL, size ? size : 1, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	if ((unsigned long) p > (unsigned long) -4096)
+		return NULL;
+	return p;
+}
+
+static void xs_free(void* p, unsigned long size)
+{
+	if (p != NULL)
+		sys_munmap(p, size ? size : 1);
+}
+
+// A host error of a native attribute call as the BSD one
+static long xs_native_error(long linux_ret)
+{
+	return errno_linux_xattr_to_bsd((int) linux_ret);
+}
+
+// The errors with which the host says it cannot keep this attribute, so that the sidecar does
+static int xs_is_overflow(long linux_ret)
+{
+	return linux_ret == -LINUX_E2BIG || linux_ret == -LINUX_ENOSPC || linux_ret == -LINUX_EOPNOTSUPP;
+}
+
+// The errors that say that the native store does not have the attribute
+static int xs_is_missing(long linux_ret)
+{
+	return linux_ret == -LINUX_ENODATA || linux_ret == -LINUX_EOPNOTSUPP;
+}
+
+/*
+ * The host path of the file, for the sidecar. 0 if there is none (a descriptor of a deleted file, a pipe).
+ */
+static int xs_location(const struct xattr_target* t, int* dfd, const char** path, char* buf)
+{
+	char link[48];
+	long r;
+
+	if (t->fd < 0)
+	{
+		*dfd = t->dfd;
+		*path = t->path;
+		return 0;
+	}
+
+	__simple_sprintf(link, "/proc/self/fd/%d", t->fd);
+#if defined(__NR_readlink)
+	r = LINUX_SYSCALL(__NR_readlink, link, buf, XS_PATH_MAX - 1);
+#else
+	r = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, buf, XS_PATH_MAX - 1);
+#endif
+	if (r <= 0 || buf[0] != '/')
+		return -1;
+	buf[r] = '\0';
+	if (r > 10 && !__builtin_memcmp(buf + r - 10, " (deleted)", 10))
+		return -1;
+	*dfd = LINUX_AT_FDCWD;
+	*path = buf;
+	return 0;
+}
+
+/*
+ * The native store. These return what the host returned, a negative Linux errno.
+ */
+static long xs_nat_get(const struct xattr_target* t, const char* lname, void* value, unsigned long size)
+{
+	if (t->fd >= 0)
+		return LINUX_SYSCALL(__NR_fgetxattr, t->fd, lname, value, size);
+	return LINUX_SYSCALL(t->nofollow ? __NR_lgetxattr : __NR_getxattr, t->path, lname, value, size);
+}
+
+static long xs_nat_set(const struct xattr_target* t, const char* lname, const void* value, unsigned long size,
+		int flags)
+{
+	if (t->fd >= 0)
+		return LINUX_SYSCALL(__NR_fsetxattr, t->fd, lname, value, size, flags);
+	return LINUX_SYSCALL(t->nofollow ? __NR_lsetxattr : __NR_setxattr, t->path, lname, value, size, flags);
+}
+
+static long xs_nat_remove(const struct xattr_target* t, const char* lname)
+{
+	if (t->fd >= 0)
+		return LINUX_SYSCALL(__NR_fremovexattr, t->fd, lname);
+	return LINUX_SYSCALL(t->nofollow ? __NR_lremovexattr : __NR_removexattr, t->path, lname);
+}
+
+static int xs_sidecar_has(int have_loc, int dfd, const char* path, const char* name)
+{
+	return have_loc && appledouble_get(dfd, path, name, NULL, 0, 0) >= 0;
+}
+
+// the resource fork from `pos` on, out of a native attribute that is read whole
+static long xs_get_rsrc_slice(const struct xattr_target* t, const char* lname, const char* name, void* value,
+		unsigned long size, unsigned int pos)
+{
+	long len = xs_nat_get(t, lname, NULL, 0), r;
+
+	if (len >= 0)
+	{
+		unsigned char* tmp = (unsigned char*) xs_alloc((unsigned long) len);
+		unsigned long n = 0;
+
+		if (tmp == NULL)
+			return -ENOMEM;
+		r = xs_nat_get(t, lname, tmp, (unsigned long) len);
+		if (r >= 0)
+		{
+			if (pos < (unsigned long) r)
+				n = (unsigned long) r - pos;
+			if (n > size)
+				n = size;
+			__builtin_memcpy(value, tmp + pos, n);
+			r = (long) n;
+		}
+		else
+			r = xs_native_error(r);
+		xs_free(tmp, (unsigned long) len);
+		return r;
+	}
+	if (xs_is_missing(len))
+	{
+		char buf[XS_PATH_MAX];
+		const char* path;
+		int dfd;
+
+		if (xs_location(t, &dfd, &path, buf) < 0)
+			return -ENOATTR;
+		return appledouble_get(dfd, path, name, value, size, pos);
+	}
+	return xs_native_error(len);
+}
+
+long xattr_store_get(const struct xattr_target* t, const char* name, void* value, unsigned long size,
+		unsigned int pos, int options)
+{
+	char lname[XATTR_LINUX_NAME_BUFSIZE];
+	char buf[XS_PATH_MAX];
+	const char* path;
+	int dfd, rsrc = xs_is_rsrc(name);
+	long r;
+
+	// QUIRK: a position other than 0 is EINVAL for every attribute but the resource fork. The man page says only
+	// that it is reserved for them. Evidence: black-box observation on macOS 26.7.3 and 10.14.4, APFS and FAT
+	// (tier 2): getxattr and setxattr of a small attribute with position 5 fail with EINVAL.
+	// Test: tests/src/xattr_appledouble.c (a position on an attribute that is not the resource fork)
+	if (pos != 0 && !rsrc)
+		return -EINVAL;
+
+	r = xattr_name_to_linux(name, lname);
+	if (r < 0)
+		return r;
+
+	// a NULL value asks for the size of the attribute, whatever size says
+	if (value == NULL)
+	{
+		size = 0;
+		pos = 0;
+	}
+
+	if (rsrc && pos != 0)
+		return xs_get_rsrc_slice(t, lname, name, value, size, pos);
+
+	r = xs_nat_get(t, lname, value, size);
+	if (r >= 0)
+		return r;
+
+	// QUIRK: reading the resource fork into a buffer that is too small is not an error (ERANGE, as for any other
+	// attribute), it returns the bytes that fit. Not documented. Evidence: black-box observation on macOS 26.7.3
+	// and 10.14.4, volumes of FAT (tier 2): getxattr of a 3 MB fork into a 16-byte buffer returns 16.
+	// Test: tests/src/xattr_appledouble.c (resource fork read into a small buffer)
+	if (rsrc && r == -LINUX_ERANGE)
+		return xs_get_rsrc_slice(t, lname, name, value, size, 0);
+
+	if (xs_is_missing(r) && xs_location(t, &dfd, &path, buf) == 0)
+		return appledouble_get(dfd, path, name, value, size, 0);
+	if (xs_is_missing(r))
+		return -ENOATTR;
+	return xs_native_error(r);
+}
+
+// Sets an attribute in whichever store takes it (not the position rules of the resource fork).
+static long xs_set_plain(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
+		int options)
+{
+	char lname[XATTR_LINUX_NAME_BUFSIZE];
+	char buf[XS_PATH_MAX];
+	const char* path = NULL;
+	int dfd = 0, have_loc, sopts = options;
+	int flags = xattr_options_to_linux_flags(options);
+	long r, rr;
+
+	r = xattr_name_to_linux(name, lname);
+	if (r < 0)
+		return r;
+	have_loc = xs_location(t, &dfd, &path, buf) == 0;
+
+	// the attribute may already exist in the sidecar
+	if ((options & DARWIN_XATTR_CREATE) && xs_sidecar_has(have_loc, dfd, path, name))
+		return -EEXIST;
+
+	r = xs_nat_set(t, lname, value, size, flags);
+	if (r == -LINUX_ENODATA && (options & DARWIN_XATTR_REPLACE) && xs_sidecar_has(have_loc, dfd, path, name))
+	{
+		// it is in the sidecar: it moves to the native store if the host takes it
+		r = xs_nat_set(t, lname, value, size, flags & ~LINUX_XATTR_REPLACE);
+	}
+	if (r >= 0)
+	{
+		// the value is native now, not also in the sidecar
+		if (have_loc)
+			appledouble_remove(dfd, path, name);
+		return 0;
+	}
+	if (!xs_is_overflow(r) || !have_loc)
+		return xs_native_error(r);
+
+	// the host cannot keep it
+	if (r != -LINUX_EOPNOTSUPP)
+	{
+		// the native store may have it, which is a replacement; CREATE and REPLACE are judged on both stores
+		if (xs_nat_get(t, lname, NULL, 0) >= 0)
+		{
+			if (options & DARWIN_XATTR_CREATE)
+				return -EEXIST;
+			sopts &= ~DARWIN_XATTR_REPLACE;
+		}
+	}
+	rr = appledouble_set(dfd, path, name, value, size, sopts);
+	if (rr == APPLEDOUBLE_UNUSABLE)
+		return xs_native_error(r);
+	if (rr < 0)
+		return rr;
+
+	// no stale native copy of what the sidecar has now
+	if (r != -LINUX_EOPNOTSUPP)
+		xs_nat_remove(t, lname);
+	return 0;
+}
+
+static int xs_is_directory(const struct xattr_target* t)
+{
+	struct linux_stat st;
+	long r;
+
+	if (t->fd >= 0)
+		r = LINUX_SYSCALL(XS_FSTAT, t->fd, &st);
+	else
+		r = LINUX_SYSCALL(XS_STATAT, t->dfd, t->path, &st, t->nofollow ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
+	return r >= 0 && S_ISDIR(st.st_mode);
+}
+
+static long xs_set_rsrc(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
+		unsigned int pos, int options)
+{
+	unsigned long long end = (unsigned long long) pos + size;
+	unsigned long existing = 0, newlen;
+	unsigned char* tmp;
+	long len, r;
+
+	// QUIRK: a directory has no resource fork: setting it is EPERM. Not documented. Evidence: black-box
+	// observation on macOS 10.14.4, a FAT volume (tier 2); macOS 26.7.3 reports EINVAL there, the older
+	// result is followed.
+	// Test: tests/src/xattr_appledouble.c (the resource fork of a directory)
+	if (xs_is_directory(t))
+		return -EPERM;
+	if (end > 0xffffffffull)
+		return -EINVAL;
+
+	len = xattr_store_get(t, name, NULL, 0, 0, 0);
+	if (len < 0 && len != -ENOATTR)
+		return len;
+	if ((options & DARWIN_XATTR_CREATE) && len >= 0)
+		return -EEXIST;
+	if ((options & DARWIN_XATTR_REPLACE) && len < 0)
+		return -ENOATTR;
+	if (len > 0)
+		existing = (unsigned long) len;
+
+	if (pos == 0 && size >= existing)
+		return xs_set_plain(t, name, value, size, 0);
+
+	// QUIRK: setxattr of the resource fork writes the data at `position` and leaves the rest of the fork alone:
+	// the fork grows if the data ends beyond its end and never shrinks, and the bytes between an old end and a
+	// position beyond it are zeroes. Not documented. Evidence: black-box observation on macOS 26.7.3 and 10.14.4,
+	// volumes of APFS and FAT (tier 2): setting 500 bytes over a 1000-byte fork leaves a 1000-byte fork, setting
+	// 4 bytes at position 10 of a 2000-byte fork changes those 4 bytes only. The sidecar format of xnu behaves
+	// this way by construction too.
+	// Test: tests/src/xattr_appledouble.c (resource fork written at a position, and with a shorter value)
+	newlen = existing > end ? existing : (unsigned long) end;
+	tmp = (unsigned char*) xs_alloc(newlen);
+	if (tmp == NULL)
+		return -ENOMEM;
+	if (existing != 0)
+	{
+		r = xattr_store_get(t, name, tmp, existing, 0, 0);
+		if (r < 0)
+		{
+			xs_free(tmp, newlen);
+			return r;
+		}
+	}
+	if (size != 0)
+		__builtin_memcpy(tmp + pos, value, size);
+	r = xs_set_plain(t, name, tmp, newlen, 0);
+	xs_free(tmp, newlen);
+	return r;
+}
+
+long xattr_store_set(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
+		unsigned int pos, int options)
+{
+	if (xs_is_rsrc(name))
+		return xs_set_rsrc(t, name, value, size, pos, options);
+	// a position is for the resource fork only (see xattr_store_get)
+	if (pos != 0)
+		return -EINVAL;
+	return xs_set_plain(t, name, value, size, options);
+}
+
+long xattr_store_remove(const struct xattr_target* t, const char* name, int options)
+{
+	char lname[XATTR_LINUX_NAME_BUFSIZE];
+	char buf[XS_PATH_MAX];
+	const char* path;
+	int dfd;
+	long nr, sr = -ENOATTR;
+
+	nr = xattr_name_to_linux(name, lname);
+	if (nr < 0)
+		return nr;
+
+	nr = xs_nat_remove(t, lname);
+	if (xs_location(t, &dfd, &path, buf) == 0)
+		sr = appledouble_remove(dfd, path, name);
+
+	if (nr >= 0 || sr >= 0)
+		return 0;
+	if (sr != -ENOATTR && sr != APPLEDOUBLE_UNUSABLE)
+		return sr;
+	if (xs_is_missing(nr))
+		return -ENOATTR;
+	return xs_native_error(nr);
+}
+
+long xattr_store_list(const struct xattr_target* t, char* namebuf, unsigned long size, int options)
+{
+	char buf[XS_PATH_MAX];
+	const char* path;
+	int dfd, tries;
+	char* extra = NULL;
+	unsigned long extra_size = 0, extra_len = 0;
+	long r;
+
+	// the names in the sidecar
+	if (xs_location(t, &dfd, &path, buf) == 0)
+	{
+		for (tries = 0; tries < 3; tries++)
+		{
+			r = appledouble_list(dfd, path, NULL, 0);
+			if (r <= 0)
+				break;
+			extra = (char*) xs_alloc((unsigned long) r);
+			if (extra == NULL)
+				return -ENOMEM;
+			extra_size = (unsigned long) r;
+			if (appledouble_list(dfd, path, extra, extra_size) == r)
+			{
+				extra_len = extra_size;
+				break;
+			}
+			// the sidecar changed in between
+			xs_free(extra, extra_size);
+			extra = NULL;
+		}
+	}
+
+	if (t->fd < 0)
+		r = xattr_list_to_darwin(t->nofollow ? __NR_llistxattr : __NR_listxattr, (long) t->path, namebuf, size,
+				extra, extra_len);
+	else
+	{
+		struct linux_stat st;
+		char link[48], lpath[XS_PATH_MAX];
+		long n = LINUX_SYSCALL(XS_FSTAT, t->fd, &st);
+
+		if (n < 0)
+			r = errno_linux_to_bsd(n);
+		else if (S_ISLNK(st.st_mode))
+		{
+			// for a symbolic link the host list call takes the path
+			__simple_sprintf(link, "/proc/self/fd/%d", t->fd);
+#if defined(__NR_readlink)
+			n = LINUX_SYSCALL(__NR_readlink, link, lpath, sizeof(lpath) - 1);
+#else
+			n = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, lpath, sizeof(lpath) - 1);
+#endif
+			if (n < 0)
+				r = errno_linux_to_bsd(n);
+			else
+			{
+				lpath[n] = '\0';
+				r = xattr_list_to_darwin(__NR_llistxattr, (long) lpath, namebuf, size, extra, extra_len);
+			}
+		}
+		else
+			r = xattr_list_to_darwin(__NR_flistxattr, t->fd, namebuf, size, extra, extra_len);
+	}
+
+	xs_free(extra, extra_size);
+	return r;
+}
+
+unsigned long long xattr_store_rsrc_length(const struct xattr_target* t)
+{
+	long r = xattr_store_get(t, APPLEDOUBLE_RESOURCEFORK_NAME, NULL, 0, 0, 0);
+	return r < 0 ? 0 : (unsigned long long) r;
+}
