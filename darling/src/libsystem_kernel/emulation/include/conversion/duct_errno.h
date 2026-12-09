@@ -7,6 +7,7 @@
 #define LINUX_EINTR 4
 #define LINUX_EIO 5
 #define LINUX_ENXIO 6
+#define LINUX_E2BIG 7
 #define LINUX_ENOEXEC 8
 #define LINUX_EBADF 9
 #define LINUX_ECHILD 10
@@ -127,7 +128,7 @@
 #define LINUX_ENOTRECOVERABLE 131
 #define LINUX_ERFKILL 132
 #define LINUX_EHWPOISON 133
-#define LINUX_ENOTSUP EOPNOTSUPP
+#define LINUX_ENOTSUP LINUX_EOPNOTSUPP
 
 #include <sys/errno.h>
 

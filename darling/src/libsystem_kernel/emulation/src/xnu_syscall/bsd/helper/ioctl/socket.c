@@ -14,8 +14,6 @@
 #include <sys/sockio.h>
 #include <netinet6/in6_var.h>
 #include <darling/emulation/conversion/network/ifreq.h>
-#include <darling/emulation/conversion/errno.h>
-#include <darling/emulation/conversion/duct_errno.h>
 
 #define LINUX_ARPHRD_ETHER 1
 #define LINUX_ARPHRD_LOOPBACK 772
@@ -215,8 +213,9 @@ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
             __builtin_memcpy(host_request.lifr_name, request->ifm_name, LINUX_IFNAMSIZ);
             *retval = __real_ioctl(fd, LINUX_SIOCGIFFLAGS, &host_request);
             if (*retval < 0) {
-                // XNU's ifioctl returns ENXIO for an unknown interface; Linux says ENODEV.
-                *retval = *retval == -LINUX_ENODEV ? -ENXIO : errno_linux_to_bsd(*retval);
+                // XNU's ifioctl returns ENXIO for an unknown interface; __real_ioctl mapped Linux ENODEV to ENODEV.
+                if (*retval == -ENODEV)
+                    *retval = -ENXIO;
                 return IOCTL_HANDLED;
             }
             unsigned int flags = if_flags_linux_to_bsd(host_request.lifr_flags);

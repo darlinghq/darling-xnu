@@ -7,7 +7,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
-#include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/ioctl/ioctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlink.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
@@ -82,57 +81,36 @@ int handle_filio(int fd, int cmd, void* arg, int* retval)
 		case BSD_FIONBIO:
 		{
 			*retval = __real_ioctl(fd, 0x5421, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		case BSD_FIOASYNC:
 		{
 			*retval = __real_ioctl(fd, 0x5452, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		case BSD_FIOCLEX:
 		{
 			*retval = __real_ioctl(fd, 0x5451, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		case BSD_FIONCLEX:
 		{
 			*retval = __real_ioctl(fd, 0x5450, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		case BSD_FIONREAD:
 		{
 			*retval = __real_ioctl(fd, 0x541B, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		case BSD_FIOGETOWN:
 		{
 			*retval = __real_ioctl(fd, 0x8903, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		case BSD_FIOSETOWN:
 		{
 			*retval = __real_ioctl(fd, 0x8901, arg);
-			if (*retval < 0)
-				*retval = errno_linux_to_bsd(*retval);
-			
 			return IOCTL_HANDLED;
 		}
 		/*
