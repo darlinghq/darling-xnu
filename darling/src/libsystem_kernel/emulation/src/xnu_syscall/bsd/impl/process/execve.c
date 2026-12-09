@@ -26,6 +26,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
 #include <darlingserver/rpc.h>
 
@@ -173,6 +174,7 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	char mldr_lifetime_pipe_env[32] = { '\0' };
 	char mldr_nofile_env[48] = { '\0' };
 	char android_ld_env[3 * 4096] = { '\0' };
+	char mldr_bprefs_env[64] = { '\0' };
 
 	ret = dserver_rpc_mldr_path(mldr_path, sizeof(mldr_path), &mldr_path_length);
 	if (ret < 0) {
@@ -329,12 +331,20 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 
 		int add_android_ld = android_ld_library_path(android_ld_env, sizeof(android_ld_env), mldr_path, envp);
 
+		// A caller that gave no architecture preferences of its own (posix_spawn does, and then the entry is
+		// there already) starts the program with the exec affinity of this process
+		cpu_type_t affinity_prefs[BINPREF_COUNT];
+		int add_bprefs = env_value(envp, "__mldr_bprefs") == NULL && exec_affinity_prefs(affinity_prefs);
+		if (add_bprefs)
+			__simple_snprintf(mldr_bprefs_env, sizeof(mldr_bprefs_env) - 1, "__mldr_bprefs=%x,%x,%x,%x",
+				affinity_prefs[0], affinity_prefs[1], affinity_prefs[2], affinity_prefs[3]);
+
 		// count original env vars (handling NULL envp safely)
 		if (envp) {
 			while (envp[len]) len++;
 		}
 
-		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld;
+		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs;
 
 		// allocate a new envp and env0, env1 (+1 for trailing NULL)
 		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count + 1));
@@ -350,6 +360,8 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			modenvp[env_idx++] = android_ld_env;
 		if (have_nofile_env)
 			modenvp[env_idx++] = mldr_nofile_env;
+		if (add_bprefs)
+			modenvp[env_idx++] = mldr_bprefs_env;
 
 		// append original env vars
 		if (envp) {
