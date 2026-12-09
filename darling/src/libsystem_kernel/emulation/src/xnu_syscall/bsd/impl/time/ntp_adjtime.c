@@ -35,6 +35,10 @@ struct __darling_linux_timex {
 	int tai;
 	int pad[11];
 };
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+// linux_abi_call() converts the 32 words of the i386 kernel's struct timex
+_Static_assert(sizeof(struct __darling_linux_timex) == 128, "i386 struct timex");
+#endif
 
 // Linux adjtimex mode bits (linux/timex.h)
 #define LINUX_ADJ_OFFSET    0x0001

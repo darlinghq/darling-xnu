@@ -13,6 +13,12 @@
 
 #define LINUX_TIMER_ABSTIME 1
 
+// Structures that hold only 32-bit words in the kernel's (i386) layout, in words: struct rusage (two timevals and 14
+// longs), struct timex and the siginfo of waitid
+#define LINUX_RUSAGE_WORDS 18
+#define LINUX_TIMEX_WORDS 32
+#define LINUX_SIGINFO_WORDS 32
+
 // socketcall()'s call numbers
 #define SOCKETCALL_ACCEPT 5
 #define SOCKETCALL_GETSOCKNAME 6
@@ -277,6 +283,15 @@ static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a
 		case __NR_socketcall:
 			socketcall_in(*a1, a2, scratch);
 			break;
+		case __NR_prlimit64:
+			// the new limits (two 64-bit values) are read, the old ones written
+			if (*a3 != 0)
+				linux_le64_array((void*) *a3, 2);
+			break;
+		case __NR_adjtimex:
+			// struct timex of the i386 kernel: 32 words, read and written
+			words_out(*a1, LINUX_TIMEX_WORDS);
+			break;
 		case __NR_rt_sigprocmask:
 			if (*a2 != 0 && *a4 == sizeof(unsigned long long))
 			{
@@ -323,9 +338,30 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 			socketcall_out(a1, a2, ret);
 			break;
 		case __NR_wait4:
-			// the status of the child that was waited for
+			// the status of the child that was waited for, and its resource usage
 			if (ret > 0)
+			{
 				words_out(a2, 1);
+				words_out(a4, LINUX_RUSAGE_WORDS);
+			}
+			break;
+		case __NR_getrusage:
+			if (ret == 0)
+				words_out(a2, LINUX_RUSAGE_WORDS);
+			break;
+		case __NR_waitid:
+			// the siginfo of the child (all of its fields are 32-bit words)
+			if (ret == 0)
+				words_out(a3, LINUX_SIGINFO_WORDS);
+			break;
+		case __NR_prlimit64:
+			if (a3 != 0)
+				linux_le64_array((void*) a3, 2);
+			if (ret == 0 && a4 != 0)
+				linux_le64_array((void*) a4, 2);
+			break;
+		case __NR_adjtimex:
+			words_out(a1, LINUX_TIMEX_WORDS);
 			break;
 		case __NR_rt_sigprocmask:
 			if (ret == 0 && a3 != 0 && a4 == sizeof(unsigned long long))
