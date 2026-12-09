@@ -165,6 +165,7 @@ static void attribute_pack_support(uint32_t* attributes)
 
 // Fixed Linux statx UAPI layout. Only the result mask and birth time are used;
 // retain the complete 256-byte buffer for the kernel's other result fields.
+LINUX_ABI_BEGIN
 struct attribute_linux_statx {
 	uint32_t mask;
 	unsigned char before_birth[76];
@@ -173,6 +174,7 @@ struct attribute_linux_statx {
 	uint32_t birth_reserved;
 	unsigned char remainder[160];
 };
+LINUX_ABI_END
 _Static_assert(sizeof(struct attribute_linux_statx) == 256, "Linux statx size");
 _Static_assert(offsetof(struct attribute_linux_statx, birth_seconds) == 80, "Linux statx birth offset");
 
