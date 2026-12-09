@@ -516,9 +516,8 @@ no_fork:
 fail:
 		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
 		{
-			// no_fork case
+			// no_fork case: ret is already a BSD errno from sys_execve or local setup.
 			close_fileport_fds(fileport_fds, act_count);
-			ret = errno_linux_to_bsd(ret);
 			return ret;
 		}
 		else
