@@ -25,7 +25,7 @@ enum {
 	_MACHDEP_VIRTUAL_ADDRESS_SIZE,
 };
 
-#if defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__)
+#if defined(__aarch64__) || defined(__arm64__)
 static sysctl_handler(handle_virtual_address_size);
 #endif
 
@@ -144,9 +144,6 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
 
 const struct known_sysctl sysctls_machdep[] = {
 	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
-#if defined(__x86_64__)
-	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
-#endif
 	{ .oid = -1 }
 };
 
@@ -416,7 +413,8 @@ sysctl_handler(handle_thread_count) {
 
 #endif /* __aarch64__ || __arm64__ */
 
-#if defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__)
+#if defined(__aarch64__) || defined(__arm64__)
+// Apple silicon only: Intel macOS (10.14.4 and 26.7.3 checked) has no machdep.virtual_address_size.
 static sysctl_handler(handle_virtual_address_size)
 {
 	if (_new)
@@ -424,12 +422,8 @@ static sysctl_handler(handle_virtual_address_size)
 	if (!oldlen)
 		return -EINVAL;
 	sysctl_handle_size(sizeof(int));
-#if defined(__aarch64__) || defined(__arm64__)
 	// Match XNU's 64 - T0SZ_BOOT (47-bit user VA space, bsd/dev/arm64/sysctl.c).
 	*((int*) old) = 47;
-#else
-	*((int*) old) = 48;
-#endif
 	return 0;
 }
 #endif
