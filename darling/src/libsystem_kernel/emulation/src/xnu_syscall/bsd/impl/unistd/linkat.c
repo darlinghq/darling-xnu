@@ -90,11 +90,17 @@ static int relative_link_target(const char* from, const char* to, char* out, int
 }
 
 /*
- * FAT and exFAT cannot hold hard links.  There a link is made as a symbolic
- * link (an XSym file, see xsym.c) to the existing file, so that both names
- * reach the same data.  This is a Darling extension, not macOS behaviour:
+ * QUIRK: on FAT and exFAT volumes, which cannot hold hard links, link() makes
+ * a symbolic link (an XSym file, see xsym.c) to the existing file, so both
+ * names reach the same data.  This is a Darling extension, not macOS behaviour:
  * macOS fails link() on these filesystems.  It lets archives with hard links
  * (Xcode .xip payloads) extract onto such disks without copying data.
+ * Not a documented API behaviour; the XSym format itself is public (see the
+ * reference in xsym.c).  Affects only volumes whose statfs type is exFAT or
+ * MS-DOS, and only the path where the host refuses linkat() with EPERM or
+ * EOPNOTSUPP.  Test: tests/exfat-links.sh, the "hard link" checks ("hard link
+ * is created", "hard link reads the file", "writes through it reach the file",
+ * "hard link in another directory").
  */
 static int link_as_xsym(const char* existing, const char* new_path)
 {
