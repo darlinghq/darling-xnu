@@ -31,6 +31,13 @@
 #include <darlingserver/rpc-ring.h>
 #include <unistd.h>
 
+static bool pthread_cleanup_available;
+
+void dserver_ring_enable(void)
+{
+	__atomic_store_n(&pthread_cleanup_available, true, __ATOMIC_RELEASE);
+}
+
 struct ring_state {
 	struct dserver_rpc_ring_pair* pair;
 	int doorbell;
@@ -283,7 +290,7 @@ static int ring_get_port(struct ring_state* state, dserver_callnum_t number, uin
 
 int dserver_ring_get_port(dserver_callnum_t number, uint32_t* port)
 {
-	if (!bsdthread_registered()) {
+	if (!bsdthread_registered() || !__atomic_load_n(&pthread_cleanup_available, __ATOMIC_ACQUIRE)) {
 		return 0;
 	}
 	struct ring_state* state = _pthread_getspecific_direct(__PTK_DARLING_RPC_RING);
@@ -316,5 +323,6 @@ int dserver_ring_get_port(dserver_callnum_t number, uint32_t* port) { return 0; 
 void dserver_ring_postfork_child(void) {}
 void dserver_ring_postfork_checkin(void) {}
 void dserver_ring_thread_exit(void) {}
+void dserver_ring_enable(void) {}
 
 #endif

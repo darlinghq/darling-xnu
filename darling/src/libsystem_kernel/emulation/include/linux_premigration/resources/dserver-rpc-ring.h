@@ -27,3 +27,4 @@ int dserver_ring_get_port(dserver_callnum_t number, uint32_t* port);
 void dserver_ring_postfork_child(void);
 void dserver_ring_postfork_checkin(void);
 void dserver_ring_thread_exit(void);
+void dserver_ring_enable(void);
