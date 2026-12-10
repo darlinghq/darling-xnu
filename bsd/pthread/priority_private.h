@@ -103,6 +103,7 @@ typedef unsigned long pthread_priority_t;
 #define _PTHREAD_PRIORITY_SCHED_PRI_MASK                0x0000ffffu
 #define _PTHREAD_PRIORITY_ENFORCE_FLAG                  0x10000000u /* dispatch only */
 #define _PTHREAD_PRIORITY_OVERRIDE_FLAG                 0x08000000u /* unused */
+#define _PTHREAD_PRIORITY_COOPERATIVE_FLAG              0x08000000u /* workqueue callback only */
 #define _PTHREAD_PRIORITY_FALLBACK_FLAG                 0x04000000u
 #define _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG            0x02000000u
 #define _PTHREAD_PRIORITY_NEEDS_UNBIND_FLAG             0x01000000u
