@@ -53,10 +53,13 @@ long native_sysconf(int name)
 bool __darling_guest_arm64_hwcaps(uint64_t caps[2])
 {
 #if defined(DARLING_ELFCALLS_HAS_ARM64_GUEST_HWCAP)
-	if (!ELFCALLS_HAS_FIELD(arm64_guest_hwcap) || !_elfcalls->arm64_guest_hwcap)
+	if (!_elfcalls || _elfcalls_size < sizeof(struct arm64_elf_calls))
 		return false;
-	caps[0] = ELFCALL(_elfcalls, arm64_guest_hwcap)(0);
-	caps[1] = ELFCALL(_elfcalls, arm64_guest_hwcap)(1);
+	const struct arm64_elf_calls* calls = (const struct arm64_elf_calls*)_elfcalls;
+	if (!calls->guest_hwcap)
+		return false;
+	caps[0] = ELFCALL(calls, guest_hwcap)(0);
+	caps[1] = ELFCALL(calls, guest_hwcap)(1);
 	return true;
 #else
 	(void)caps;
