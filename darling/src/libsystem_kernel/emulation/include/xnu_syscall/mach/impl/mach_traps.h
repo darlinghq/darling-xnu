@@ -61,6 +61,11 @@ kern_return_t task_for_pid_impl(mach_port_name_t target_tport, int pid, mach_por
 kern_return_t task_name_for_pid_impl(mach_port_name_t target_tport, int pid, mach_port_name_t *tn);
 mach_port_name_t task_self_trap_impl(void);
 
+kern_return_t host_create_mach_voucher_trap_impl(mach_port_name_t host, mach_voucher_attr_raw_recipe_array_t recipes,
+	int recipes_size, mach_port_name_t *voucher);
+kern_return_t mach_voucher_extract_attr_recipe_trap_impl(mach_port_name_t voucher, mach_voucher_attr_key_t key,
+	mach_voucher_attr_raw_recipe_t recipe, mach_msg_type_number_t *recipe_size);
+
 kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time);
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time);
 kern_return_t mk_timer_destroy_impl(mach_port_name_t name);
