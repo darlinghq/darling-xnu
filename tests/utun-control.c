@@ -8,11 +8,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/kern_control.h>
 #include <sys/socket.h>
 #include <sys/sys_domain.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#include "../libsyscall/wrappers/skywalk/channel.h"
 
 static void check(int success, const char* message)
 {
@@ -31,16 +35,30 @@ static void exchange(uint8_t *left, uint8_t *right, size_t count)
     }
 }
 
-static void answer_udp(int fd, uint32_t expected_family)
+static void answer_udp(int fd, channel_t channel, uint32_t expected_family)
 {
     struct pollfd read = {fd, POLLIN, 0};
     uint8_t bytes[2048];
     ssize_t length;
     uint8_t *packet = bytes + sizeof(uint32_t);
     size_t ip_length = expected_family == AF_INET6 ? 40 : 20;
+    channel_ring_t rx = channel ? os_channel_rx_ring(channel, os_channel_ring_id(channel, CHANNEL_FIRST_RX_RING)) : NULL;
+    channel_ring_t tx = channel ? os_channel_tx_ring(channel, os_channel_ring_id(channel, CHANNEL_FIRST_TX_RING)) : NULL;
+    if (channel)
+        check(rx && tx, "look up both channel rings");
     for (;;) {
         check(poll(&read, 1, 15000) == 1 && (read.revents & POLLIN), "wait for TUN packet");
-        length = recv(fd, bytes, sizeof bytes, 0);
+        if (channel) {
+            slot_prop_t slot = {0};
+            channel_slot_t position = os_channel_get_next_slot(rx, NULL, &slot);
+            check(position && slot.sp_len <= sizeof bytes, "read the pollable receive ring");
+            length = slot.sp_len;
+            memcpy(bytes, (void *)(uintptr_t)slot.sp_buf_ptr, length);
+            check(os_channel_advance_slot(rx, position) == 0 && os_channel_sync(channel, CHANNEL_SYNC_RX) == 0,
+                "consume the frame through RX synchronization");
+        } else {
+            length = recv(fd, bytes, sizeof bytes, 0);
+        }
         check(length > 0, "receive Darwin-framed packet");
         if (length < (ssize_t)(sizeof(uint32_t) + ip_length + 8))
             continue;
@@ -56,7 +74,18 @@ static void answer_udp(int fd, uint32_t expected_family)
     else
         exchange(packet + 12, packet + 16, 4);
     exchange(packet + ip_length, packet + ip_length + 2, 2);
-    check(send(fd, bytes, length, 0) == length, "return UDP packet to TUN");
+    if (channel) {
+        slot_prop_t slot = {0};
+        channel_slot_t position = os_channel_get_next_slot(tx, NULL, &slot);
+        check(position && slot.sp_len >= length, "allocate a transmit slot");
+        memcpy((void *)(uintptr_t)slot.sp_buf_ptr, bytes, length);
+        slot.sp_len = length;
+        os_channel_set_slot_properties(tx, position, &slot);
+        check(os_channel_advance_slot(tx, position) == 0 && os_channel_sync(channel, CHANNEL_SYNC_TX) == 0,
+            "return UDP packet through TX synchronization");
+    } else {
+        check(send(fd, bytes, length, 0) == length, "return UDP packet to TUN");
+    }
 }
 
 static void test_channel_options(int fd)
@@ -99,7 +128,7 @@ static void test_channel_options(int fd)
 
 int main(int argc, char **argv)
 {
-    check(argc == 2, "expected denied or packets argument");
+    check(argc == 2, "expected denied, packets or rings argument");
     int fd = socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
     check(fd >= 0, "open kernel control socket");
 
@@ -136,7 +165,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    check(strcmp(argv[1], "packets") == 0, "unknown test mode");
+    int rings = strcmp(argv[1], "rings") == 0;
+    check(rings || strcmp(argv[1], "packets") == 0, "unknown test mode");
     check(result == 0, "connect UTUN in private namespace");
     test_channel_options(fd);
     check(connect(fd, (const struct sockaddr *)&address, sizeof address) == -1 && errno == EISCONN,
@@ -148,12 +178,51 @@ int main(int argc, char **argv)
         length > 4 && length <= sizeof name && name[length - 1] == '\0' &&
         strncmp(name, "utun", 4) == 0, "read the actual interface name");
 
+    channel_t channel = NULL;
+    int packet_fd = fd;
+    if (rings) {
+        enabled = 1;
+        check(setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, sizeof enabled) == 0,
+            "enable the channel for packet traffic");
+        length = sizeof id;
+        check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_GET_CHANNEL_UUID, id, &length) == 0,
+            "get the packet channel UUID");
+        pid_t child = fork();
+        check(child >= 0, "fork a separate channel client");
+        if (child == 0) {
+            channel_t foreign = os_channel_create(id, 0);
+            _exit(!foreign && errno == EACCES ? 0 : 1);
+        }
+        int child_status = 0;
+        check(waitpid(child, &child_status, 0) == child && WIFEXITED(child_status) &&
+            WEXITSTATUS(child_status) == 0, "a different process cannot open the inherited channel UUID");
+        channel_attr_t attributes = os_channel_attr_create();
+        check(attributes != NULL, "allocate the attributes object");
+        channel = os_channel_create_extended(id, 0, CHANNEL_DIR_TX_RX, CHANNEL_RING_ID_ANY, attributes);
+        check(channel != NULL, "open a real channel to the registered kernel pipe");
+        uint64_t slot_size = 0;
+        check(os_channel_read_attr(channel, attributes) == 0 &&
+            os_channel_attr_get(attributes, CHANNEL_ATTR_SLOT_BUF_SIZE, &slot_size) == 0 && slot_size == 2048,
+            "read provider attributes through the channel");
+        os_channel_attr_destroy(attributes);
+        packet_fd = os_channel_get_fd(channel);
+        check(packet_fd >= 0 && packet_fd != fd && (fcntl(packet_fd, F_GETFD) & FD_CLOEXEC),
+            "get a separate, close-on-exec channel descriptor");
+    }
+
     // The test runner waits for this line before configuring the isolated interface.
     printf("%s\n", name);
     fflush(stdout);
-    answer_udp(fd, AF_INET);
-    answer_udp(fd, AF_INET6);
+    answer_udp(packet_fd, channel, AF_INET);
+    answer_udp(packet_fd, channel, AF_INET6);
     close(fd);
+    if (channel) {
+        struct pollfd hangup = {packet_fd, 0, 0};
+        check(poll(&hangup, 1, 5000) == 1 && os_channel_is_defunct(channel),
+            "closing the control socket revokes the channel");
+        os_channel_destroy(channel);
+        check(os_channel_create(id, 0) == NULL && errno == ENOENT, "the revoked UUID cannot reopen");
+    }
     puts("UTUN returned both IPv4 and IPv6 packets");
     return 0;
 }

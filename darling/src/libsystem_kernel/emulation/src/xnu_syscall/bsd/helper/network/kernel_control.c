@@ -205,3 +205,23 @@ int kernel_control_setsockopt(int fd, int option, const void *value, int length)
     memcpy(&enabled, value, sizeof enabled);
     return errno_linux_to_bsd(dserver_rpc_kernel_control_set_channel(fd, enabled != 0));
 }
+
+__attribute__((visibility("hidden")))
+int darling_skywalk_open(const unsigned char id[16], uint32_t port)
+{
+    uint64_t parts[2];
+    memcpy(parts, id, sizeof parts);
+    int fd = -1;
+    int status = dserver_rpc_skywalk_open_channel(parts[0], parts[1], port, &fd);
+    if (status < 0)
+        return errno_linux_to_bsd(status);
+    fd = nofile_limit_check_new(fd);
+    if (fd < 0)
+        return fd;
+    status = sys_fcntl_nocancel(fd, F_SETFD, FD_CLOEXEC);
+    if (status < 0) {
+        LINUX_SYSCALL(__NR_close, fd);
+        return status;
+    }
+    return fd;
+}

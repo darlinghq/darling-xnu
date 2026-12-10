@@ -22,6 +22,7 @@ typedef struct {
  * Each ring is owned by one channel direction. The channel serializes access
  * within a direction. The receive endpoint must have SO_PEEK_OFF set to zero.
  */
+#pragma GCC visibility push(hidden)
 channel_ring_t skywalk_ring_create(uint32_t capacity, uint16_t buffer_size, bool transmit);
 void skywalk_ring_destroy(channel_ring_t ring);
 uint32_t skywalk_ring_available(channel_ring_t ring);
@@ -29,3 +30,6 @@ channel_slot_t skywalk_ring_next(channel_ring_t ring, channel_slot_t previous, s
 int skywalk_ring_advance(channel_ring_t ring, channel_slot_t slot);
 int skywalk_ring_set(channel_ring_t ring, channel_slot_t slot, const slot_prop_t *properties);
 int skywalk_ring_sync(channel_ring_t ring, int fd);
+void skywalk_ring_bind(channel_ring_t ring, int fd);
+void skywalk_ring_refresh(channel_ring_t ring);
+#pragma GCC visibility pop

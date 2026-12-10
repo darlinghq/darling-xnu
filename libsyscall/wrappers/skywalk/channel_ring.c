@@ -19,6 +19,7 @@ struct channel_ring_desc {
     uint32_t buffer_stride;
     uint16_t buffer_size;
     bool transmit;
+    int fd;
     int error;
     unsigned char *buffers;
     struct __slot_desc slots[];
@@ -47,6 +48,7 @@ channel_ring_t skywalk_ring_create(uint32_t capacity, uint16_t buffer_size, bool
     }
     ring->size = size;
     ring->transmit = transmit;
+    ring->fd = -1;
     ring->buffer_stride = stride;
     ring->buffer_size = buffer_size;
     ring->end = transmit ? capacity : 0;
@@ -177,24 +179,9 @@ static int sync_transmit(channel_ring_t ring, int fd)
     return 0;
 }
 
-static int sync_receive(channel_ring_t ring, int fd)
+static int receive_pending(channel_ring_t ring, int fd)
 {
     unsigned char version;
-    while (ring->begin != ring->cursor) {
-        /*
-         * Consuming one record decreases the socket's peek offset by the
-         * full record length, even though we only read the protocol byte.
-         */
-        ssize_t consumed = recv(fd, &version, sizeof(version), MSG_DONTWAIT);
-        if (consumed < 0) {
-            return errno;
-        }
-        if (!consumed || version != SKYWALK_FRAME_VERSION) {
-            return EPROTO;
-        }
-        ring->begin = next_index(ring, ring->begin);
-    }
-
     /* Leave inspected records queued so select, poll and kqueue stay readable. */
     while (next_index(ring, ring->end) != ring->begin) {
         struct iovec vectors[] = {
@@ -223,14 +210,51 @@ static int sync_receive(channel_ring_t ring, int fd)
     return 0;
 }
 
+static int sync_receive(channel_ring_t ring, int fd)
+{
+    unsigned char version;
+    while (ring->begin != ring->cursor) {
+        /*
+         * Consuming one record decreases the socket's peek offset by the
+         * full record length, even though we only read the protocol byte.
+         */
+        ssize_t consumed = recv(fd, &version, sizeof(version), MSG_DONTWAIT);
+        if (consumed < 0) {
+            return errno;
+        }
+        if (!consumed || version != SKYWALK_FRAME_VERSION) {
+            return EPROTO;
+        }
+        ring->begin = next_index(ring, ring->begin);
+    }
+    return receive_pending(ring, fd);
+}
+
+static void record_error(channel_ring_t ring, int error)
+{
+    if (error == EPROTO || error == ENXIO || error == EPIPE || error == ECONNRESET) {
+        ring->error = error;
+    }
+}
+
 int skywalk_ring_sync(channel_ring_t ring, int fd)
 {
     if (ring->error) {
         return ring->error;
     }
     int error = ring->transmit ? sync_transmit(ring, fd) : sync_receive(ring, fd);
-    if (error == EPROTO || error == ENXIO || error == EPIPE || error == ECONNRESET) {
-        ring->error = error;
-    }
+    record_error(ring, error);
     return error;
+}
+
+void skywalk_ring_bind(channel_ring_t ring, int fd)
+{
+    ring->fd = fd;
+}
+
+void skywalk_ring_refresh(channel_ring_t ring)
+{
+    if (!ring->transmit && ring->fd >= 0 && !ring->error) {
+        record_error(ring, receive_pending(ring, ring->fd));
+    }
 }
