@@ -25,6 +25,7 @@
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 
 #include <darlingserver/rpc.h>
+#include <darling/emulation/linux_premigration/resources/dserver-rpc-ring.h>
 
 extern _libkernel_functions_t _libkernel_functions;
 
@@ -60,6 +61,7 @@ long sys_fork(void)
 	else if (ret == 0)
 	{
 		// in the child
+		dserver_ring_postfork_child();
 		psynch_inproc_postfork_child(&psynch_sigmask);
 		mach_sq_postfork_child();
 
@@ -110,6 +112,7 @@ long sys_fork(void)
 			__simple_printf("Failed to checkin with darlingserver after fork\n");
 			__simple_abort();
 		}
+		dserver_ring_postfork_checkin();
 		if (bsdthread_registered())
 			set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
 		if (wdfd >= 0)
