@@ -34,6 +34,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent64.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_id.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/abort_with_payload.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/mremap_encrypted.h>
@@ -470,6 +471,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[369] = sys_kevent64,
 	[372] = sys_thread_selfid,
 	[374] = sys_kevent_qos,
+	[375] = sys_kevent_id,
 	[381] = sys___mac_syscall,
 	[480] = sys_recvmsg_x,
 	[481] = sys_sendmsg_x,

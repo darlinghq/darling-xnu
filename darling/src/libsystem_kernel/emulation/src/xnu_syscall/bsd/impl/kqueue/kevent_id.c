@@ -1,0 +1,274 @@
+/*
+ * Copyright (C) 2026 Lubos Dolezel
+ */
+
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_id.h>
+#include <sys/errno.h>
+
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+
+#include <stdbool.h>
+#include <sys/mman.h>
+#include <sys/queue.h>
+#include <sys/uio.h>
+#include <libsimple/lock.h>
+
+#define __PTHREAD_EXPOSE_INTERNALS__ 1
+#include <pthread/priority_private.h>
+#include <pthread/workqueue_private.h>
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/common/tsd.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+
+struct workloop_batch {
+	uint64_t id;
+	struct kevent_qos_s events[WORKQ_KEVENT_EVENT_BUFFER_LEN];
+};
+
+// libpthread reads the workloop ID immediately before the first event.
+_Static_assert(offsetof(struct workloop_batch, events) == sizeof(uint64_t), "workloop upcall layout");
+
+struct workloop {
+	LIST_ENTRY(workloop) entry;
+	struct kevent_qos_s request;
+	struct workloop_batch batch;
+	struct wq_kevent_data delivery;
+	uint32_t owner;
+	bool registered;
+	bool pending;
+	bool inflight;
+	bool detached;
+};
+
+static LIST_HEAD(workloop_list, workloop) workloops = LIST_HEAD_INITIALIZER(workloops);
+static libsimple_lock_t workloop_lock = LIBSIMPLE_LOCK_INITIALIZER;
+
+static void workloop_complete(struct wq_kevent_data* delivery);
+
+static struct workloop* workloop_find_locked(uint64_t id)
+{
+	struct workloop* loop;
+	LIST_FOREACH(loop, &workloops, entry) {
+		if (loop->batch.id == id)
+			return loop;
+	}
+	return NULL;
+}
+
+static struct workloop* workloop_create_locked(uint64_t id)
+{
+	struct workloop* loop = sys_mmap(NULL, sizeof(*loop), PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANON, -1, 0);
+	if ((uintptr_t)loop >= (uintptr_t)-4095)
+		return NULL;
+
+	loop->batch.id = id;
+	LIST_INSERT_HEAD(&workloops, loop, entry);
+	return loop;
+}
+
+static void workloop_remove_idle_locked(struct workloop* loop)
+{
+	if (!loop->registered && !loop->inflight && !loop->owner) {
+		LIST_REMOVE(loop, entry);
+		sys_munmap(loop, sizeof(*loop));
+	}
+}
+
+static int workloop_prepare_locked(struct workloop* loop)
+{
+	if (!loop->pending || loop->inflight || loop->owner)
+		return 0;
+
+	loop->batch.events[0] = loop->request;
+	loop->batch.events[0].flags |= EV_CLEAR;
+	loop->batch.events[0].data = 0;
+	loop->delivery = (struct wq_kevent_data) {
+		.events = loop->batch.events,
+		.nevents = 1,
+		.capacity = WORKQ_KEVENT_EVENT_BUFFER_LEN,
+		.completed = workloop_complete,
+	};
+	loop->pending = false;
+	loop->inflight = true;
+	return loop->request.qos;
+}
+
+static int workloop_debounce(struct workloop* loop, struct kevent_qos_s* change)
+{
+	uint64_t address = change->ext[EV_EXTIDX_WL_ADDR];
+	uint64_t value = 0;
+	int error = 0;
+
+	if (address) {
+		if (address > UINTPTR_MAX || address % sizeof(value))
+			return EINVAL;
+		struct iovec local = { &value, sizeof(value) };
+		struct iovec remote = { (void*)(uintptr_t)address, sizeof(value) };
+		if (LINUX_SYSCALL(__NR_process_vm_readv, LINUX_SYSCALL0(__NR_getpid),
+				&local, 1, &remote, 1, 0) != sizeof(value))
+			return EFAULT;
+
+		if ((value ^ change->ext[EV_EXTIDX_WL_VALUE]) & change->ext[EV_EXTIDX_WL_MASK])
+			error = ESTALE;
+		change->ext[EV_EXTIDX_WL_VALUE] = value;
+		if (!error && (change->fflags & NOTE_WL_DISCOVER_OWNER))
+			loop->owner = (uint32_t)value & ~3u;
+	}
+
+	uint32_t self = (uint32_t)(uintptr_t)_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_MACH_THREAD_SELF);
+	if ((change->fflags & NOTE_WL_END_OWNERSHIP) && loop->owner == (self & ~3u))
+		loop->owner = 0;
+
+	return error;
+}
+
+static int workloop_change_locked(struct workloop* loop, struct kevent_qos_s* change)
+{
+	if (change->filter != EVFILT_WORKLOOP ||
+			(change->fflags & NOTE_WL_COMMANDS_MASK) != NOTE_WL_THREAD_REQUEST)
+		return ENOTSUP;
+	if (change->ident != loop->batch.id ||
+			(change->fflags & ~(NOTE_WL_THREAD_REQUEST | NOTE_WL_UPDATES_MASK)))
+		return EINVAL;
+	if ((change->flags & EV_DELETE) &&
+			(change->fflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)))
+		return EINVAL;
+	if (!loop->registered && (!(change->flags & EV_ADD) || (change->flags & EV_DELETE)))
+		return ENOENT;
+
+	bool set_priority = !loop->registered || (change->fflags & NOTE_WL_UPDATE_QOS);
+	if (set_priority && !_pthread_priority_thread_qos(change->qos))
+		return ERANGE;
+
+	int error = workloop_debounce(loop, change);
+	if (error == ESTALE && (change->fflags & NOTE_WL_IGNORE_ESTALE))
+		return 0;
+	if (error)
+		return error;
+
+	if (change->flags & EV_DELETE) {
+		loop->registered = false;
+		loop->pending = false;
+		return 0;
+	}
+
+	int priority = loop->request.qos;
+	loop->request = *change;
+	if (!set_priority)
+		loop->request.qos = priority;
+	loop->registered = true;
+	loop->pending = !(change->flags & EV_DISABLE);
+	return 0;
+}
+
+static void workloop_complete(struct wq_kevent_data* delivery)
+{
+	struct workloop* loop = (void*)((char*)delivery - offsetof(struct workloop, delivery));
+	libsimple_lock_lock(&workloop_lock);
+	if (loop->detached) {
+		sys_munmap(loop, sizeof(*loop));
+		libsimple_lock_unlock(&workloop_lock);
+		return;
+	}
+	for (int i = 0; i < delivery->nevents; ++i)
+		workloop_change_locked(loop, &delivery->events[i]);
+	loop->inflight = false;
+	int priority = workloop_prepare_locked(loop);
+	workloop_remove_idle_locked(loop);
+	libsimple_lock_unlock(&workloop_lock);
+
+	if (priority)
+		workq_enqueue_workloop(&loop->delivery, priority);
+}
+
+void workloop_postfork_child(struct wq_kevent_data* current_delivery)
+{
+	libsimple_lock_init(&workloop_lock);
+	while (!LIST_EMPTY(&workloops)) {
+		struct workloop* loop = LIST_FIRST(&workloops);
+		LIST_REMOVE(loop, entry);
+		if (&loop->delivery == current_delivery) {
+			// A callback may still be using its event buffer in the child.
+			loop->detached = true;
+		} else {
+			sys_munmap(loop, sizeof(*loop));
+		}
+	}
+}
+
+long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchanges,
+	struct kevent_qos_s* eventlist, int nevents, void* data_out, size_t* data_available,
+	unsigned int flags)
+{
+	const unsigned int allowed = KEVENT_FLAG_IMMEDIATE | KEVENT_FLAG_ERROR_EVENTS |
+		KEVENT_FLAG_WORKLOOP | KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST |
+		KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST;
+	if (!id || id == UINT64_MAX || nchanges < 0 || nevents < 0 || (nchanges && !changelist) ||
+			(nevents && !eventlist) || !(flags & KEVENT_FLAG_WORKLOOP))
+		return -EINVAL;
+	if (flags & ~allowed || data_out || data_available)
+		return -ENOTSUP;
+
+	libsimple_lock_lock(&workloop_lock);
+	struct workloop* loop = workloop_find_locked(id);
+	bool scan = nevents && !(flags & KEVENT_FLAG_ERROR_EVENTS);
+	int result = 0;
+	if (loop && (flags & KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST)) {
+		result = -EEXIST;
+	} else if (scan && (!loop || workq_current_delivery() != &loop->delivery)) {
+		result = -EXDEV;
+	} else if (!loop && (flags & KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST)) {
+		result = -ENOENT;
+	} else if (scan && !(flags & KEVENT_FLAG_IMMEDIATE)) {
+		result = -ENOTSUP;
+	} else if (!loop && nchanges && !(loop = workloop_create_locked(id))) {
+		result = -ENOMEM;
+	}
+
+	int priority = 0;
+	if (result == 0 && loop) {
+		for (int i = 0; i < nchanges; ++i) {
+			struct kevent_qos_s change = changelist[i];
+			int error = workloop_change_locked(loop, &change);
+			if (!error && !(change.flags & EV_RECEIPT))
+				continue;
+			if (result == nevents) {
+				if (error)
+					result = -error;
+				break;
+			}
+			change.flags |= EV_ERROR;
+			change.data = error;
+			eventlist[result++] = change;
+		}
+
+		if (scan && result == 0 && loop->pending && !loop->owner) {
+			eventlist[0] = loop->request;
+			eventlist[0].flags |= EV_CLEAR;
+			eventlist[0].data = 0;
+			loop->pending = false;
+			result = 1;
+		}
+		priority = workloop_prepare_locked(loop);
+		workloop_remove_idle_locked(loop);
+	}
+	libsimple_lock_unlock(&workloop_lock);
+
+	if (priority)
+		workq_enqueue_workloop(&loop->delivery, priority);
+	return result;
+}
+
+#else
+
+long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchanges,
+	struct kevent_qos_s* eventlist, int nevents, void* data_out, size_t* data_available,
+	unsigned int flags)
+{
+	return -ENOSYS;
+}
+
+#endif
