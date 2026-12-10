@@ -259,6 +259,7 @@ set(syscall_sources
 	wrappers/unlink.c
 	wrappers/utimensat.c
 	wrappers/varargs_wrappers.S
+	wrappers/voucher_mach_msg.c
 	wrappers/work_interval.c
 
 	# wrappers/cancelable/fcntl-base.c
