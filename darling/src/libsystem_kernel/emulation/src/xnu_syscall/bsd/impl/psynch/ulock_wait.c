@@ -10,6 +10,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/pthread_canceled.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 struct timespec
 {
@@ -85,6 +86,19 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 	struct timespec ts;
 
 	(void)value2;
+
+	// ULF_DEADLINE: the timeout is an absolute deadline in mach_absolute_time units, not a
+	// delta in nanoseconds. Convert it once here, so that everything below (and the futex
+	// timeout) stays relative. A deadline that has already passed is reduced to the shortest
+	// wait rather than reported as a timeout straight away: the value comparison still has to
+	// happen, and futex(FUTEX_WAIT) makes it atomically with the decision to sleep.
+	if ((operation & XNU_ULF_DEADLINE) && timeout_ns != 0)
+	{
+		uint64_t now_ns = darling_monotonic_ns();
+		uint64_t deadline_ns = darling_mach_to_ns(timeout_ns);
+
+		timeout_ns = (deadline_ns > now_ns) ? (deadline_ns - now_ns) : 1;
+	}
 
 	if (timeout_ns > 0)
 	{
