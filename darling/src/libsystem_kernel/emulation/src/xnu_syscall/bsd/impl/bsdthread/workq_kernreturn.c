@@ -3,15 +3,18 @@
 #include <sys/errno.h>
 #include <stddef.h>
 #include <sys/queue.h>
+#include <sys/_types/_timespec.h>
 #include <libsimple/lock.h>
 #include <pthread/tsd_private.h>
 #include <darling/emulation/common/tsd.h>
 
 #define __PTHREAD_EXPOSE_INTERNALS__ 1
 #include <pthread/priority_private.h>
+#include <pthread/workqueue_syscalls.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_create.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/sysctl.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -45,11 +48,14 @@
  * get a thread even if every constrained worker is blocked), only by
  * WQ_MAX_THREADS running workers overall, the value macOS reports as
  * kern.wq_max_threads.
+ * The cooperative pool tracks active workers per QoS. It admits a worker
+ * when that QoS has no worker, or when the count at and above that QoS is
+ * below the process's available CPU count.
  *
  * Invariants, all protected by workq_lock:
  * - wq_running counts workers that have been given a request and have not
  *   returned it yet (including threads still being created for one);
- *   wq_running_constrained counts those whose request is constrained.
+ *   wq_running_constrained and wq_running_cooperative count their pools.
  *   They are incremented when a request is taken (take_request_locked) and
  *   decremented when the worker returns (WQOPS_THREAD_RETURN) or its thread
  *   could not be created.
@@ -75,42 +81,7 @@
 #define WQ_PARK_TIMEOUT		15
 
 
-#define WQOPS_QUEUE_ADD 1
-#define WQOPS_QUEUE_REMOVE 2
-#define WQOPS_THREAD_RETURN 4
-#define WQOPS_THREAD_SETCONC  8
-#define WQOPS_THREAD_KEVENT_RETURN 0x40
-#define WQOPS_QUEUE_NEWSPISUPP  0x10
-#define WQOPS_QUEUE_REQTHREADS  0x20
-#define WQOPS_QUEUE_REQTHREADS2    0x30
-#define WQOPS_SET_EVENT_MANAGER_PRIORITY 0x80
-#define WQOPS_SETUP_DISPATCH 0x400
-
-// Flags for the newly spawned thread:
-// WQ_FLAG_THREAD_NEWSPI
-// WQ_FLAG_THREAD_REUSE (0 if thread is newly spawned)
-// item is unused in "new SPI"
-
-#define WQ_FLAG_THREAD_PRIO_SCHED    0x00008000
-#define WQ_FLAG_THREAD_PRIO_QOS      0x00004000
-#define WQ_FLAG_THREAD_PRIO_MASK     0x00000fff
-
-#define WQ_FLAG_THREAD_OVERCOMMIT    0x00010000
-#define WQ_FLAG_THREAD_REUSE         0x00020000
-#define WQ_FLAG_THREAD_NEWSPI        0x00040000
-#define WQ_FLAG_THREAD_KEVENT        0x00080000
-#define WQ_FLAG_THREAD_EVENT_MANAGER 0x00100000
-#define WQ_FLAG_THREAD_TSD_BASE_SET  0x00200000
-#define WQ_FLAG_THREAD_WORKLOOP      0x00400000
-#define WQ_FLAG_THREAD_OUTSIDEQOS    0x00800000
-
 #define WORKQ_EXIT_THREAD_NKEVENT (-1)
-
-struct timespec
-{
-	long tv_sec;
-	long tv_nsec;
-};
 
 #ifndef VARIANT_DYLD
 
@@ -127,10 +98,20 @@ struct parked_thread
 static libsimple_lock_t workq_lock = LIBSIMPLE_LOCK_INITIALIZER;
 static TAILQ_HEAD(parked_head, parked_thread) workq_parked = TAILQ_HEAD_INITIALIZER(workq_parked);
 
-// Pending (not yet serviced) thread requests other than kevent deliveries,
-// counted per thread QoS (0-7) and overcommit bit: index qos * 2 + overcommit.
-#define WQ_BUCKETS 16
-static unsigned int wq_pending[WQ_BUCKETS];
+enum workq_pool {
+	WQ_POOL_OVERCOMMIT,
+	WQ_POOL_CONSTRAINED,
+	WQ_POOL_COOPERATIVE,
+	WQ_POOL_COUNT,
+};
+
+#define WQ_QOS_BUCKETS 8
+static unsigned int wq_pending[WQ_QOS_BUCKETS][WQ_POOL_COUNT];
+
+static const int wq_pool_flags[WQ_POOL_COUNT] = {
+	[WQ_POOL_OVERCOMMIT] = WQ_FLAG_THREAD_OVERCOMMIT,
+	[WQ_POOL_COOPERATIVE] = WQ_FLAG_THREAD_COOPERATIVE,
+};
 
 // Pending kevent deliveries, oldest first. Each wq_kevent_data belongs to a
 // thread blocked in kevent_qos() until its delivery has been returned.
@@ -139,6 +120,8 @@ static struct wq_kevent_data** wq_kevent_tail = &wq_kevent_head;
 
 static int wq_running = 0;
 static int wq_running_constrained = 0;
+static int wq_running_cooperative[WQ_QOS_BUCKETS];
+static int wq_cooperative_width = 1;
 
 static int priority_to_class(int prio);
 
@@ -172,23 +155,29 @@ static int extract_wq_flags(int priority) {
 	return flags;
 };
 
-static int bucket_of(int flags)
+static int qos_bucket(int flags)
 {
 	int qos = flags & WQ_FLAG_THREAD_PRIO_MASK;
-	if (qos > 7)
-		qos = 7;
-	return qos * 2 + ((flags & WQ_FLAG_THREAD_OVERCOMMIT) ? 1 : 0);
+	return qos < WQ_QOS_BUCKETS ? qos : WQ_QOS_BUCKETS - 1;
 }
 
-static int flags_of_bucket(int bucket)
+static enum workq_pool pool_of(int flags)
 {
-	return WQ_FLAG_THREAD_NEWSPI | WQ_FLAG_THREAD_PRIO_QOS | (bucket / 2)
-		| ((bucket & 1) ? WQ_FLAG_THREAD_OVERCOMMIT : 0);
+	if (flags & WQ_FLAG_THREAD_COOPERATIVE)
+		return WQ_POOL_COOPERATIVE;
+	if (flags & WQ_FLAG_THREAD_OVERCOMMIT)
+		return WQ_POOL_OVERCOMMIT;
+	return WQ_POOL_CONSTRAINED;
 }
 
-static bool is_constrained(int flags)
+// Update the limits when assigning, returning, or undoing an assignment.
+static void account_worker(int flags, int change)
 {
-	return !(flags & (WQ_FLAG_THREAD_OVERCOMMIT | WQ_FLAG_THREAD_KEVENT));
+	wq_running += change;
+	if (flags & WQ_FLAG_THREAD_COOPERATIVE)
+		wq_running_cooperative[qos_bucket(flags)] += change;
+	else if (!(flags & (WQ_FLAG_THREAD_OVERCOMMIT | WQ_FLAG_THREAD_KEVENT)))
+		wq_running_constrained += change;
 }
 
 // What a worker is to do next.
@@ -218,27 +207,30 @@ static bool take_request_locked(struct wq_assignment* out)
 
 		out->flags = ev->flags;
 		out->kevent = ev;
-		wq_running++;
+		account_worker(ev->flags, 1);
 		return true;
 	}
 
-	for (int bucket = WQ_BUCKETS - 1; bucket >= 0; bucket--)
+	int cooperative_at_or_above = 0;
+	for (int qos = WQ_QOS_BUCKETS - 1; qos >= 0; qos--)
 	{
-		int flags;
-
-		if (wq_pending[bucket] == 0)
+		enum workq_pool pool;
+		cooperative_at_or_above += wq_running_cooperative[qos];
+		if (wq_pending[qos][WQ_POOL_OVERCOMMIT] != 0)
+			pool = WQ_POOL_OVERCOMMIT;
+		else if (wq_pending[qos][WQ_POOL_CONSTRAINED] != 0 &&
+				wq_running_constrained < WQ_MAX_CONSTRAINED)
+			pool = WQ_POOL_CONSTRAINED;
+		else if (wq_pending[qos][WQ_POOL_COOPERATIVE] != 0 &&
+				(wq_running_cooperative[qos] == 0 || cooperative_at_or_above < wq_cooperative_width))
+			pool = WQ_POOL_COOPERATIVE;
+		else
 			continue;
 
-		flags = flags_of_bucket(bucket);
-		if (is_constrained(flags) && wq_running_constrained >= WQ_MAX_CONSTRAINED)
-			continue;
-
-		wq_pending[bucket]--;
-		out->flags = flags;
+		wq_pending[qos][pool]--;
+		out->flags = WQ_FLAG_THREAD_NEWSPI | WQ_FLAG_THREAD_PRIO_QOS | qos | wq_pool_flags[pool];
 		out->kevent = NULL;
-		wq_running++;
-		if (is_constrained(flags))
-			wq_running_constrained++;
+		account_worker(out->flags, 1);
 		return true;
 	}
 
@@ -249,9 +241,7 @@ static bool take_request_locked(struct wq_assignment* out)
 // the request goes back to the front of its queue. Called with workq_lock held.
 static void untake_request_locked(const struct wq_assignment* a)
 {
-	wq_running--;
-	if (is_constrained(a->flags))
-		wq_running_constrained--;
+	account_worker(a->flags, -1);
 
 	if (a->kevent != NULL)
 	{
@@ -261,7 +251,7 @@ static void untake_request_locked(const struct wq_assignment* a)
 		wq_kevent_head = a->kevent;
 	}
 	else
-		wq_pending[bucket_of(a->flags)]++;
+		wq_pending[qos_bucket(a->flags)][pool_of(a->flags)]++;
 }
 
 // Entry point of a newly created workqueue thread. For a kevent delivery,
@@ -336,20 +326,34 @@ void workq_postfork_child(void)
 
 	libsimple_lock_init(&workq_lock);
 	TAILQ_INIT(&workq_parked);
-	for (int i = 0; i < WQ_BUCKETS; i++)
-		wq_pending[i] = 0;
+	memset(wq_pending, 0, sizeof(wq_pending));
+	memset(wq_running_cooperative, 0, sizeof(wq_running_cooperative));
 	wq_kevent_head = NULL;
 	wq_kevent_tail = &wq_kevent_head;
 
 	// A worker that forked keeps running its request in the child and will
 	// return it there.
-	wq_running = (flags != 0) ? 1 : 0;
-	wq_running_constrained = (flags != 0 && is_constrained(flags)) ? 1 : 0;
+	wq_running = 0;
+	wq_running_constrained = 0;
+	if (flags != 0)
+		account_worker(flags, 1);
 }
 
 static long queue_requests(int flags, int count, struct wq_kevent_data* ev)
 {
+	int available_cpus = 0;
+	if (flags & WQ_FLAG_THREAD_COOPERATIVE)
+	{
+		unsigned long size = sizeof(available_cpus);
+		if (sys_sysctlbyname("hw.activecpu", sizeof("hw.activecpu") - 1,
+				&available_cpus, &size, NULL, 0) != 0 || available_cpus <= 0)
+			available_cpus = 1;
+	}
+
 	libsimple_lock_lock(&workq_lock);
+
+	if (available_cpus > 0)
+		wq_cooperative_width = available_cpus;
 
 	if (ev != NULL)
 	{
@@ -360,7 +364,7 @@ static long queue_requests(int flags, int count, struct wq_kevent_data* ev)
 	}
 	else
 	{
-		unsigned int* pending = &wq_pending[bucket_of(flags)];
+		unsigned int* pending = &wq_pending[qos_bucket(flags)][pool_of(flags)];
 
 		if (*pending > ~0u - (unsigned int) count)
 			*pending = ~0u;
@@ -437,9 +441,7 @@ static void __attribute__((noreturn)) worker_return(void)
 
 	libsimple_lock_lock(&workq_lock);
 
-	wq_running--;
-	if (is_constrained(my_flags))
-		wq_running_constrained--;
+	account_worker(my_flags, -1);
 
 	// Our slot is free. If a request was waiting for one, this thread
 	// services it without parking; the others can only be waiting for the
@@ -512,12 +514,23 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 		case WQOPS_SET_EVENT_MANAGER_PRIORITY:
 		case WQOPS_QUEUE_NEWSPISUPP:
 			return 0;
+		case WQOPS_QUEUE_REQTHREADS2:
+		{
+			// The cooperative request ABI admits one worker of a concrete QoS.
+			if (affinity <= 0 || affinity > UINT16_MAX ||
+					_pthread_priority_thread_qos(prio) == THREAD_QOS_UNSPECIFIED)
+				return -EINVAL;
+			if (affinity > 1)
+				return -ENOTSUP;
+			if (prio & _PTHREAD_PRIORITY_OVERCOMMIT_FLAG)
+				return -EINVAL;
+			return queue_requests(extract_wq_flags(prio) | WQ_FLAG_THREAD_COOPERATIVE, affinity, NULL);
+		}
 		case WQOPS_QUEUE_REQTHREAD_FOR_KEVENT:
 		{
 			wq_event = (struct wq_kevent_data*) item;
 			affinity = 1;
 		}
-		case WQOPS_QUEUE_REQTHREADS2: // with prop bucket
 		case WQOPS_QUEUE_REQTHREADS:
 		{
 			// affinity contains thread count
