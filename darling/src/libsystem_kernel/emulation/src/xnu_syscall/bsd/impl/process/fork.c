@@ -42,6 +42,7 @@ long sys_fork(void)
 	// The child may check in after this process has died, when the kernel already reports the container's
 	// reaper as its parent, so it names the process that forked it itself.
 	int forker_pid = (int)LINUX_SYSCALL0(__NR_getpid);
+	int forker_tid = (int)LINUX_SYSCALL0(__NR_gettid);
 
 	psynch_inproc_prefork(&psynch_sigmask);
 
@@ -78,7 +79,7 @@ long sys_fork(void)
 		guard_table_postfork_child();
 		nofile_limit_postfork_child();
 		bpf_device_postfork_child();
-		workq_postfork_child();
+		workq_postfork_child(forker_tid);
 #if defined(TEST) || !defined(VARIANT_DYLD)
 		extern void vchroot_icase_postfork_child(void);
 		vchroot_icase_postfork_child();

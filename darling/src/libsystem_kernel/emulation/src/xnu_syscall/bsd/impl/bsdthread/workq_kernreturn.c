@@ -320,7 +320,7 @@ static void service_requests_locked(void)
 // Resets the workqueue in the child of fork(): only the forking thread exists
 // there, so nobody is parked and nothing else runs. Pending requests belonged
 // to the parent.
-void workq_postfork_child(void)
+void workq_postfork_child(int forker_tid)
 {
 	int flags = (int) (uintptr_t) _pthread_getspecific_direct(__PTK_DARLING_WORKQ_FLAGS);
 
@@ -331,7 +331,7 @@ void workq_postfork_child(void)
 	wq_kevent_head = NULL;
 	wq_kevent_tail = &wq_kevent_head;
 #ifndef __ppc__
-	workloop_postfork_child(workq_current_delivery());
+	workloop_postfork_child(workq_current_delivery(), forker_tid);
 #endif
 
 	// A worker that forked keeps running its request in the child and will
@@ -510,7 +510,7 @@ static void __attribute__((noreturn)) worker_return(void)
 
 #else // VARIANT_DYLD
 
-void workq_postfork_child(void)
+void workq_postfork_child(int forker_tid)
 {
 }
 
