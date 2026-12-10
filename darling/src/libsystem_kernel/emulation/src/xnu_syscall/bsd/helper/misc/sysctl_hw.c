@@ -15,6 +15,7 @@
 #include <darling/emulation/common/string.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
@@ -193,9 +194,12 @@ static const struct known_sysctl sysctls_hw_optional[] = {
 	{ .oid = -1 }
 };
 #elif defined(__aarch64__)
-/* AT_HWCAP and AT_HWCAP2 from /proc/self/auxv, read once. */
-static int read_hwcaps(unsigned long long caps[2])
+/* On native ARM64, read AT_HWCAP and AT_HWCAP2 from /proc/self/auxv once. */
+static int read_hwcaps(uint64_t caps[2])
 {
+	if (__darling_guest_arm64_hwcaps(caps))
+		return 1;
+
 	/* 0: not read yet, 1: read, -1: unavailable. Threads that find it not
 	 * read yet each read the file; they all get the same values, and the
 	 * release store publishes the values together with the state. */
@@ -250,7 +254,7 @@ static int read_hwcaps(unsigned long long caps[2])
 
 static int hwcap_feature(int bit)
 {
-	unsigned long long caps[2];
+	uint64_t caps[2];
 
 	if (bit == HWCAP_ALWAYS)
 		return 1;

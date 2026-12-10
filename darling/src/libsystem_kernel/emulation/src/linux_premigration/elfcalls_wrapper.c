@@ -49,6 +49,22 @@ long native_sysconf(int name)
 	return -1;
 }
 
+#if defined(__aarch64__)
+bool __darling_guest_arm64_hwcaps(uint64_t caps[2])
+{
+#if defined(DARLING_ELFCALLS_HAS_ARM64_GUEST_HWCAP)
+	if (!ELFCALLS_HAS_FIELD(arm64_guest_hwcap) || !_elfcalls->arm64_guest_hwcap)
+		return false;
+	caps[0] = ELFCALL(_elfcalls, arm64_guest_hwcap)(0);
+	caps[1] = ELFCALL(_elfcalls, arm64_guest_hwcap)(1);
+	return true;
+#else
+	(void)caps;
+	return false;
+#endif
+}
+#endif
+
 int native_fork(void)
 {
 #if defined(__aarch64__)
