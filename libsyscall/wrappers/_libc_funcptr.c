@@ -276,7 +276,6 @@ __libkernel_voucher_init(_libkernel_voucher_functions_t fns)
 	return KERN_SUCCESS;
 }
 
-#ifndef DARLING
 boolean_t
 voucher_mach_msg_set(mach_msg_header_t *msg)
 {
@@ -290,7 +289,7 @@ void
 voucher_mach_msg_clear(mach_msg_header_t *msg)
 {
 	if (_libkernel_voucher_functions->voucher_mach_msg_clear) {
-		return _libkernel_voucher_functions->voucher_mach_msg_clear(msg);
+		_libkernel_voucher_functions->voucher_mach_msg_clear(msg);
 	}
 }
 
@@ -310,4 +309,3 @@ voucher_mach_msg_revert(voucher_mach_msg_state_t state)
 		return _libkernel_voucher_functions->voucher_mach_msg_revert(state);
 	}
 }
-#endif
