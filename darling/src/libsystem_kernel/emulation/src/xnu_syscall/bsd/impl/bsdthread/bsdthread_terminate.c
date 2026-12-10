@@ -6,7 +6,6 @@
 
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include <darling/emulation/common/base.h>
-#include <darling/emulation/linux_premigration/resources/dserver-rpc-ring.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
@@ -27,7 +26,6 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
 		int join_sem)
 {
 #ifndef VARIANT_DYLD
-	dserver_ring_thread_exit();
 #ifdef BSDTHREAD_WRAP_LINUX_PTHREAD
 	// Implemented in libdyld
 	extern int __darling_thread_terminate(void* stackaddr,
