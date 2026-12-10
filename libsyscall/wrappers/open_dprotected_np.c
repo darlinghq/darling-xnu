@@ -24,8 +24,27 @@
 #include <sys/types.h>
 #include <stdarg.h>
 #include <sys/fcntl.h>
+#include <sys/errno.h>
+#include <sys/content_protection.h>
 
 int __open_dprotected_np(const char* path, int flags, int class, int dpflags, int mode);
+#ifdef DARLING
+int __openat_dprotected_np(int fd, const char* path, int flags, int class, int dpflags, int mode, int authfd);
+
+int
+openat_authenticated_np(int fd, const char* path, int flags, int authfd)
+{
+	if (flags & O_CREAT) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (authfd < AUTH_OPEN_NOAUTHFD) {
+		errno = EBADF;
+		return -1;
+	}
+	return __openat_dprotected_np(fd, path, flags, PROTECTION_CLASS_DEFAULT, O_DP_AUTHENTICATE, 0, authfd);
+}
+#endif
 
 int
 open_dprotected_np(const char *path, int flags, int class, int dpflags, ...)

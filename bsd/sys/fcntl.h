@@ -206,6 +206,9 @@
 #if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
 #define O_DP_GETRAWENCRYPTED    0x0001
 #define O_DP_GETRAWUNENCRYPTED  0x0002
+#define O_DP_AUTHENTICATE       0x0004
+#define AUTH_OPEN_NOAUTHFD      -1
+int openat_authenticated_np(int, const char*, int, int);
 #endif
 
 
