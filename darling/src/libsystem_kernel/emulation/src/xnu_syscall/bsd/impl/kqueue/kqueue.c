@@ -12,6 +12,11 @@ void kqueue_closed_fd(int fd)
 {
 }
 
+__attribute__((weak, visibility("default")))
+void kqueue_atfork(void)
+{
+}
+
 #include <stddef.h>
 #include <sys/errno.h>
 
