@@ -59,6 +59,44 @@ static void answer_udp(int fd, uint32_t expected_family)
     check(send(fd, bytes, length, 0) == length, "return UDP packet to TUN");
 }
 
+static void test_channel_options(int fd)
+{
+    socklen_t length;
+    uint8_t id[16];
+    int enabled;
+    length = sizeof enabled;
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, &length) == 0 && enabled == 0,
+        "channels are initially disabled");
+    length = sizeof id;
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_GET_CHANNEL_UUID, id, &length) == -1 && errno == ENXIO,
+        "a disabled channel has no UUID");
+    enabled = 1;
+    check(setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, 1) == -1 && errno == EMSGSIZE,
+        "enable requires a whole integer");
+    check(setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, sizeof enabled) == 0,
+        "enable the channel as an authorized process");
+    length = sizeof enabled;
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, &length) == 0 && enabled == 1,
+        "observe the enabled channel");
+    length = 1;
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_GET_CHANNEL_UUID, id, &length) == -1 && errno == EMSGSIZE,
+        "UUID requires all sixteen bytes");
+    length = sizeof id;
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_GET_CHANNEL_UUID, id, &length) == 0 &&
+        (id[6] & 0xf0) == 0x40 && (id[8] & 0xc0) == 0x80,
+        "read the registered channel UUID");
+    check(setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, sizeof enabled) == -1 && errno == EEXIST,
+        "an enabled channel cannot be registered twice");
+    enabled = 0;
+    check(setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, sizeof enabled) == 0,
+        "disable and revoke the channel");
+    length = sizeof id;
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_GET_CHANNEL_UUID, id, &length) == -1 && errno == ENXIO,
+        "the revoked UUID is unavailable");
+    puts("UTUN channel options changed and reported real daemon state");
+
+}
+
 int main(int argc, char **argv)
 {
     check(argc == 2, "expected denied or packets argument");
@@ -78,8 +116,12 @@ int main(int argc, char **argv)
 
     uint8_t id[16];
     length = sizeof id;
-    check(getsockopt(fd, SYSPROTO_CONTROL, 18, id, &length) == -1 && errno == EINVAL,
+    check(getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_GET_CHANNEL_UUID, id, &length) == -1 && errno == EINVAL,
         "an unconnected control has no channel UUID");
+
+    int enabled = 1;
+    check(setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_ENABLE_CHANNEL, &enabled, sizeof enabled) == -1 && errno == EINVAL,
+        "an unconnected control cannot enable a channel");
 
     struct sockaddr_ctl address = {0};
     address.sc_len = sizeof address;
@@ -96,6 +138,7 @@ int main(int argc, char **argv)
 
     check(strcmp(argv[1], "packets") == 0, "unknown test mode");
     check(result == 0, "connect UTUN in private namespace");
+    test_channel_options(fd);
     check(connect(fd, (const struct sockaddr *)&address, sizeof address) == -1 && errno == EISCONN,
         "a descriptor can connect only once");
 
