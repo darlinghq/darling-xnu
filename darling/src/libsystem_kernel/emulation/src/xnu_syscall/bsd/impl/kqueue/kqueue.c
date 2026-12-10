@@ -1,5 +1,17 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 
+// The static dyld and PPC variants do not include libkqueue.
+__attribute__((weak, visibility("default")))
+int kqueue_close(int fd)
+{
+	return 0;
+}
+
+__attribute__((weak, visibility("default")))
+void kqueue_closed_fd(int fd)
+{
+}
+
 #include <stddef.h>
 #include <sys/errno.h>
 
