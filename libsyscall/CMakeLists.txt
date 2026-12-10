@@ -248,6 +248,7 @@ set(syscall_sources
 	wrappers/setpriority.c
 	wrappers/sfi.c
 	# wrappers/sigsuspend-base.c
+	wrappers/skywalk/channel_attributes.c
 	wrappers/stackshot.c
 	wrappers/statfs_ext.c
 	wrappers/system-version-compat.c
