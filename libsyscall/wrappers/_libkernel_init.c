@@ -77,6 +77,18 @@ _libkernel_functions_t _libkernel_functions;
 
 
 #ifdef DARLING
+__attribute__((visibility("hidden")))
+_darling_libkernel_functions_t _darling_libkernel_functions;
+
+void
+__darling_libkernel_init(_libkernel_functions_t fns,
+    _darling_libkernel_functions_t darling_fns, const char *envp[],
+    const char *apple[], const struct ProgramVars *vars)
+{
+	_darling_libkernel_functions = darling_fns;
+	__libkernel_init(fns, envp, apple, vars);
+}
+
 // reads the kill switch of in-process psynch (emulation/.../psynch/psynch_inproc.c)
 extern void psynch_inproc_init(const char* envp[]);
 // reads the kill switch of in-process Mach messaging (emulation/.../mach/impl/mach_sq.c)

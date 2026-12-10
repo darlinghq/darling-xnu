@@ -28,7 +28,6 @@ extern int sys_kill(int, int);
 extern int sys_getrlimit(int, struct rlimit*);
 extern int sys_dup2(int, int);
 extern int sys_fcntl(int, int, int);
-extern _libkernel_functions_t _libkernel_functions;
 
 VISIBLE
 struct elf_calls* _elfcalls;
@@ -63,7 +62,8 @@ void mach_driver_init(const char** applep)
 	}
 #endif
 
-#ifdef VARIANT_DYLD
+	// mldr supplies the interface in the Apple vector for both initializers.
+	// Apple libSystem does not register Darling's dyld callbacks.
 	if (applep != NULL)
 	{
 		int i;
@@ -79,17 +79,17 @@ void mach_driver_init(const char** applep)
 			}
 		}
 	}
-#else
-	// ask for elfcalls already set up by dyld
+#ifndef VARIANT_DYLD
+	// Retain the registered loader callback for native Darling libSystem.
 	void* (*p2)(void) = NULL;
-	if (_libkernel_functions && _libkernel_functions->dyld_func_lookup) {
-		_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls", (void**)&p2);
+	if (!_elfcalls && _darling_libkernel_functions && _darling_libkernel_functions->dyld_func_lookup) {
+		_darling_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls", (void**)&p2);
 		if (p2) {
 			_elfcalls = p2();
 #if defined(__aarch64__)
 			size_t (*get_size)(void) = NULL;
 			_elfcalls_size = 0;
-			_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls_size", (void**)&get_size);
+			_darling_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls_size", (void**)&get_size);
 			if (_elfcalls && get_size)
 				_elfcalls_size = get_size();
 #endif
@@ -103,8 +103,8 @@ void mach_driver_init(const char** applep)
 		// table; otherwise the main thread falls back to the shared zero TSD page, and libpthread
 		// adopts a pthread structure with thread_id 0 (breaking mutex ownership checks).
 		void* (*dyld_get_tsd_base)(void) = NULL;
-		if (_libkernel_functions && _libkernel_functions->dyld_func_lookup)
-			_libkernel_functions->dyld_func_lookup("__dyld_get_tsd_base", (void**)&dyld_get_tsd_base);
+		if (_darling_libkernel_functions && _darling_libkernel_functions->dyld_func_lookup)
+			_darling_libkernel_functions->dyld_func_lookup("__dyld_get_tsd_base", (void**)&dyld_get_tsd_base);
 		if (dyld_get_tsd_base && !sys_thread_has_tsd_base()) {
 			void* base = dyld_get_tsd_base();
 			if (base != NULL)
