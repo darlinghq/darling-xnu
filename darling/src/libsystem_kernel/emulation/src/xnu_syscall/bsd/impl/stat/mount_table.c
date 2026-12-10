@@ -26,11 +26,13 @@ extern void* memchr(const void* s, int c, __SIZE_TYPE__ n);
 #define LINUX_POLLERR 0x008
 #define LINUX_POLLNVAL 0x020
 
+LINUX_ABI_BEGIN
 struct linux_pollfd {
 	int fd;
 	short events;
 	short revents;
 };
+LINUX_ABI_END
 
 //
 // statfs() and fstatfs() look up the mount containing a path in /proc/self/mounts.

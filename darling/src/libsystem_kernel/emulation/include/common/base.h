@@ -3,6 +3,8 @@
 
 #define VISIBLE __attribute__ ((visibility ("default")))
 
+#include <darling/emulation/common/linux_abi.h>
+
 #ifdef __cplusplus
 #define CPP_EXTERN_BEGIN extern "C" {
 #define CPP_EXTERN_END }
@@ -27,6 +29,19 @@
 
 long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr);
 
+// The arguments of the i386 kernel's socketcall(), which takes them as an array in memory
+LINUX_ABI_BEGIN
+struct linux_socketcall_args
+{
+	long args[6];
+};
+LINUX_ABI_END
+
+#define LINUX_SOCKETCALL(call, ...) \
+	LINUX_SYSCALL(__NR_socketcall, call, ((struct linux_socketcall_args) { { __VA_ARGS__ } }).args)
+#define LINUX_SOCKETCALL_C(c, call, ...) \
+	LINUX_SYSCALL_C(c, __NR_socketcall, call, ((struct linux_socketcall_args) { { __VA_ARGS__ } }).args)
+
 #ifndef BUILDING_BASE_C
 
 CPP_EXTERN_BEGIN
@@ -38,6 +53,9 @@ CPP_EXTERN_END
 
 #if defined(__x86_64__) || defined(__aarch64__)
 #	define LL_ARG(x) (x)
+#elif defined(__ppc__)
+	// the i386 Linux ABI: the low word first
+#	define LL_ARG(x) (long)(unsigned long long)(x), (long)((unsigned long long)(x) >> 32)
 #else
 #	define LL_ARG(x) ((union { long long ll; long l[2]; }){ .ll = x }).l[0], \
 			((union { long long ll; long l[2]; }){ .ll = x }).l[1]

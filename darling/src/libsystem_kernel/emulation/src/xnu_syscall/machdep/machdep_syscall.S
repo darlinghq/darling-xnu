@@ -87,6 +87,15 @@ __darling_machdep_syscall:
 	bl   ___unknown_syscall_machdep
 	b    .std_ret
 
+#elif defined(__ppc__)
+
+#include <darling/emulation/xnu_syscall/ppc_dispatch.h>
+
+__darling_machdep_syscall:
+	PPC_DISPATCH(___machdep_syscall_table, 10, ___unknown_syscall_machdep)
+
+	PPC_DISPATCH_TABLE_POINTER(___machdep_syscall_table)
+
 #else
 #	error Missing assembly
 #endif

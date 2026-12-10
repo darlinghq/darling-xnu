@@ -19,4 +19,12 @@ _sig_restorer:
 _sig_restorer:
 	mov x8, #139
 	svc #0
+
+#elif defined(__ppc__)
+
+// rt_sigreturn of the i386 Linux ABI, through the ppc backend's Darling-private system call
+.align 2
+_sig_restorer:
+	li r0, 173
+	.long 0x44000022
 #endif

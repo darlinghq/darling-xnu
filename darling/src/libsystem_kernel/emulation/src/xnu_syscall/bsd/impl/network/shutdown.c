@@ -11,8 +11,7 @@ long sys_shutdown(int fd, int how)
 	int ret;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SHUTDOWN,
-			((long[6]) { fd, how }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_SHUTDOWN, fd, how);
 #else
 	ret = LINUX_SYSCALL(__NR_shutdown, fd, how);
 #endif

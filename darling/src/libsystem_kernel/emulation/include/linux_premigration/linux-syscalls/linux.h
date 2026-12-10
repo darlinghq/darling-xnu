@@ -1,7 +1,7 @@
 #ifndef _ASM_GENERAL_UNISTD_H
 #define _ASM_GENERAL_UNISTD_H
 
-# ifdef __i386__
+# if defined(__i386__) || defined(__ppc__)
 //  # include <asm/unistd_32.h>
     # include "linux-x86.h"
 # elif defined(__x86_64__)

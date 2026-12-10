@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_NETWORK_IFREQ_H
 #define DARLING_CONVERSION_NETWORK_IFREQ_H
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 #include <net/if.h>
 
 #define LINUX_SIOCGIFCONF 0x8912
@@ -12,11 +15,14 @@
 
 #define MAC_LENGTH 6
 
+LINUX_ABI_BEGIN
 struct linux_sockaddr {
 	unsigned short sa_family;
 	char sa_data[14];
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_ifmap {
 	unsigned long mem_start;
 	unsigned long mem_end;
@@ -25,7 +31,9 @@ struct linux_ifmap {
 	unsigned char dma;
 	unsigned char port;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_ifreq {
 	char lifr_name[LINUX_IFNAMSIZ];
 	union {
@@ -41,20 +49,23 @@ struct linux_ifreq {
 		struct linux_ifmap lifr_map;
 		char lifr_slave[LINUX_IFNAMSIZ];
 		char lifr_newname[LINUX_IFNAMSIZ];
-		char* lifr_data;
+		LINUX_PTR(char*) lifr_data;
 	};
 };
+LINUX_ABI_END
 
 #define LINUX_SIOCGIFMTU 0x8921
 #define LINUX_SIOCGIFINDEX 0x8933
 
+LINUX_ABI_BEGIN
 struct linux_ifconf {
 	int lifc_len;
 	union {
-		char* lifc_buf;
-		struct linux_ifreq* lifc_req;
+		LINUX_PTR(char*) lifc_buf;
+		LINUX_PTR(struct linux_ifreq*) lifc_req;
 	};
 };
+LINUX_ABI_END
 
 static inline unsigned int if_flags_linux_to_bsd(unsigned short flags)
 {

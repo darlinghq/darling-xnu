@@ -43,7 +43,15 @@ static int sicode_linux_to_bsd(int linux_signum, int code)
 			switch (code)
 			{
 				case LINUX_ILL_ILLOPC: return ILL_ILLOPC;
+#if defined(__x86_64__) || defined(__i386__)
+				// QUIRK: an undefined opcode (ud2) gives ILL_ILLOPC, where the Linux kernel reports
+				// ILL_ILLOPN for every x86 #UD. Evidence: black-box observation, tier 2: macOS 10.14.4
+				// and 26.7.3 (x86_64) report SIGILL with si_code ILL_ILLOPC and si_addr at the ud2.
+				// Test: siginfo-code.c, test_ud2().
+				case LINUX_ILL_ILLOPN: return ILL_ILLOPC;
+#else
 				case LINUX_ILL_ILLOPN: return ILL_ILLOPN;
+#endif
 				case LINUX_ILL_ILLADR: return ILL_ILLADR;
 				case LINUX_ILL_ILLTRP: return ILL_ILLTRP;
 				case LINUX_ILL_PRVOPC: return ILL_PRVOPC;
@@ -80,6 +88,82 @@ static int sicode_linux_to_bsd(int linux_signum, int code)
 	return 0;
 }
 
+// Whether a signal with this Linux si_code reports a fault: the address of the access or instruction is in
+// si_addr, and there is no sender.
+static int is_fault(int linux_signum, int code)
+{
+	if (code <= 0 || code == LINUX_SI_KERNEL)
+		return 0;
+	return linux_signum == LINUX_SIGILL || linux_signum == LINUX_SIGFPE || linux_signum == LINUX_SIGSEGV
+		|| linux_signum == LINUX_SIGBUS || linux_signum == LINUX_SIGTRAP;
+}
+
+// The siginfo a Darwin handler gets for one the Linux kernel delivered. The Linux siginfo is a union whose
+// layout depends on the signal and si_code (asm-generic/siginfo.h): only the fields of that layout are read.
+static void siginfo_linux_to_bsd(int linux_signum, const struct linux_siginfo* info, const struct linux_ucontext* lc,
+	struct bsd_siginfo* binfo)
+{
+	const int code = info->si_code;
+
+	memset(binfo, 0, sizeof(*binfo));
+	binfo->si_signo = signum_linux_to_bsd(info->si_signo);
+	binfo->si_errno = errno_linux_to_bsd(info->si_errno);
+	binfo->si_code = sicode_linux_to_bsd(linux_signum, code);
+
+	if (is_fault(linux_signum, code))
+	{
+		binfo->si_addr = (void*) info->si_addr;
+	}
+	else if (linux_signum == LINUX_SIGCHLD && code > 0 && code != LINUX_SI_KERNEL)
+	{
+		binfo->si_pid = info->si_pid;
+		binfo->si_uid = info->si_uid;
+		// the exit status for CLD_EXITED, otherwise the signal that killed, stopped or continued the child
+		binfo->si_status = (code == CLD_EXITED) ? info->si_status : signum_linux_to_bsd(info->si_status);
+	}
+	else if (linux_signum == LINUX_SIGIO && code > 0 && code != LINUX_SI_KERNEL)
+	{
+		// si_band is the first member of this layout, where si_addr is in the others
+		binfo->si_band = (long) info->si_addr;
+	}
+#if defined(__x86_64__) || defined(__i386__)
+	else if (linux_signum == LINUX_SIGTRAP && code == LINUX_SI_KERNEL)
+	{
+		// QUIRK: a breakpoint instruction (int3) gives SIGTRAP with si_code TRAP_BRKPT and si_addr the address
+		// after it, where the Linux kernel reports SI_KERNEL and no address. Evidence: black-box observation,
+		// tier 2: macOS 10.14.4 and 26.7.3 (x86_64). Test: siginfo-code.c, test_int3().
+		binfo->si_code = TRAP_BRKPT;
+		if (lc != NULL)
+		{
+#if defined(__x86_64__)
+			binfo->si_addr = (void*) (unsigned long) lc->uc_mcontext.gregs.rip;
+#else
+			binfo->si_addr = (void*) (unsigned long) lc->uc_mcontext.gregs.eip;
+#endif
+		}
+	}
+#endif
+	else
+	{
+		// sent by a process (kill, tgkill, sigqueue) or by the kernel (timers, SI_KERNEL)
+		if (code != LINUX_SI_KERNEL && code != LINUX_SI_TIMER)
+		{
+			binfo->si_pid = info->si_pid;
+			binfo->si_uid = info->si_uid;
+		}
+		if (code < 0 && code != LINUX_SI_TKILL)
+			binfo->si_val_ptr = (void*) info->si_value;
+		// QUIRK: a signal that a process or a timer sends carries its own number in si_status; one the kernel
+		// raises for a fault without a fault code (a privileged instruction) carries 0. Evidence: black-box
+		// observation, tier 2: macOS 10.14.4 and 26.7.3 (x86_64) report si_status 30 for kill(), raise() and
+		// pthread_kill() of SIGUSR1, 14 for setitimer() and alarm(), and 0 for the SIGSEGV of hlt.
+		// Test: siginfo-code.c, test_kill() and test_itimer().
+		if (!(code == LINUX_SI_KERNEL && (linux_signum == LINUX_SIGILL || linux_signum == LINUX_SIGFPE
+				|| linux_signum == LINUX_SIGSEGV || linux_signum == LINUX_SIGBUS || linux_signum == LINUX_SIGTRAP)))
+			binfo->si_status = signum_linux_to_bsd(linux_signum);
+	}
+}
+
 void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ctxt)
 {
 	int bsd_signum;
@@ -90,35 +174,22 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ct
 	bsd_signum = signum_linux_to_bsd(linux_signum);
 
 	if (info)
-	{
-		memset(&binfo, 0, sizeof(binfo));
-		binfo.si_signo = signum_linux_to_bsd(info->si_signo);
-		binfo.si_errno = errno_linux_to_bsd(info->si_errno);
-		binfo.si_code = sicode_linux_to_bsd(linux_signum, info->si_code);
-		binfo.si_pid = info->si_pid;
-		binfo.si_uid = info->si_uid;
-		binfo.si_addr = info->si_addr;
-		binfo.si_val_ptr = (void*) info->si_value;
-		
-		// TODO: The following exist on Linux, but it's a mess to extract them
-		binfo.si_status = 0;
-		binfo.si_band = 0;
-	}
-	
+		siginfo_linux_to_bsd(linux_signum, info, lc, &binfo);
+
 	if (lc != NULL)
 	{
 		ucontext_linux_to_bsd(lc, &bc, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
-#if !defined(__aarch64__) && !defined(__arm64__)
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__ppc__)
 		// On x86 the Linux context has no fault address; the exception state
 		// carries the address of the faulting access, as siginfo does.
 		if (info && (linux_signum == LINUX_SIGSEGV || linux_signum == LINUX_SIGBUS))
 			bc.uc_mcontext->es.faultvaddr = (unsigned long)info->si_addr;
 #endif
-		if (lc->uc_link != NULL)
+		if (lc->uc_link != 0)
 		{
 			struct bsd_ucontext* bc_link = (struct bsd_ucontext*) __builtin_alloca(sizeof(struct bsd_ucontext));
 			
-			ucontext_linux_to_bsd(lc->uc_link, bc_link, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
+			ucontext_linux_to_bsd((const struct linux_ucontext*) lc->uc_link, bc_link, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
 			
 			bc.uc_link = bc_link;
 			bc_link->uc_link = NULL;
@@ -155,14 +226,20 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
 	bc->uc_mcsize = sizeof(struct bsd_mcontext);
 	bc->uc_mcontext = bm;
 	
-	sigset_linux_to_bsd(&lc->uc_sigmask, &bc->uc_sigmask);
+	const linux_sigset_t uc_sigmask = lc->uc_sigmask;
+	sigset_linux_to_bsd(&uc_sigmask, &bc->uc_sigmask);
 	
 	bc->uc_stack.ss_flags = ((lc->uc_stack.ss_flags & LINUX_SS_ONSTACK) ? BSD_SS_ONSTACK : 0)
 		| ((lc->uc_stack.ss_flags & LINUX_SS_DISABLE) ? BSD_SS_DISABLE : 0);
 	bc->uc_stack.ss_size = lc->uc_stack.ss_size;
-	bc->uc_stack.ss_sp = lc->uc_stack.ss_sp;
+	bc->uc_stack.ss_sp = (void*) lc->uc_stack.ss_sp;
 	
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(__ppc__)
+	// the backend's frame holds the Darwin states already (sigaction.h)
+	memcpy(&bm->es, &lc->uc_mcontext.es, sizeof(bm->es));
+	memcpy(&bm->ss, &lc->uc_mcontext.gregs, sizeof(bm->ss));
+	memcpy(&bm->fs, &lc->uc_mcontext.fs, sizeof(bm->fs));
+#elif defined(__aarch64__) || defined(__arm64__)
 	bm->es.faultvaddr = lc->uc_mcontext.gregs.fault_address;
 	bm->es.err = 0;
 	bm->es.trapno = 0;
@@ -250,7 +327,10 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
 
 static void mcontext_bsd_to_linux(const struct bsd_mcontext* bm, struct linux_mcontext* lm)
 {
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(__ppc__)
+	memcpy(&lm->gregs, &bm->ss, sizeof(lm->gregs));
+	memcpy(&lm->fs, &bm->fs, sizeof(lm->fs));
+#elif defined(__aarch64__) || defined(__arm64__)
 	for (int i = 0; i < 29; i++)
 		lm->gregs.regs[i] = bm->ss.x[i];
 	lm->gregs.regs[29] = bm->ss.fp;

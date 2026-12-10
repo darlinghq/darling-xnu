@@ -770,17 +770,15 @@ set(syscall_sources
 # stubs and the wrappers that need no MIG interface (the MIG interfaces and the Mach traps have no
 # ppc version yet), and is compiled with GCC, so the flags are handed up as options.
 if (DARLING_PPC)
-	set(libsyscall_ppc_sources ${syscall_sources} ${syscall_dynamic_sources})
-	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	set(libsyscall_ppc_sources ${syscall_sources})
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
 	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
-	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time), the kdebug trace
-	# and the function pointer table of libc (_libc_funcptr.c)
+	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
 	list(REMOVE_ITEM libsyscall_ppc_sources
 		bsdsyscalls/___kdebug_trace_string.S
 		bsdsyscalls/___ptrace.S
 		bsdsyscalls/custom.S
 		wrappers/__commpage_gettimeofday.c
-		wrappers/_libc_funcptr.c
 		wrappers/kdebug_trace.c
 		wrappers/mach_approximate_time.c
 		wrappers/mach_boottime.c
@@ -792,18 +790,30 @@ if (DARLING_PPC)
 	endforeach ()
 	list(APPEND libsyscall_ppc_abs_sources ${syscall_mig_sources_ppc})
 	set(libsyscall_ppc_sources "${libsyscall_ppc_abs_sources}" PARENT_SCOPE)
+	# What only the dylib has, as libsyscall_dynamic in the other slices: the libc function table and the start up
+	set(libsyscall_ppc_dynamic_sources "")
+	foreach (source IN LISTS syscall_dynamic_sources)
+		list(APPEND libsyscall_ppc_dynamic_sources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+	endforeach ()
+	set(libsyscall_ppc_dynamic_sources "${libsyscall_ppc_dynamic_sources}" PARENT_SCOPE)
 	set(libsyscall_ppc_options
 		-D__DARWIN_UNIX03 -DPRIVATE=1 -D__DARWIN_C_LEVEL=20150101 "-D__XNU_PRIVATE_EXTERN="
 		-DIOKIT_ALL_IPC=1 -DIOKIT=1
+		# the MIG stubs convert the data of messages in the other byte order (cmake/mig.cmake generates them with -n)
+		-D__NDR_convert__=1
 		-include "${CMAKE_CURRENT_SOURCE_DIR}/nolegacy.h"
-		-I${CMAKE_CURRENT_SOURCE_DIR}/wrappers -I${CMAKE_CURRENT_SOURCE_DIR}/mach
-		-I${CMAKE_CURRENT_SOURCE_DIR}/os -I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/libproc
-		-I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/spawn -I${CMAKE_CURRENT_SOURCE_DIR}/wrappers/string
 		-I${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../osfmk -I${CMAKE_CURRENT_BINARY_DIR}
 		-I${CMAKE_BINARY_DIR}/src/external/darlingserver/include
 		-I${CMAKE_SOURCE_DIR}/src/external/darlingserver/include
 		-fno-stack-protector)
 	set(libsyscall_ppc_options "${libsyscall_ppc_options}" PARENT_SCOPE)
+	# Searched before the SDK, as in the other slices (include_directories(BEFORE) above): libsyscall has headers of
+	# its own with the names of SDK ones (mach/mach.h, string.h, strings.h)
+	set(libsyscall_ppc_include_directories
+		${CMAKE_CURRENT_SOURCE_DIR}/wrappers ${CMAKE_CURRENT_SOURCE_DIR}/mach
+		${CMAKE_CURRENT_SOURCE_DIR}/os ${CMAKE_CURRENT_SOURCE_DIR}/wrappers/libproc
+		${CMAKE_CURRENT_SOURCE_DIR}/wrappers/spawn ${CMAKE_CURRENT_SOURCE_DIR}/wrappers/string)
+	set(libsyscall_ppc_include_directories "${libsyscall_ppc_include_directories}" PARENT_SCOPE)
 endif ()
 
 set_source_files_properties(${syscall_legacy_sources} PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")

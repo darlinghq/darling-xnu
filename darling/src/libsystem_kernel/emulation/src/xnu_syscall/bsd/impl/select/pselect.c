@@ -16,10 +16,12 @@
 #define LINUX_POLLHUP 0x0010
 #define LINUX_POLLPRI 0x0002
 
+LINUX_ABI_BEGIN
 struct linux_timespec {
 	long tv_sec;
 	long tv_nsec;
 };
+LINUX_ABI_END
 
 static int fd_is_set(int fd, const uint32_t* set)
 {
@@ -37,6 +39,8 @@ long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, const struct bsd_
 	return sys_pselect_common(nfds, rfds, wfds, efds, timeout, mask, true);
 }
 
+// The kernel's struct epoll_event: packed on x86_64, and with the i386 layout in the ppc build
+LINUX_ABI_BEGIN
 struct pselect_epoll_event {
 	uint32_t events;
 	uint64_t data;
@@ -45,6 +49,7 @@ struct pselect_epoll_event {
 __attribute__((packed))
 #endif
 ;
+LINUX_ABI_END
 
 /* Keep ordinary descriptors in native pselect; epoll supplies PTY wakeups. */
 static long pselect_pty_wait(int nfds, uint32_t* rfds, uint32_t* wfds,

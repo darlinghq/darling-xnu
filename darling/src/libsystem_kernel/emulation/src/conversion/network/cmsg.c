@@ -195,6 +195,39 @@ static size_t bsd_payload_out_len(const struct cmsg_map* m, size_t linux_len)
 	return linux_len;
 }
 
+// The payload of a message of kind m, in the byte order of the other side: the 32-bit integers in it (descriptors,
+// interface indexes, hop limits and traffic classes, the two words of a timestamp) are converted in place, in both
+// directions. Addresses are in network byte order on both sides and are left alone. A no-op where the guest has the
+// byte order of the kernel.
+static void payload_order(const struct cmsg_map* m, unsigned char* data, size_t dlen)
+{
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	if (m == NULL)
+		return;
+	if (m->kind == KIND_FDS)
+	{
+		linux_le32_array(data, dlen / sizeof(unsigned int));
+		return;
+	}
+	if (m->kind != KIND_COPY)
+		return;
+	if (m->linux_level == LINUX_SOL_SOCKET && m->linux_type == LINUX_SCM_TIMESTAMP && dlen >= 8)
+		linux_le32_array(data, 2);
+	else if (m->linux_level == XNU_IPPROTO_IP && m->linux_type == LINUX_IP_PKTINFO && dlen >= 4)
+		linux_le32_array(data, 1); // ipi_ifindex
+	else if (m->linux_level == XNU_IPPROTO_IPV6 && (m->linux_type == LINUX_IPV6_PKTINFO
+			|| m->linux_type == LINUX_IPV6_2292PKTINFO_C) && dlen >= 20)
+		linux_le32_array(data + 16, 1); // ipi6_ifindex, after the address
+	else if (m->linux_level == XNU_IPPROTO_IPV6 && (m->linux_type == LINUX_IPV6_HOPLIMIT
+			|| m->linux_type == LINUX_IPV6_TCLASS || m->linux_type == LINUX_IPV6_2292HOPLIMIT_C) && dlen >= 4)
+		linux_le32_array(data, 1);
+#else
+	(void) m;
+	(void) data;
+	(void) dlen;
+#endif
+}
+
 long cmsg_bsd_to_linux_size(const void* bsd_control, size_t bsd_len)
 {
 	const unsigned char* p = (const unsigned char*) bsd_control;
@@ -270,6 +303,7 @@ size_t cmsg_bsd_to_linux(const void* bsd_control, size_t bsd_len, void* linux_co
 			memset(q + out, 0, LINUX_CMSG_SPACE(dlen));
 			memcpy(q + out, &lh, sizeof(lh));
 			memcpy(q + out + LINUX_HDR_LEN, p + off + BSD_HDR_LEN, dlen);
+			payload_order(m, q + out + LINUX_HDR_LEN, dlen);
 			out += LINUX_CMSG_SPACE(dlen);
 		}
 
@@ -299,6 +333,7 @@ static void close_fds(const unsigned char* data, size_t from, size_t count)
 	{
 		int fd;
 		memcpy(&fd, data + i * sizeof(int), sizeof(int));
+		fd = (int) linux_le32(fd); // the kernel's byte order
 		nosigpipe_close(fd);
 		LINUX_SYSCALL1(__NR_close, fd);
 	}
@@ -319,10 +354,13 @@ static void put_bsd(unsigned char* dst, size_t room, int level, int type,
 	{
 		int v;
 		memcpy(&v, payload, sizeof(v));
-		dst[BSD_HDR_LEN] = (unsigned char) v;
+		dst[BSD_HDR_LEN] = (unsigned char) linux_le32(v); // the kernel's byte order
 	}
 	else
+	{
 		memcpy(dst + BSD_HDR_LEN, payload, dlen);
+		payload_order(m, dst + BSD_HDR_LEN, dlen);
+	}
 
 	// Clear the alignment padding when the buffer has room for it.
 	if (space > room)
@@ -386,6 +424,7 @@ static size_t cmsg_linux_to_bsd_internal(const void* linux_control, size_t linux
 			unsigned char sdl[20] = { 20, 18 };
 			int ifindex;
 			memcpy(&ifindex, payload, sizeof(ifindex));
+			ifindex = (int) linux_le32(ifindex); // the kernel's byte order
 			sdl[2] = (unsigned char)ifindex;
 			sdl[3] = (unsigned char)(ifindex >> 8);
 			if (ip->recvif &&

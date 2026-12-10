@@ -5,17 +5,22 @@
 
 #include <darlingserver/rpc.h>
 
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
+
 enum {
 	_PROC_CPUTYPE = 1000,
 	_PROC_TRANSLATED,
+	_PROC_EXEC_AFFINITY,
 };
 
 static sysctl_handler(handle_proc_cputype);
 static sysctl_handler(handle_proc_translated);
+static sysctl_handler(handle_proc_exec_affinity);
 
 const struct known_sysctl sysctls_sysctl[] = {
 	{ .oid = _PROC_CPUTYPE, .type = CTLTYPE_INT, .exttype = "I", .name = "proc_cputype", .handler = handle_proc_cputype },
 	{ .oid = _PROC_TRANSLATED, .type = CTLTYPE_INT, .exttype = "I", .name = "proc_translated", .handler = handle_proc_translated },
+	{ .oid = _PROC_EXEC_AFFINITY, .type = CTLTYPE_INT, .exttype = "I", .name = "proc_exec_affinity", .handler = handle_proc_exec_affinity },
 	{ .oid = -1 }
 };
 
@@ -53,5 +58,31 @@ sysctl_handler(handle_proc_translated)
 	// Code runs natively on the host CPU, never under binary translation
 	sysctl_handle_size(sizeof(int));
 	*((int*) old) = 0;
+	return 0;
+}
+
+// The architecture of a universal binary that the programs this process starts prefer (see binpref.c). The old value
+// is returned, a new one (a cpu type, or 0 for none) is set; the call is the documented way to run the PowerPC half of
+// a universal program under Rosetta (Universal Binary Programming Guidelines, appendix on Rosetta).
+sysctl_handler(handle_proc_exec_affinity)
+{
+	cpu_type_t old_value;
+
+	if (_new != NULL && newlen != sizeof(cpu_type_t))
+		return -EINVAL;
+	if (old != NULL)
+	{
+		if (*oldlen < sizeof(cpu_type_t))
+			return -ENOMEM;
+		*oldlen = sizeof(cpu_type_t);
+	}
+
+	if (_new != NULL)
+		old_value = exec_affinity_set(*(cpu_type_t*) _new);
+	else
+		old_value = exec_affinity_get();
+
+	if (old != NULL)
+		*(cpu_type_t*) old = old_value;
 	return 0;
 }

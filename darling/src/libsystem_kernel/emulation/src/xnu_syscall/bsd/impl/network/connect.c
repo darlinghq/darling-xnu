@@ -76,7 +76,7 @@ static long sys_connect_common(int fd, const void* name, int socklen, bool cance
 	}
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { fd, fixed, socklen }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_CONNECT, fd, fixed, socklen);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_connect, fd, fixed, socklen);
 #endif

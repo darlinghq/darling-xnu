@@ -5,6 +5,7 @@
 #include <darling/emulation/common/base.h>
 #include <sys/errno.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/iovec.h>
 #include <darling/emulation/conversion/network/cmsg.h>
 #include <darling/emulation/conversion/network/duct.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -35,6 +36,8 @@ static long sys_recvmsg_common(int socket, struct bsd_msghdr* msg, int flags, bo
 {
 	int ret, linux_flags;
 	struct linux_msghdr lmsg;
+	struct linux_iovec_copy iov_copy;
+	void* liov;
 	void* heap_control = NULL;
 	char stack_control[RECVMSG_STACK_CONTROL] __attribute__((aligned(sizeof(size_t))));
 	size_t lcontrollen;
@@ -50,7 +53,10 @@ static long sys_recvmsg_common(int socket, struct bsd_msghdr* msg, int flags, bo
 		lmsg.msg_namelen = 0;
 	}
 
-	lmsg.msg_iov = msg->msg_iov;
+	ret = iovec_to_linux(msg->msg_iov, msg->msg_iovlen, &iov_copy, &liov);
+	if (ret < 0)
+		return ret;
+	lmsg.msg_iov = (LINUX_PTR(struct iovec*)) liov;
 	lmsg.msg_iovlen = msg->msg_iovlen;
 
 	// The Darwin buffer cannot be handed to Linux even where the layouts
@@ -61,8 +67,10 @@ static long sys_recvmsg_common(int socket, struct bsd_msghdr* msg, int flags, bo
 	if (lcontrollen > sizeof(stack_control))
 	{
 		heap_control = malloc(lcontrollen);
-		if (heap_control == NULL)
+		if (heap_control == NULL) {
+			iovec_linux_release(&iov_copy);
 			return -ENOMEM;
+		}
 		lmsg.msg_control = heap_control;
 	}
 	else
@@ -74,11 +82,11 @@ static long sys_recvmsg_common(int socket, struct bsd_msghdr* msg, int flags, bo
 	linux_flags = msgflags_bsd_to_linux(flags);
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL_C(cancelable, __NR_socketcall, LINUX_SYS_RECVMSG,
-			((long[6]) { socket, &lmsg, linux_flags }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_RECVMSG, socket, &lmsg, linux_flags);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_recvmsg, socket, &lmsg, linux_flags);
 #endif
+	iovec_linux_release(&iov_copy);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);

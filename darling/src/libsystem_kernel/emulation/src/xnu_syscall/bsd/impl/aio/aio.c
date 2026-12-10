@@ -125,6 +125,7 @@ static int sigev_valid(const struct xnu_sigevent* sev)
 }
 
 // statx's leading fields, the same on every architecture
+LINUX_ABI_BEGIN
 struct linux_statx_head
 {
 	uint32_t stx_mask, stx_blksize;
@@ -132,6 +133,7 @@ struct linux_statx_head
 	uint32_t stx_nlink, stx_uid, stx_gid;
 	uint16_t stx_mode;
 };
+LINUX_ABI_END
 
 // aio_validate: the descriptor is open for the access op needs (EBADF) and is not a pipe or socket (ESPIPE)
 static int fd_check(int fd, enum op op)

@@ -81,6 +81,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendfile.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/msg_x.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/necp.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendto.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/setsockopt.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/shutdown.h>
@@ -536,6 +537,8 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[482] = sys_thread_selfusage,
 	[483] = sys_csrctl,
 	[500] = sys_getentropy,
+	[501] = sys_necp_open,
+	[502] = sys_necp_client_action,
 	[515] = sys_ulock_wait,
 	[516] = sys_ulock_wake,
 	[517] = sys_fclonefileat,

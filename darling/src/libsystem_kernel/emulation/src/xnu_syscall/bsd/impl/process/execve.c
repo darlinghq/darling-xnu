@@ -1,4 +1,5 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/execve_classic.h>
 
 #include <stdint.h>
 #include <stddef.h>
@@ -9,6 +10,7 @@
 #include <mach-o/fat.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -25,6 +27,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
 #include <darlingserver/rpc.h>
 
@@ -172,6 +175,7 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	char mldr_lifetime_pipe_env[32] = { '\0' };
 	char mldr_nofile_env[48] = { '\0' };
 	char android_ld_env[3 * 4096] = { '\0' };
+	char mldr_bprefs_env[64] = { '\0' };
 
 	ret = dserver_rpc_mldr_path(mldr_path, sizeof(mldr_path), &mldr_path_length);
 	if (ret < 0) {
@@ -197,16 +201,56 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	if (ret < 0)
 		return ret;
 
-	close_internal(fd);
-
 	bool is_script = false;
 	bool is_macho = false;
+	bool is_classic = false;
+	struct vchroot_expand_args launcher;
+	const char* classic_argvp[3]; // referenced until the execve below
 
-	if (ret < 4) {
+	if (ret >= 4) {
+		uint32_t head_magic = *(uint32_t*)shebang;
+		is_macho = head_magic == MH_MAGIC || head_magic == MH_CIGAM || head_magic == MH_MAGIC_64 || head_magic == MH_CIGAM_64 || head_magic == FAT_MAGIC || head_magic == FAT_CIGAM;
+	}
+
+	// DARLING EXTENSION (not macOS behaviour): a classic Mac OS application (a PEF container, or a file whose
+	// resource fork has the code of a PowerPC or 68k application) is started through LaunchCFMApp, which is
+	// what LaunchServices does on macOS, where exec of such a file fails. Only a file that is neither Mach-O,
+	// fat nor a "#!" script and that would not run otherwise (its data fork is empty, binary, or a PEF
+	// container whose tag happens to be text) is looked at. Without LaunchCFMApp (a build without PowerPC
+	// emulation) nothing changes: the file fails with ENOEXEC, or runs as a script, as before.
+	// Test: tests/ppc-cfm/check_exec_classic.sh
+	if (!is_macho && execve_classic_candidate((const uint8_t*) shebang, ret)) {
+		launcher.flags = VCHROOT_FOLLOW;
+		launcher.dfd = get_perthread_wd();
+		strcpy(launcher.path, EXECVE_CLASSIC_LAUNCHER);
+		int launcher_fd = vchroot_expand(&launcher) < 0 ? -1 : sys_open_nocancel(EXECVE_CLASSIC_LAUNCHER, BSD_O_RDONLY, 0);
+		if (launcher_fd >= 0) {
+			close_internal(launcher_fd);
+			is_classic = execve_classic_app(fd, vc.dfd, vc.path, fname, (const uint8_t*) shebang, ret) != 0;
+		}
+	}
+
+	close_internal(fd);
+
+	if (is_classic) {
+		// The launcher takes the application as its only argument (it exits with a usage error for more), and a classic
+		// application has no command line, so the arguments of the caller after argv[0] are not passed on. Its
+		// argv[0] stays the launcher's argv[0].
+		classic_argvp[0] = argvp[0] != NULL ? argvp[0] : fname;
+		classic_argvp[1] = fname;
+		classic_argvp[2] = NULL;
+		argvp = classic_argvp;
+
+		// from here on it is a Mach-O program, the launcher
+		strcpy(vc.path, launcher.path);
+		is_macho = true;
+	}
+
+	if (!is_classic && ret < 4) {
 		return -ENOEXEC;
 	}
 
-	//if (ret >= 4)
+	if (!is_classic)
 	{
 		is_script = shebang[0] == '#' && shebang[1] == '!';
 		if (!is_script)
@@ -219,8 +263,6 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 		}
 	}
 
-	uint32_t magic = *(uint32_t*)shebang;
-	is_macho = magic == MH_MAGIC || magic == MH_CIGAM || magic == MH_MAGIC_64 || magic == MH_CIGAM_64 || magic == FAT_MAGIC || magic == FAT_CIGAM;
 
 	if (is_script)
 	{
@@ -328,12 +370,20 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 
 		int add_android_ld = android_ld_library_path(android_ld_env, sizeof(android_ld_env), mldr_path, envp);
 
+		// A caller that gave no architecture preferences of its own (posix_spawn does, and then the entry is
+		// there already) starts the program with the exec affinity of this process
+		cpu_type_t affinity_prefs[BINPREF_COUNT];
+		int add_bprefs = env_value(envp, "__mldr_bprefs") == NULL && exec_affinity_prefs(affinity_prefs);
+		if (add_bprefs)
+			__simple_snprintf(mldr_bprefs_env, sizeof(mldr_bprefs_env) - 1, "__mldr_bprefs=%x,%x,%x,%x",
+				affinity_prefs[0], affinity_prefs[1], affinity_prefs[2], affinity_prefs[3]);
+
 		// count original env vars (handling NULL envp safely)
 		if (envp) {
 			while (envp[len]) len++;
 		}
 
-		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld;
+		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs;
 
 		// allocate a new envp and env0, env1 (+1 for trailing NULL)
 		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count + 1));
@@ -349,6 +399,8 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			modenvp[env_idx++] = android_ld_env;
 		if (have_nofile_env)
 			modenvp[env_idx++] = mldr_nofile_env;
+		if (add_bprefs)
+			modenvp[env_idx++] = mldr_bprefs_env;
 
 		// append original env vars
 		if (envp) {
@@ -407,6 +459,30 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 
 	// let xtrace inject itself into the execve, if necessary
 	_xtrace_execve_inject(&envp);
+
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	// The kernel reads the argument and environment vectors, arrays of pointers: it gets little-endian copies
+	if (argvp != NULL)
+	{
+		int count = 0;
+		while (argvp[count])
+			count++;
+		const char** copy = (const char**) __builtin_alloca(sizeof(void*) * (count + 1));
+		memcpy(copy, argvp, sizeof(void*) * (count + 1));
+		linux_le32_array(copy, count + 1);
+		argvp = copy;
+	}
+	if (envp != NULL)
+	{
+		int count = 0;
+		while (envp[count])
+			count++;
+		const char** copy = (const char**) __builtin_alloca(sizeof(void*) * (count + 1));
+		memcpy(copy, envp, sizeof(void*) * (count + 1));
+		linux_le32_array(copy, count + 1);
+		envp = copy;
+	}
+#endif
 
 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
 	if (ret < 0)

@@ -32,6 +32,20 @@
 		ret
 .endm
 
+#elif defined(__ppc__)
+
+.macro xtrace_hook name
+	.text
+	.globl _$0
+	.align 2
+	_$0:
+		nop
+		nop
+		nop
+		nop
+		blr
+.endm
+
 #else
 
 #error Missing xtrace hook dummy function macro for this architecture

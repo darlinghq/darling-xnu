@@ -20,6 +20,15 @@ static const char* configured_brand_string(void)
 	return identity->cpu_brand_string;
 }
 
+enum {
+	_MACHDEP_CPU = 1000,
+	_MACHDEP_VIRTUAL_ADDRESS_SIZE,
+};
+
+#if defined(__aarch64__) || defined(__arm64__)
+static sysctl_handler(handle_virtual_address_size);
+#endif
+
 #if defined(__aarch64__) || defined(__arm64__)
 // ARM64: provide stub sysctl tables (no CPUID on ARM)
 
@@ -38,10 +47,6 @@ static sysctl_handler(handle_arm_brand_string)
 }
 
 enum {
-	_MACHDEP_CPU = 1000,
-};
-
-enum {
 	_CPU_VENDOR = 1000,
 	_CPU_BRAND_STRING,
 	_CPU_CORE_COUNT,
@@ -58,6 +63,7 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
 
 const struct known_sysctl sysctls_machdep[] = {
 	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
+	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
 	{ .oid = -1 }
 };
 
@@ -86,14 +92,17 @@ out:
 	return 0;
 }
 
+#elif defined(__ppc__)
+
+// Mac OS X had no machdep.cpu node on PowerPC; the processor is described under hw.
+const struct known_sysctl sysctls_machdep[] = {
+	{ .oid = -1 }
+};
+
 #else /* x86 */
 
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);;
-
-enum {
-	_MACHDEP_CPU = 1000,
-};
 
 enum {
 	_CPU_VENDOR = 1000,
@@ -403,3 +412,18 @@ sysctl_handler(handle_thread_count) {
 }
 
 #endif /* __aarch64__ || __arm64__ */
+
+#if defined(__aarch64__) || defined(__arm64__)
+// Apple silicon only: Intel macOS (10.14.4 and 26.7.3 checked) has no machdep.virtual_address_size.
+static sysctl_handler(handle_virtual_address_size)
+{
+	if (_new)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	sysctl_handle_size(sizeof(int));
+	// Match XNU's 64 - T0SZ_BOOT (47-bit user VA space, bsd/dev/arm64/sysctl.c).
+	*((int*) old) = 47;
+	return 0;
+}
+#endif

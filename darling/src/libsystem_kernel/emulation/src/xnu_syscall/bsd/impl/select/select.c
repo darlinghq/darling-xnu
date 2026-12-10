@@ -46,8 +46,7 @@ struct select_linux_timespec {
 static long select_getsockopt(int fd, int level, int name, void* value, unsigned int* len)
 {
 #ifdef __NR_socketcall
-	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKOPT,
-			((long[6]) { fd, level, name, (long)value, (long)len, 0 }));
+	return LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, level, name, (long)value, (long)len, 0);
 #else
 	return LINUX_SYSCALL(__NR_getsockopt, fd, level, name, value, len);
 #endif
@@ -144,8 +143,9 @@ static void watch_end(int slot)
 	LINUX_SYSCALL1(__NR_close, wake);
 }
 
-static int fd_isset(const void* set, int fd) { return set && (((const unsigned char*) set)[fd / 8] >> (fd % 8)) & 1; }
-static void fd_clr(void* set, int fd) { if (set) ((unsigned char*) set)[fd / 8] &= ~(1 << (fd % 8)); }
+// Darwin's fd_set is an array of 32-bit words, descriptor n being bit n % 32 of word n / 32 (in the guest's byte order)
+static int fd_isset(const void* set, int fd) { return set && (((const unsigned int*) set)[fd / 32] >> (fd % 32)) & 1; }
+static void fd_clr(void* set, int fd) { if (set) ((unsigned int*) set)[fd / 32] &= ~(1U << (fd % 32)); }
 
 // Takes the never-connected TCP sockets out of a select() result of ret bits; returns the bits left. Those sockets
 // are also taken out of the sets asked for (in_*), for the next wait, and added to removed[] (*nremoved).

@@ -45,9 +45,14 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			struct linux_termios in;
 
 			*retval = __real_ioctl(fd, LINUX_TCGETS, &in);
+			// as in XNU, the caller's struct is not written when the request fails (a pipe, a file)
+			if (*retval < 0)
+				return IOCTL_HANDLED;
 
-			// translate termios fields
+			// translate termios fields; the control characters Linux has no counterpart for (VDSUSP,
+			// VSTATUS) are disabled, not NUL, which would be a character the line discipline acts on
 			memset(out, 0, sizeof(*out));
+			memset(out->c_cc, BSD_POSIX_VDISABLE, sizeof(out->c_cc));
 			cc_linux_to_bsd(in.c_cc, out->c_cc);
 			iflag_linux_to_bsd(in.c_iflag, &out->c_iflag);
 			oflag_linux_to_bsd(in.c_oflag, &out->c_oflag);
@@ -76,11 +81,11 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			// translate termios fields
 			memset(&out, 0, sizeof(out));
 			cc_bsd_to_linux(in->c_cc, out.c_cc);
-			iflag_bsd_to_linux(in->c_iflag, &out.c_iflag);
-			oflag_bsd_to_linux(in->c_oflag, &out.c_oflag);
-			cflag_bsd_to_linux(in->c_cflag, &out.c_cflag);
-			lflag_bsd_to_linux(in->c_lflag, &out.c_lflag);
-			cflag_speed_bsd_to_linux(in->c_ispeed, in->c_ospeed, &out.c_cflag);
+			{ unsigned int v = 0; iflag_bsd_to_linux(in->c_iflag, &v); out.c_iflag = v; }
+			{ unsigned int v = 0; oflag_bsd_to_linux(in->c_oflag, &v); out.c_oflag = v; }
+			{ unsigned int v = 0; cflag_bsd_to_linux(in->c_cflag, &v); out.c_cflag = v; }
+			{ unsigned int v = 0; lflag_bsd_to_linux(in->c_lflag, &v); out.c_lflag = v; }
+			{ unsigned int v = out.c_cflag; cflag_speed_bsd_to_linux(in->c_ispeed, in->c_ospeed, &v); out.c_cflag = v; }
 
 			*retval = __real_ioctl(fd, op, &out);
 			
@@ -113,8 +118,8 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			// of the parameters not specified in struct sgttyb.
 			__real_ioctl(fd, LINUX_TCGETS, &out);
 
-			speed_bsd_to_linux(in->sg_ispeed, &out.c_ispeed);
-			speed_bsd_to_linux(in->sg_ospeed, &out.c_ospeed);
+			{ unsigned int v = 0; speed_bsd_to_linux(in->sg_ispeed, &v); out.c_ispeed = v; }
+			{ unsigned int v = 0; speed_bsd_to_linux(in->sg_ospeed, &v); out.c_ospeed = v; }
 			out.c_cc[LINUX_VERASE] = in->sg_erase;
 			out.c_cc[LINUX_VKILL] = in->sg_kill;
 			sgflag_bsd_to_linux(in->sg_flags, &out);
@@ -319,13 +324,66 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			*retval = __real_ioctl(fd, LINUX_TCFLSH, queue);
 			return IOCTL_HANDLED;
 		}
-		case BSD_TIOCISATTY:
+		case BSD_TIOCDRAIN:
 		{
-			struct linux_termios in;
-
-			*retval = __real_ioctl(fd, LINUX_TCGETS, &in) == 0;
+			// tcdrain(): wait until the output has been transmitted (TCSBRK with a non-zero argument does
+			// not send a break)
+			*retval = __real_ioctl(fd, LINUX_TCSBRK, (void*) 1);
 			return IOCTL_HANDLED;
 		}
+		case BSD_TIOCEXCL:
+		case BSD_TIOCNXCL:
+		{
+			*retval = __real_ioctl(fd, cmd == BSD_TIOCEXCL ? LINUX_TIOCEXCL : LINUX_TIOCNXCL, NULL);
+			return IOCTL_HANDLED;
+		}
+		case BSD_TIOCNOTTY:
+		{
+			*retval = __real_ioctl(fd, LINUX_TIOCNOTTY, NULL);
+			return IOCTL_HANDLED;
+		}
+		case BSD_TIOCSTI:
+		{
+			*retval = __real_ioctl(fd, LINUX_TIOCSTI, arg);
+			return IOCTL_HANDLED;
+		}
+		case BSD_TIOCSDTR:
+		case BSD_TIOCCDTR:
+		{
+			// the DTR line is one of the modem bits, which are the same numbers on both systems
+			int dtr = BSD_TIOCM_DTR;
+
+			*retval = __real_ioctl(fd, cmd == BSD_TIOCSDTR ? LINUX_TIOCMBIS : LINUX_TIOCMBIC, &dtr);
+			return IOCTL_HANDLED;
+		}
+		case BSD_TIOCMGET:
+		case BSD_TIOCMSET:
+		case BSD_TIOCMBIS:
+		case BSD_TIOCMBIC:
+		{
+			// BSD and Linux use the same bit for each modem line (TIOCM_LE 0001 ... TIOCM_DSR 0400)
+			int linux_cmd = cmd == BSD_TIOCMGET ? LINUX_TIOCMGET : cmd == BSD_TIOCMSET ? LINUX_TIOCMSET
+					: cmd == BSD_TIOCMBIS ? LINUX_TIOCMBIS : LINUX_TIOCMBIC;
+
+			*retval = __real_ioctl(fd, linux_cmd, arg);
+			return IOCTL_HANDLED;
+		}
+		case BSD_TIOCREMOTE:
+		case BSD_TIOCUCNTL:
+		case BSD_TIOCSTAT:
+		case BSD_TIOCSCONS:
+		case BSD_TIOCEXT:
+		case BSD_TIOCSIG:
+		case BSD_TIOCMSDTRWAIT:
+		case BSD_TIOCMGDTRWAIT:
+		case BSD_TIOCTIMESTAMP:
+		case BSD_TIOCDCDTIMESTAMP:
+		case BSD_TIOCSDRAINWAIT:
+		case BSD_TIOCGDRAINWAIT:
+			// terminal requests Linux has no counterpart of, or (TIOCSIG) whose argument would need the BSD signal
+			// number translated; the BSD number must not reach the Linux driver
+			*retval = -ENOTTY;
+			return IOCTL_HANDLED;
 		default:
 			// not a terminal request: the Linux ioctl of the same number is what was asked for (device
 			// ioctls such as DRM ones have no BSD translation)

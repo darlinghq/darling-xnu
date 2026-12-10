@@ -13,6 +13,8 @@
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/waitid.h>
+#include <darling/emulation/conversion/process/wait4.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
@@ -27,16 +29,20 @@ extern int getpid(void);
 #define TRACEE_MAX 64
 #define LINUX_POLLIN 0x0001
 
+LINUX_ABI_BEGIN
 struct linux_pollfd_tracee {
 	int fd;
 	short events;
 	short revents;
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_timespec_tracee {
 	long tv_sec;
 	long tv_nsec;
 };
+LINUX_ABI_END
 
 // Processes this process attached to; 0 marks a free slot.
 static int tracees[TRACEE_MAX];
@@ -65,10 +71,10 @@ static void tracee_remove(int pid)
 	}
 }
 
-// Reads the exit status (Linux wait status format) of a process that has just exited
-// from /proc. Returns 0 if it cannot be known, for example because its real parent
-// already reaped it.
-static int tracee_exit_status(int pid)
+// Reads the state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be
+// read (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
+// Linux wait status format, or 0 if it cannot be known.
+char tracee_proc_state(int pid, int* out_exit_code)
 {
 	char path[32] = "/proc/";
 	int len = 6;
@@ -82,6 +88,7 @@ static int tracee_exit_status(int pid)
 	for (int i = 0; i < (int) sizeof(suffix); i++)
 		path[len++] = suffix[i];
 
+	*out_exit_code = 0;
 	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return 0;
@@ -122,7 +129,18 @@ static int tracee_exit_status(int pid)
 		while (*p != ' ' && *p != '\0')
 			p++;
 	}
-	return (state == 'Z' && field == 52) ? (int) exit_code : 0;
+	if (state == 'Z' && field == 52)
+		*out_exit_code = (int) exit_code;
+	return state;
+}
+
+// Reads the exit status (Linux wait status format) of a process that has just exited
+// from /proc. Returns 0 if it cannot be known, for example because its real parent
+// already reaped it.
+static int tracee_exit_status(int pid)
+{
+	int exit_code;
+	return tracee_proc_state(pid, &exit_code) == 'Z' ? exit_code : 0;
 }
 
 long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
@@ -184,6 +202,47 @@ long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
 	return candidates[ready];
 }
 
+bool ptrace_has_tracee(int pid)
+{
+	if (pid != -1 && pid <= 0)
+		return false;
+
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		int p = __atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE);
+		if (p != 0 && (pid == -1 || pid == p))
+			return true;
+	}
+	return false;
+}
+
+void ptrace_forget_tracee(int pid)
+{
+	tracee_remove(pid);
+}
+
+long ptrace_wait_tracee_stop(int pid, int* bsd_status)
+{
+	if (pid != -1 && pid <= 0)
+		return 0;
+
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		int p = __atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE);
+		int32_t signal = 0;
+
+		if (p == 0 || (pid != -1 && pid != p))
+			continue;
+		// a tracee that is gone or no longer ours has no stop to report; its exit is reported by wait4 as before
+		if (dserver_rpc_take_sigexc_stop(p, &signal) >= 0 && signal != 0)
+		{
+			*bsd_status = 0x7f | (signal << 8);
+			return p;
+		}
+	}
+	return 0;
+}
+
 // A process started with POSIX_SPAWN_START_SUSPENDED is stopped by Linux, so it cannot run the handler that reports
 // the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs first, and the process is
 // then held by the debugger's exception handling like any other attached process.
@@ -192,6 +251,66 @@ static void resume_stopped_at_start(int pid)
 	bool stopped = false;
 	if (dserver_rpc_stopped_at_start(pid, &stopped) >= 0 && stopped)
 		sys_kill(pid, SIGCONT, 1);
+}
+
+static bool is_attached_by_caller(int pid)
+{
+	for (int i = 0; i < TRACEE_MAX; i++)
+	{
+		if (__atomic_load_n(&tracees[i], __ATOMIC_ACQUIRE) == pid)
+			return true;
+	}
+	return false;
+}
+
+static bool is_child_of_caller(int pid)
+{
+	// waitid() fails with ECHILD for a process that is not a child, whatever state it is in
+	return sys_waitid_nocancel(1 /* P_PID */, pid, NULL, BSD_WNOHANG | BSD_WEXITED | BSD_WSTOPPED | BSD_WCONTINUED | BSD_WNOWAIT) >= 0;
+}
+
+// PT_CONTINUE as XNU (bsd/kern/mach_process.c) answers it: the target resumes, and a non-zero `data` is delivered
+// to it as a signal. Only addr == (caddr_t)1 ("continue where it stopped") is supported, as there.
+static long ptrace_continue(int pid, void* addr, int data)
+{
+	// never the kernel or launchd, and never a process group: kill() treats pid <= 0 specially
+	if (pid < 2)
+		return -EPERM;
+
+	long ret = sys_kill(pid, 0, 1);
+	if (ret < 0 && ret != -EPERM)
+		return ret; // ESRCH
+
+	// a process that has exited is gone, also before its parent reaps it
+	int exit_code;
+	const char state = tracee_proc_state(pid, &exit_code);
+	if (state == 'Z' || state == 0)
+		return -ESRCH;
+
+	// "Traced by this process" is approximated by "attached by this process, or its child" (the tracer of a
+	// PT_TRACE_ME child is its parent): darlingserver has no query for another process's tracer. So a child that is
+	// not traced is accepted here where XNU answers EPERM, and the EBUSY for a process traced by another one is EPERM.
+	const bool attached = is_attached_by_caller(pid);
+	if (!attached && !is_child_of_caller(pid))
+		return -EPERM;
+
+	// XNU resumes only a stopped tracee. A process attached with PT_ATTACHEXC is held by its exception handling,
+	// which Linux does not see as a stop, so only a PT_TRACE_ME child is checked
+	if (!attached && state != 'T' && state != 't')
+		return -EBUSY;
+
+	if (addr != (void*) 1)
+		return -ENOTSUP;
+	// checked before resuming: a failed call must leave the target stopped. Signals that exist on Darwin only
+	// (SIGEMT) have no Linux number and cannot be delivered
+	if ((unsigned) data >= NSIG || (data != 0 && signum_bsd_to_linux(data) == 0))
+		return -EINVAL;
+
+	// resume first: a stop signal passed in `data` must stop the target again, not be cancelled by the SIGCONT
+	ret = sys_kill(pid, SIGCONT, 1);
+	if (ret >= 0 && data != 0)
+		ret = sys_kill(pid, data, 1);
+	return ret;
 }
 
 long sys_ptrace(int request, int pid, void* addr, int data)
@@ -315,19 +434,7 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 		}
 		case XNU_PT_CONTINUE:
 		{
-			ret = sys_kill(pid, SIGCONT, 1);
-
-			/*
-			int signal = 0;
-			if (data != -1)
-				signal = signum_bsd_to_linux(data);
-			ret = LINUX_SYSCALL(__NR_ptrace, LINUX_PTRACE_CONT, pid, NULL, signal);
-			
-			if (ret < 0)
-				ret = errno_linux_to_bsd(ret);
-			*/
-			
-			// return ret;
+			ret = ptrace_continue(pid, addr, data);
 			cmd = "PT_CONTINUE"; break;
 		}
 		case XNU_PT_THUPDATE:

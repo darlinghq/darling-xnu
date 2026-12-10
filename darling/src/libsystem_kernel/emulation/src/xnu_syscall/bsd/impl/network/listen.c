@@ -11,8 +11,7 @@ long sys_listen(int fd, int backlog)
 	int ret;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_LISTEN,
-			((long[6]) { fd, backlog }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_LISTEN, fd, backlog);
 #else
 	ret = LINUX_SYSCALL(__NR_listen, fd, backlog);
 #endif

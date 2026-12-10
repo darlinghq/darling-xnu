@@ -344,11 +344,13 @@ int __darling_maxprot_lower(unsigned long addr, unsigned long len, int new_max)
  * entry in the range to fit it (current &= max). The current protection of
  * each Linux VMA comes from PROCMAP_QUERY on /proc/self/maps (Linux 6.11+);
  * on an older kernel the current protection is left as it is. */
+LINUX_ABI_BEGIN
 struct dc_procmap_query {
 	unsigned long long size, query_flags, query_addr, vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
 	unsigned int dev_major, dev_minor, vma_name_size, build_id_size;
 	unsigned long long vma_name_addr, build_id_addr;
 };
+LINUX_ABI_END
 _Static_assert(sizeof(struct dc_procmap_query) == 104, "PROCMAP_QUERY ABI");
 #define DC_PROCMAP_QUERY 0xC0686611ul
 #define DC_PROCMAP_COVERING_OR_NEXT 0x10
@@ -438,7 +440,7 @@ static void* mmap_low(unsigned long len, int prot, int flags, int fd, long pos)
 }
 #endif
 
-void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long pos)
+void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long long pos)
 {
 	int linux_prot;
 	int linux_flags = 0;

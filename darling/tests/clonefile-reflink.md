@@ -6,4 +6,6 @@ The checks that do not need a reflink always run: an existing destination is `EE
 
 On a filesystem that can reflink (for example btrfs or XFS on the host) the test also clones a file with `clonefileat` and `fclonefileat` and checks that each result is a different file with the same size, mode, atime, mtime and contents, including with a directory descriptor and for a read-only source. When the host filesystem cannot reflink, `clonefileat` fails with `ENOTSUP` (the documented result of `clonefile` on a filesystem without cloning), leaves no destination behind, and that part prints `SKIP`. `COPYFILE_CLONE` in `libcopyfile` still falls back to a normal copy; `COPYFILE_CLONE_FORCE` fails, as it should on such a filesystem.
 
+The test runs in `/tmp` of the guest; an optional first argument names another directory, to choose the filesystem (a host `/tmp` that is a tmpfs, reachable under `/Volumes/SystemRoot/tmp`, cannot reflink, so `clonefileat` must fail there with `ENOTSUP` and not with the socket error `EOPNOTSUPP`).
+
 A successful run prints `PASS: clonefileat and fclonefileat`.

@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_FCNTL_FCNTL
 #define DARLING_CONVERSION_FCNTL_FCNTL
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 enum {
 	LINUX_F_DUPFD = 0,
 	LINUX_F_GETFD,
@@ -87,6 +90,7 @@ struct bsd_flock {
 	short l_whence;
 };
 
+LINUX_ABI_BEGIN
 struct linux_flock {
 	short int l_type;
 	short int l_whence;
@@ -94,5 +98,6 @@ struct linux_flock {
 	long int l_len;
 	int l_pid;
 };
+LINUX_ABI_END
 
 #endif // DARLING_CONVERSION_FCNTL_FCNTL

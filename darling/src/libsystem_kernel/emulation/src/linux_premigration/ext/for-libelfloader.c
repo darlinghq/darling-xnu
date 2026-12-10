@@ -1,6 +1,7 @@
 #include <darling/emulation/linux_premigration/ext/for-libelfloader.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>

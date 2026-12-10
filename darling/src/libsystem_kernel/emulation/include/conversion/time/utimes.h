@@ -1,3 +1,4 @@
+#include <darling/emulation/common/linux_abi.h>
 /*
  * This file is part of Darling.
  *
@@ -23,11 +24,13 @@
 #include <darling/emulation/conversion/time/gettimeofday.h>
 
 // The timespec layout utimensat() takes on the host.
+LINUX_ABI_BEGIN
 struct linux_utimensat_timespec
 {
 	long tv_sec;
 	long tv_nsec;
 };
+LINUX_ABI_END
 
 // Converts the two timevals that utimes() and futimes() take into the
 // timespecs utimensat() takes.

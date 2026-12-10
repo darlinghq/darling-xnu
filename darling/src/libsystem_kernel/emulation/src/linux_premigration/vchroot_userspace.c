@@ -655,9 +655,12 @@ out:
 }
 #endif
 
-// Symbolic links followed in one lookup. macOS fails the 32nd (MAXSYMLINKS in <sys/param.h> is 32; a chain of 31 links
-// resolves and one of 32 gives ELOOP, observed on macOS 26.7.3).
-static const int MAX_SYMLINK_DEPTH = 31;
+// Symbolic links followed in one lookup, counted over the whole path (nested or not, the links in the directories
+// leading to it included). macOS follows 32 (MAXSYMLINKS in <sys/param.h>) and fails the 33rd with ELOOP: black-box
+// observation on macOS 26.7.3 and Mac OS X 10.14.4, where a path through a link to "." resolves when it goes through
+// it 32 times from /private/tmp, or 31 times from /tmp (itself a link), and gives ELOOP one time more.
+// Test: darling/tests/vchroot-eloop.c.
+static const int MAX_SYMLINKS_FOLLOWED = 32;
 
 struct context
 {
@@ -667,7 +670,7 @@ struct context
 	char current_path[4096];
 	int current_path_len;
 
-	int symlink_depth;
+	int symlinks_followed;
 	bool unknown_component;
 	bool follow;
 };
@@ -744,8 +747,10 @@ static void init_vchroot_path(void)
 // inside the prefix, the kernel would not). The fast path only answers paths that exist, and leaves everything else to
 // the walk: "..", /proc, a nested /Volumes/SystemRoot, a result inside the prefix's /proc or /Volumes/SystemRoot
 // mounts, and every error, including a missing component (the walk's case-insensitive lookup) and a dangling link.
-// It differs from the walk in one way: the kernel follows up to 40 symbolic links in a row where the walk gives up
-// after 31 (as macOS does). Nothing is cached, so nothing goes stale.
+// It differs from the walk in one way: the kernel follows up to 40 symbolic links in one lookup where the walk, as
+// macOS, gives up after 32, so a path that follows 33 to 40 links translates here. A path of more than 40 links fails
+// in the kernel and goes to the walk, which gives ELOOP. Following links here keeps the paths that go through one
+// (/etc, /tmp, a framework's Resources) on the fast path. Nothing is cached, so nothing goes stale.
 #ifdef TEST
 #define VCH_O_PATH O_PATH
 #define VCH_O_DIRECTORY O_DIRECTORY
@@ -966,7 +971,7 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 #endif
 
 	ctxt.unknown_component = false;
-	ctxt.symlink_depth = 0;
+	ctxt.symlinks_followed = 0;
 	ctxt.current_root = prefix_path;
 	ctxt.current_root_len = prefix_path_len;
 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
@@ -1048,9 +1053,6 @@ int vchroot_expand(struct vchroot_expand_args* args)
 
 static int vchroot_run(const char* input_path, struct context* ctxt)
 {
-	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)
-		return -LINUX_ELOOP;
-
 	if (*input_path == '/')
 	{
 		strcpy(ctxt->current_path, ctxt->current_root);
@@ -1245,7 +1247,8 @@ after_icase:;
 							const bool orig_follow = ctxt->follow;
 
 							ctxt->follow = true;
-							ctxt->symlink_depth++;
+							if (++ctxt->symlinks_followed > MAX_SYMLINKS_FOLLOWED)
+								return -LINUX_ELOOP;
 
 							// resolve absolute symlinks within the prefix
 							//
@@ -1273,7 +1276,6 @@ after_icase:;
 
 							rv = vchroot_run(link, ctxt);
 
-							ctxt->symlink_depth--;
 							ctxt->follow = orig_follow;
 
 							if (rv != 0)

@@ -210,9 +210,15 @@ void sys_thread_set_tsd_base(void* ptr, int unk)
 	LINUX_SYSCALL(__NR_set_thread_area, &desc);
 
 	entry_number = desc.entry_number;
-	__asm__ ("movl %0, %%fs" :: "r" (desc.entry_number*8 + 3));
+	// %gs, as on macOS: i386 Darwin code reads its TSD through it
+	__asm__ ("movl %0, %%gs" :: "r" (desc.entry_number*8 + 3));
 #elif defined(__aarch64__)
 	tsd_set(current_tid(), ptr);
 	publish_native_tsd_slot(ptr);
+#elif defined(__ppc__)
+	// The base is kept in SPRG3, which user code reads as SPR 259 (os/tsd.h). User mode cannot write it: mldr's ppc
+	// backend sets it from r3 on "sc 2", one of its Darling-private system calls.
+	register void* base asm("r3") = ptr;
+	__asm__ volatile (".long 0x44000042" :: "r" (base) : "memory");
 #endif
 }

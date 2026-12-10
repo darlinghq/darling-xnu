@@ -42,9 +42,12 @@ add_circular(system_kernel FAT PPC PPC_STRICT
 	PPC_SIBLINGS system_c system_malloc system_pthread platform system_dyld compiler_rt
 	PPC_SOURCES
 		${libsyscall_ppc_sources}
-		# the one place that is not translated to Linux yet: every call fails with ENOSYS
-		${CMAKE_CURRENT_SOURCE_DIR}/ppc/darling_syscall_stubs.S
+		${libsyscall_ppc_dynamic_sources}
 		${CMAKE_CURRENT_SOURCE_DIR}/ppc/darling_ppc_support.c
+	# the translation to Linux, as in the other slices
+	PPC_OBJECT_LIBRARIES emulation
+	PPC_INCLUDE_DIRECTORIES
+		${libsyscall_ppc_include_directories}
 	PPC_OPTIONS
 		${libsyscall_ppc_options}
 	# the pre-UNIX2003 names of the cancelable calls (Mac OS X 10.4 binaries and libc ask for them)
@@ -71,9 +74,20 @@ if (DARLING_PPC)
 	# the ppc slice compiles the MIG interfaces generated in libsyscall/
 	foreach (ppc_target system_kernel_ppc system_kernel_ppc_firstpass)
 		if (TARGET ${ppc_target})
-			add_dependencies(${ppc_target} libsyscall_generate_mig_headers libsyscall_generate_mig_internal_headers libsyscall_generate_mig_ppc_sources)
+			add_dependencies(${ppc_target} libsyscall_generate_mig_headers libsyscall_generate_mig_internal_headers libsyscall_generate_mig_ppc_sources
+				rtsig_h generate_dserver_rpc_wrappers)
 		endif ()
 	endforeach ()
+	# The static library the ppc dyld links, as system_kernel_static32 is for the i386 one
+	darling_ppc_static_library(system_kernel_static
+		SOURCES
+			${libsyscall_ppc_sources}
+			${CMAKE_CURRENT_SOURCE_DIR}/ppc/darling_ppc_support.c
+		INCLUDE_DIRECTORIES ${libsyscall_ppc_include_directories}
+		COMPILE_OPTIONS ${libsyscall_ppc_options}
+		OBJECT_LIBRARIES emulation_dyld
+		DEPENDS libsyscall_generate_mig_headers libsyscall_generate_mig_internal_headers
+			libsyscall_generate_mig_ppc_sources rtsig_h generate_dserver_rpc_wrappers)
 endif ()
 #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
 make_fat(system_kernel)

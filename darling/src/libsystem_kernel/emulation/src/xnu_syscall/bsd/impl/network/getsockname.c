@@ -19,8 +19,7 @@ long sys_getsockname(int fd, void* asa, int* socklen)
 	int capacity = *socklen;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKNAME,
-			((long[6]) { fd, asa, socklen }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKNAME, fd, asa, socklen);
 #else
 	ret = LINUX_SYSCALL(__NR_getsockname, fd, asa, socklen);
 #endif

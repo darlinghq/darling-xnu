@@ -1,4 +1,10 @@
 .text
+
+#if defined(__ppc__)
+// linux_syscall() converts some arguments first (common/linux_abi.c)
+#define _linux_syscall _linux_syscall_direct
+#endif
+
 .globl _linux_syscall
 .private_extern _linux_syscall
 
@@ -15,6 +21,23 @@ _linux_syscall:
 	ret
 
 #elif defined(__i386__)
+
+	// The syscalls that change how signals are handled may belong to the loader, which then keeps
+	// the handlers itself (see __linux_signal_syscall).
+	mov		28(%esp), %eax
+	cmp		$174, %eax	// rt_sigaction
+	je		1f
+	cmp		$175, %eax	// rt_sigprocmask
+	je		1f
+	cmp		$186, %eax	// sigaltstack
+	jne		___linux_syscall_kernel
+1:
+	jmp		___linux_signal_syscall
+
+// The same, always to the kernel.
+.globl ___linux_syscall_kernel
+.private_extern ___linux_syscall_kernel
+___linux_syscall_kernel:
 
 	// With 32in64, we cannot use sysenter, because our process doesn't have a 32-bit VDSO mapped
 	// and sysenter needs that for returning to user space.
@@ -80,6 +103,15 @@ _linux_syscall:
 	mov  x8, x6
 	svc  #0
 	ret
+
+#elif defined(__ppc__)
+
+	// mldr's ppc backend takes the i386 Linux system calls (in little-endian) through "sc 1", the Darling-private
+	// system call: the number in r0 and the arguments in r3-r8. In the C calling convention, the arguments are in
+	// r3-r8 already, and the number (the 7th argument) is in r9.
+	mr r0, r9
+	.long 0x44000022
+	blr
 
 #else
 

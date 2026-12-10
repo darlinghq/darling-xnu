@@ -12,6 +12,7 @@ static const int linux_to_darwin[512] = {
 	[LINUX_EINTR] = EINTR,
 	[LINUX_EIO] = EIO,
 	[LINUX_ENXIO] = ENXIO,
+	[LINUX_E2BIG] = E2BIG,
 	[LINUX_ENOEXEC] = ENOEXEC,
 	[LINUX_EBADF] = EBADF,
 	[LINUX_ECHILD] = ECHILD,
@@ -49,7 +50,6 @@ static const int linux_to_darwin[512] = {
 	[LINUX_ENOPROTOOPT] = ENOPROTOOPT,
 	[LINUX_EPROTONOSUPPORT] = EPROTONOSUPPORT,
 	[LINUX_ESOCKTNOSUPPORT] = ESOCKTNOSUPPORT,
-	[LINUX_ENOTSUP] = ENOTSUP,
 	[LINUX_EPFNOSUPPORT] = EPFNOSUPPORT,
 	[LINUX_EAFNOSUPPORT] = EAFNOSUPPORT,
 	[LINUX_EADDRINUSE] = EADDRINUSE,
@@ -91,20 +91,36 @@ static const int linux_to_darwin[512] = {
 	[LINUX_EPROTO] = EPROTO,
 	[LINUX_ETIME] = ETIME,
 	[LINUX_EOPNOTSUPP] = EOPNOTSUPP,
+	// Linux errnos without a matching Darwin code map to the closest BSD equivalent or valid fallback.
+	[LINUX_ENONET] = ENETDOWN,
+	[LINUX_EBADFD] = EBADF,
+	[LINUX_EUCLEAN] = EIO,
+	[LINUX_EREMOTEIO] = EIO,
+	[LINUX_ENOMEDIUM] = ENXIO,
+	[LINUX_EMEDIUMTYPE] = EINVAL,
+	[LINUX_ENOKEY] = EACCES,
+	[LINUX_EKEYEXPIRED] = EACCES,
+	[LINUX_EKEYREVOKED] = EACCES,
+	[LINUX_EKEYREJECTED] = EACCES,
+	[LINUX_EOWNERDEAD] = EOWNERDEAD,
+	[LINUX_ENOTRECOVERABLE] = ENOTRECOVERABLE,
+	[LINUX_ERFKILL] = ENETDOWN,
+	[LINUX_EHWPOISON] = EIO,
 };
 const size_t length_of_translation_array = sizeof(linux_to_darwin)/sizeof(const int);
 
 int errno_linux_to_bsd(int err)
 {
-	int v = err;
-	if (v < 0)
-		v = -v;
+	if (err == 0)
+		return 0;
+
+	unsigned int v = (err < 0) ? (0u - (unsigned int)err) : (unsigned int)err;
+	int bsd_err = 0;
 
 	if ((v < length_of_translation_array) && (linux_to_darwin[v]))
-	{
-		v = linux_to_darwin[v];
-		return (err < 0) ? -v : v;
-	}
+		bsd_err = linux_to_darwin[v];
+	else
+		bsd_err = EIO;
 
-	return err;
+	return (err < 0) ? -bsd_err : bsd_err;
 }

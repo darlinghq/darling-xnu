@@ -4,6 +4,7 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/iovec.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
@@ -37,7 +38,15 @@ static long sys_writev_common(int fd, struct iovec* iovp, unsigned int len, bool
 		nosigpipe_close(fd);
 	}
 
-	ret = LINUX_SYSCALL_C(cancelable, __NR_writev, fd, iovp, len);
+	struct linux_iovec_copy copy;
+	void* liov;
+
+	ret = iovec_to_linux(iovp, len, &copy, &liov);
+	if (ret < 0)
+		return ret;
+
+	ret = LINUX_SYSCALL_C(cancelable, __NR_writev, fd, liov, len);
+	iovec_linux_release(&copy);
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 

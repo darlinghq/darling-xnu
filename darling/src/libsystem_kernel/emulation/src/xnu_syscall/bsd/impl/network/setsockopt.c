@@ -54,7 +54,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 		static const int lname[6] = { 42, 45, 46, 47, 43, 44 };
 		int nsa = optname >= 82 ? 2 : 1;
 		// the Linux structs align the sockaddr_storage to 8 bytes, except for a 32-bit process, where it is 4
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__)
 		const int gap = 0;
 #else
 		const int gap = 4;
@@ -65,7 +65,11 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			return -EINVAL;
 		const unsigned char* in = optval;
 		for (int i = 0; i < linux_len; i++) gr[i] = 0;
-		for (int i = 0; i < 4; i++) gr[i] = in[i];
+		// the interface index, an integer in the kernel's byte order
+		unsigned int ifindex;
+		__builtin_memcpy(&ifindex, in, sizeof(ifindex));
+		ifindex = linux_le32(ifindex);
+		__builtin_memcpy(gr, &ifindex, sizeof(ifindex));
 		for (int k = 0; k < nsa; k++) {
 			const unsigned char* bsa = in + 4 + 128 * k;
 			unsigned char* sa = gr + 4 + gap + 128 * k;
@@ -74,8 +78,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			sa[0] = (unsigned char) fam; sa[1] = (unsigned char) (fam >> 8);
 		}
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-				((long[6]) { fd, level, lname[optname - 80], gr, linux_len, 0 }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, level, lname[optname - 80], gr, linux_len, 0);
 #else
 		ret = LINUX_SYSCALL(__NR_setsockopt, fd, level, lname[optname - 80], gr, linux_len);
 #endif
@@ -90,10 +93,10 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 	{
 		if (optval == NULL || optlen < (int)sizeof(int))
 			return -EINVAL;
-		struct { unsigned int multiaddr, address; int ifindex; } mr = { 0, 0, *(const int*) optval };
+		// the addresses are in network byte order, the index in the kernel's
+		struct { unsigned int multiaddr, address; int ifindex; } mr = { 0, 0, (int) linux_le32(*(const int*) optval) };
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-				((long[6]) { fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr), 0 }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr), 0);
 #else
 		ret = LINUX_SYSCALL(__NR_setsockopt, fd, 0, LINUX_IP_MULTICAST_IF, &mr, sizeof(mr));
 #endif
@@ -105,8 +108,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 		int on = *(const int*) optval != 0;
 		int v = on || sockopt_extra_recvif(fd) || sockopt_extra_recvdst(fd);
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-				((long[6]) { fd, 0, LINUX_IP_PKTINFO, &v, sizeof(v), 0 }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, 0, LINUX_IP_PKTINFO, &v, sizeof(v), 0);
 #else
 		ret = LINUX_SYSCALL(__NR_setsockopt, fd, 0, LINUX_IP_PKTINFO, &v, sizeof(v));
 #endif
@@ -147,8 +149,7 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 	}
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SETSOCKOPT,
-			((long[6]) { fd, linux_level, linux_optname, optval, optlen, 0 }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_SETSOCKOPT, fd, linux_level, linux_optname, optval, optlen, 0);
 #else
 	ret = LINUX_SYSCALL(__NR_setsockopt, fd, linux_level, linux_optname,
 			optval, optlen);

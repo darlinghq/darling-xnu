@@ -151,6 +151,21 @@ __darling_mach_syscall_entry:
 __darling_mach_syscall_exit:
 	.quad Lexit_hook
 
+#elif defined(__ppc__)
+
+#include <darling/emulation/xnu_syscall/ppc_dispatch.h>
+
+// The trap stubs branch here (osfmk/mach/ppc/syscall_sw.h) with the negated trap number in r0
+__darling_mach_syscall:
+	neg r12, r0
+	cmpwi r0, 0
+	bge+ 4f
+	mr r0, r12
+4:
+	PPC_DISPATCH(___mach_syscall_table, 128, ___unknown_mach_syscall)
+
+	PPC_DISPATCH_TABLE_POINTER(___mach_syscall_table)
+
 #else
 #	error Missing assembly
 #endif
