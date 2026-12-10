@@ -1,5 +1,8 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
 
+#include <sys/socket.h>
+#include <sys/sys_domain.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <stddef.h>
 #include <sys/errno.h>
 
@@ -17,6 +20,12 @@ extern void* memcpy(void*, const void*, __SIZE_TYPE__);
 long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 {
 	int ret, linux_level, linux_optname;
+
+	if (level == SYSPROTO_CONTROL) {
+		ret = kernel_control_getsockopt(fd, optname, optval, optlen);
+		if (ret != -ENOTTY)
+			return ret;
+	}
 
 	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGPIPE)
 	{
@@ -80,7 +89,13 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 	{
 		if (level == BSD_SOL_SOCKET)
 		{
-			if (optname == BSD_SO_LINGER_TICKS)
+			if (optname == BSD_SO_TYPE && optval && optlen && *optlen == sizeof(int) &&
+				*(int *)optval == SOCK_SEQPACKET) {
+				uint32_t unit;
+				if (kernel_control_query(fd, &unit) == 0)
+					*(int *)optval = SOCK_DGRAM;
+			}
+			else if (optname == BSD_SO_LINGER_TICKS)
 			{
 				struct xnu_linger* l = (struct xnu_linger*) optval;
 				l->l_linger *= LINGER_TICKS_PER_SEC;
