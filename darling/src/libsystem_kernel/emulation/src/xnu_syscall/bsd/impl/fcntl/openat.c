@@ -29,7 +29,6 @@
 
 extern int strcmp(const char *s1, const char *s2);
 extern char* strcpy(char* dst, const char* src);
-extern char* strstr(const char* haystack, const char* needle);
 
 // O_SYMLINK opens the object itself; unlike what its name suggests it only differs from a plain open when the object
 // is a symlink (observed on macOS 26.7.3: a regular file or directory opened with O_SYMLINK can be read, written
@@ -87,55 +86,6 @@ static int host_file_stat(int fd, struct linux_stat* status)
 #endif
 }
 
-static int check_authenticated_volume(uint64_t device)
-{
-	// Linux's anonymous superblocks are never block devices.
-	unsigned int major = ((device >> 8) & 0xfff) | ((device >> 32) & ~0xfffU);
-	if (!major) {
-		return 0;
-	}
-
-	// Use a read-only open as the compatibility default when no mapped
-	// device can be identified. Some Darling namespaces hide proc devices.
-	int devices = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, "/proc/devices", LINUX_O_RDONLY | LINUX_O_CLOEXEC, 0);
-	if (devices < 0) {
-		return 0;
-	}
-	char buffer[4096];
-	size_t length = 0;
-	int nread;
-	do {
-		nread = LINUX_SYSCALL(__NR_read, devices, buffer + length, sizeof(buffer) - length);
-		if (nread > 0) {
-			length += nread;
-		}
-	} while (nread > 0 && length < sizeof(buffer));
-	LINUX_SYSCALL(__NR_close, devices);
-	if (nread < 0 || length == sizeof(buffer)) {
-		return 0;
-	}
-	buffer[length] = '\0';
-	const char* block = strstr(buffer, "\nBlock devices:\n");
-	if (!block) {
-		return 0;
-	}
-	const char* mapper = strstr(block, " device-mapper\n");
-	if (mapper) {
-		const char* digits = mapper;
-		while (digits > block && digits[-1] >= '0' && digits[-1] <= '9') {
-			--digits;
-		}
-		unsigned int mapper_major = 0;
-		while (digits < mapper) {
-			mapper_major = mapper_major * 10 + (*digits++ - '0');
-		}
-		if (mapper_major == major) {
-			return -ENOTSUP;
-		}
-	}
-	return 0;
-}
-
 long sys_openat_dprotected_np(int fd, const char* path, int flags, int protection_class,
                               int dpflags, int mode, int authfd)
 {
@@ -160,13 +110,12 @@ long sys_openat_dprotected_np(int fd, const char* path, int flags, int protectio
 		result = errno_linux_to_bsd(result);
 	} else if (authfd != AUTH_OPEN_NOAUTHFD && opened.st_dev != reference.st_dev) {
 		result = -EAUTH;
-	} else {
-		result = check_authenticated_volume(opened.st_dev);
 	}
 	if (result < 0) {
 		LINUX_SYSCALL(__NR_close, file);
 		return result;
 	}
+	// Keep ordinary read-only opens working without a filesystem integrity backend.
 	return file;
 }
 
