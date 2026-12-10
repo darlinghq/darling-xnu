@@ -946,6 +946,19 @@ static bool default_action_ignores(int bsd_signum)
 	}
 }
 
+// Whether this handler will run a handler of the application for the signal (unless the server changes the signal,
+// as a debugger can). Only such a signal ends a wait of the thread in XNU: psignal_internal() calls
+// thread_abort_safely() for a signal it delivers, not for one that is ignored, by SIG_IGN or by default, nor for
+// SIGCONT, which this handler passes over. For any other, the interrupt is transparent, as Darling's own are.
+static bool runs_app_handler(int linux_signum)
+{
+	if (linux_signum == LINUX_SIGCONT || linux_signum <= 0 || linux_signum >= 32)
+		return false;
+	if (signum_linux_to_bsd(linux_signum) <= 0)
+		return false;
+	return sig_handlers[linux_signum] != SIG_IGN && sig_handlers[linux_signum] != SIG_DFL;
+}
+
 // xnu forces the restartable-ranges PC check on every sigreturn, because the PC saved in a signal
 // frame is invisible to task_restartable_ranges_synchronize while the handler runs.
 void restart_if_in_restartable_range(struct linux_ucontext* ctxt)
@@ -1050,7 +1063,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	if (ctxt != NULL)
 		sigexc_unpark_abandoned_altstack(ctxt);
 
-	int status = sigexc_interrupt_enter(false);
+	int status = sigexc_interrupt_enter(!runs_app_handler(linux_signum));
 
 	if (status != 0) {
 		handle_signal_without_server(linux_signum, info, ctxt);

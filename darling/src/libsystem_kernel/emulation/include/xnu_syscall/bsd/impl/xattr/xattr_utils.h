@@ -96,13 +96,20 @@ static inline int xattr_is_darwin_visible(const char* name, unsigned long len)
 // size of the list when `namebuf` is NULL, ERANGE when `size` is too
 // small. Returns a negative BSD errno on failure.
 //
+// `extra` is a list of Darwin names, NUL-separated and `extra_len` bytes
+// long, that the file has besides the host attributes (the names in its
+// AppleDouble file); the names the host list has too are listed once.
+// A file system without user attributes has an empty list, as a file
+// system without native extended attributes has on macOS.
+//
 // The host list includes the namespace prefixes and attributes from other
 // namespaces, so its size says nothing about the size of the Darwin list:
 // the whole host list is always read and filtered. It is read into a stack
 // buffer or, if it does not fit, into a buffer of the largest size Linux
 // returns (XATTR_LIST_MAX). There is no separate size query that could go
 // stale before the read, so nothing needs to be retried.
-static inline long xattr_list_to_darwin(int call_nr, long target, char* namebuf, unsigned long size)
+static inline long xattr_list_to_darwin(int call_nr, long target, char* namebuf, unsigned long size,
+		const char* extra, unsigned long extra_len)
 {
 	char stack_buf[2048];
 	char* l_buf = stack_buf;
@@ -122,6 +129,9 @@ static inline long xattr_list_to_darwin(int call_nr, long target, char* namebuf,
 
 		ret = LINUX_SYSCALL(call_nr, target, l_buf, l_bufsize);
 	}
+
+	if (ret == -LINUX_EOPNOTSUPP)
+		ret = 0;
 
 	if (ret < 0)
 	{
@@ -148,6 +158,40 @@ static inline long xattr_list_to_darwin(int call_nr, long target, char* namebuf,
 		// attribute; keep it out of the guest-visible xattr list.
 		static const char hidden[] = "darling.bsdflags";
 		if (len == sizeof(hidden) - 1 && __builtin_memcmp(name, hidden, len) == 0)
+			continue;
+
+		if (namebuf != NULL && total + len + 1 <= size)
+		{
+			__builtin_memcpy(namebuf + total, name, len);
+			namebuf[total + len] = '\0';
+		}
+		total += len + 1;
+	}
+
+	for (pos = 0; pos < extra_len; )
+	{
+		const char* name = extra + pos;
+		unsigned long len = 0, at;
+		int listed = 0;
+
+		while (pos + len < extra_len && name[len] != '\0')
+			len++;
+		pos += len + 1;
+
+		// the host list holds "user.<name>"
+		for (at = 0; at < (unsigned long) ret && !listed; )
+		{
+			const char* host = l_buf + at;
+			unsigned long hlen = 0;
+
+			while (at + hlen < (unsigned long) ret && host[hlen] != '\0')
+				hlen++;
+			at += hlen + 1;
+
+			listed = hlen == XATTR_LINUX_NAMESPACE_LEN + len && xattr_is_darwin_visible(host, hlen) &&
+				__builtin_memcmp(host + XATTR_LINUX_NAMESPACE_LEN, name, len) == 0;
+		}
+		if (listed)
 			continue;
 
 		if (namebuf != NULL && total + len + 1 <= size)

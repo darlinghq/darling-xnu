@@ -9,6 +9,7 @@
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/other/mach/lkm.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 
 #define LINUX_AT_REMOVEDIR	0x200
 
@@ -29,7 +30,12 @@ long sys_rmdir(const char* path)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	// the AppleDouble file with the extended attributes of the directory goes with it
+	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path);
+
 	ret = LINUX_SYSCALL(__NR_unlinkat, vc.dfd, vc.path, LINUX_AT_REMOVEDIR);
+	if (ret >= 0 && sidecar)
+		appledouble_unlink_end(vc.dfd, vc.path);
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);

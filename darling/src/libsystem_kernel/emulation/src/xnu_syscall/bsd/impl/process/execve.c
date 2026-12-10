@@ -1,4 +1,5 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/execve_classic.h>
 
 #include <stdint.h>
 #include <stddef.h>
@@ -200,16 +201,56 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	if (ret < 0)
 		return ret;
 
-	close_internal(fd);
-
 	bool is_script = false;
 	bool is_macho = false;
+	bool is_classic = false;
+	struct vchroot_expand_args launcher;
+	const char* classic_argvp[3]; // referenced until the execve below
 
-	if (ret < 4) {
+	if (ret >= 4) {
+		uint32_t head_magic = *(uint32_t*)shebang;
+		is_macho = head_magic == MH_MAGIC || head_magic == MH_CIGAM || head_magic == MH_MAGIC_64 || head_magic == MH_CIGAM_64 || head_magic == FAT_MAGIC || head_magic == FAT_CIGAM;
+	}
+
+	// DARLING EXTENSION (not macOS behaviour): a classic Mac OS application (a PEF container, or a file whose
+	// resource fork has the code of a PowerPC or 68k application) is started through LaunchCFMApp, which is
+	// what LaunchServices does on macOS, where exec of such a file fails. Only a file that is neither Mach-O,
+	// fat nor a "#!" script and that would not run otherwise (its data fork is empty, binary, or a PEF
+	// container whose tag happens to be text) is looked at. Without LaunchCFMApp (a build without PowerPC
+	// emulation) nothing changes: the file fails with ENOEXEC, or runs as a script, as before.
+	// Test: tests/ppc-cfm/check_exec_classic.sh
+	if (!is_macho && execve_classic_candidate((const uint8_t*) shebang, ret)) {
+		launcher.flags = VCHROOT_FOLLOW;
+		launcher.dfd = get_perthread_wd();
+		strcpy(launcher.path, EXECVE_CLASSIC_LAUNCHER);
+		int launcher_fd = vchroot_expand(&launcher) < 0 ? -1 : sys_open_nocancel(EXECVE_CLASSIC_LAUNCHER, BSD_O_RDONLY, 0);
+		if (launcher_fd >= 0) {
+			close_internal(launcher_fd);
+			is_classic = execve_classic_app(fd, vc.dfd, vc.path, fname, (const uint8_t*) shebang, ret) != 0;
+		}
+	}
+
+	close_internal(fd);
+
+	if (is_classic) {
+		// The launcher takes the application as its only argument (it exits with a usage error for more), and a classic
+		// application has no command line, so the arguments of the caller after argv[0] are not passed on. Its
+		// argv[0] stays the launcher's argv[0].
+		classic_argvp[0] = argvp[0] != NULL ? argvp[0] : fname;
+		classic_argvp[1] = fname;
+		classic_argvp[2] = NULL;
+		argvp = classic_argvp;
+
+		// from here on it is a Mach-O program, the launcher
+		strcpy(vc.path, launcher.path);
+		is_macho = true;
+	}
+
+	if (!is_classic && ret < 4) {
 		return -ENOEXEC;
 	}
 
-	//if (ret >= 4)
+	if (!is_classic)
 	{
 		is_script = shebang[0] == '#' && shebang[1] == '!';
 		if (!is_script)
@@ -222,8 +263,6 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 		}
 	}
 
-	uint32_t magic = *(uint32_t*)shebang;
-	is_macho = magic == MH_MAGIC || magic == MH_CIGAM || magic == MH_MAGIC_64 || magic == MH_CIGAM_64 || magic == FAT_MAGIC || magic == FAT_CIGAM;
 
 	if (is_script)
 	{
