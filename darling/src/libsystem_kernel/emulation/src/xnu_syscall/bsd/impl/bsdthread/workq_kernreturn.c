@@ -499,8 +499,6 @@ void workq_postfork_child(void)
 long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 {
 #ifndef VARIANT_DYLD
-	struct wq_kevent_data* wq_event = NULL;
-
 	// item is only used with WQOPS_QUEUE_ADD
 	switch (options)
 	{
@@ -528,8 +526,10 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 		}
 		case WQOPS_QUEUE_REQTHREAD_FOR_KEVENT:
 		{
-			wq_event = (struct wq_kevent_data*) item;
-			affinity = 1;
+			int flags = extract_wq_flags(prio);
+			if (prio & _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG)
+				flags |= WQ_FLAG_THREAD_EVENT_MANAGER;
+			return queue_requests(flags, 1, (struct wq_kevent_data*)item);
 		}
 		case WQOPS_QUEUE_REQTHREADS:
 		{
@@ -538,7 +538,7 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 				return 0;
 
 			// Never waits for a worker: what cannot run now stays pending.
-			return queue_requests(extract_wq_flags(prio), affinity, wq_event);
+			return queue_requests(extract_wq_flags(prio), affinity, NULL);
 		}
 		case WQOPS_SETUP_DISPATCH: {
 			// TODO: actually do something with the info passed in
