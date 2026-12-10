@@ -13,7 +13,6 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <_libkernel_init.h>
 
-extern _libkernel_functions_t _libkernel_functions;
 
 extern void kqueue_dup(int oldfd, int newfd);
 
@@ -55,8 +54,8 @@ long sys_dup2(int fd_from, int fd_to)
 		// fd_to was closed and now refers to fd_from's file: libkqueue's registrations
 		// of the old file must not follow the number. The replacement is atomic, so no
 		// other thread can get fd_to in between, unlike with close().
-		if (_libkernel_functions && _libkernel_functions->kqueue_closed_fd)
-			_libkernel_functions->kqueue_closed_fd(fd_to);
+		if (_darling_libkernel_functions && _darling_libkernel_functions->kqueue_closed_fd)
+			_darling_libkernel_functions->kqueue_closed_fd(fd_to);
 		kqueue_dup(fd_from, fd_to);
 		bpf_device_close(fd_to);
 		bpf_device_dup(fd_from, fd_to);

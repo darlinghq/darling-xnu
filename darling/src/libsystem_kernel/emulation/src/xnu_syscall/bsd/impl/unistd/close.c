@@ -13,7 +13,6 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 #include <_libkernel_init.h>
 
-extern _libkernel_functions_t _libkernel_functions;
 
 long sys_close(int fd)
 {
@@ -32,8 +31,8 @@ long sys_close_nocancel(int fd)
 		return 0;
 	}
 
-	if (_libkernel_functions && _libkernel_functions->kqueue_close) {
-		if (_libkernel_functions->kqueue_close(fd)) {
+	if (_darling_libkernel_functions && _darling_libkernel_functions->kqueue_close) {
+		if (_darling_libkernel_functions->kqueue_close(fd)) {
 			// this FD belongs to libkqueue and it will take care of closing it
 			return 0;
 		}
@@ -48,8 +47,8 @@ long sys_close_nocancel(int fd)
 
 	// Drop libkqueue's registrations for this number before releasing it: once it is
 	// released, another thread can get the same number and register it with a kqueue.
-	if (_libkernel_functions && _libkernel_functions->kqueue_closed_fd)
-		_libkernel_functions->kqueue_closed_fd(fd);
+	if (_darling_libkernel_functions && _darling_libkernel_functions->kqueue_closed_fd)
+		_darling_libkernel_functions->kqueue_closed_fd(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
