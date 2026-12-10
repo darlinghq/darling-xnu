@@ -83,7 +83,12 @@ typedef const struct _darling_libkernel_functions {
 	int (*kqueue_close)(int kq);
 } *_darling_libkernel_functions_t;
 
+#ifdef VARIANT_DYLD
+// Static dyld uses the emulation objects before libSystem is initialized.
+static const _darling_libkernel_functions_t _darling_libkernel_functions = 0;
+#else
 extern _darling_libkernel_functions_t _darling_libkernel_functions;
+#endif
 #endif
 
 typedef const struct _libkernel_string_functions {
