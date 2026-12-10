@@ -1,9 +1,16 @@
+#define __PTHREAD_EXPOSE_INTERNALS__ 1
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
 
 #include <stddef.h>
 #include <sys/errno.h>
 #include <sys/fcntl.h>
 #include <sys/mman.h>
+
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+#include <pthread.h>
+#include <libsimple/lock.h>
+#include <pthread/priority_private.h>
+#endif
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
@@ -24,6 +31,93 @@ static void kevent_qos_to_64(const struct kevent_qos_s *ev, struct kevent64_s* e
 static void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev);
 
 #define KEVENT_STACK_BATCH 16
+
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+static libsimple_lock_t workq_event_lock = LIBSIMPLE_LOCK_INITIALIZER;
+static bool workq_event_manager_running;
+static bool workq_event_atfork_registered;
+
+extern void sigexc_setup2(void);
+
+static void* workq_event_manager(void* argument)
+{
+	int kq = (int)(intptr_t) argument;
+	struct kevent64_s ready[KEVENT_STACK_BATCH];
+	struct kevent_qos_s events[KEVENT_STACK_BATCH];
+	int priority = _pthread_default_priority(0);
+
+	// pthread_create can inherit the emulated syscall's signal mask.
+	sigexc_setup2();
+	for (;;) {
+		int count = sys_kevent64(kq, NULL, 0, ready, KEVENT_STACK_BATCH, 0, NULL);
+		if (count == -EINTR)
+			continue;
+		if (count < 0)
+			break;
+		if (count == 0)
+			continue;
+
+		for (int i = 0; i < count; ++i)
+			kevent_64_to_qos(&ready[i], &events[i]);
+		struct wq_kevent_data delivery = {
+			.events = events,
+			.nevents = count,
+			.capacity = KEVENT_STACK_BATCH,
+		};
+		if (sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &delivery, 1, priority) < 0)
+			break;
+		sem_down(&delivery.sem, -1);
+
+		// libpthread's worker callback may return a changelist to apply before
+		// the next scan. Scan only after the backend has applied those changes.
+		for (int i = 0; i < delivery.nevents; ++i)
+			kevent_qos_to_64(&events[i], &ready[i]);
+		if (delivery.nevents > 0)
+			sys_kevent64(kq, ready, delivery.nevents, NULL, 0, KEVENT_FLAG_ERROR_EVENTS, NULL);
+	}
+
+	libsimple_lock_lock(&workq_event_lock);
+	workq_event_manager_running = false;
+	libsimple_lock_unlock(&workq_event_lock);
+	return NULL;
+}
+
+static void workq_event_fork_child(void)
+{
+	libsimple_lock_init(&workq_event_lock);
+	workq_event_manager_running = false;
+	__atomic_store_n(&default_kq, -1, __ATOMIC_RELAXED);
+}
+
+static int start_workq_event_manager(int kq)
+{
+	pthread_attr_t attr;
+	pthread_t thread;
+	int error = 0;
+
+	libsimple_lock_lock(&workq_event_lock);
+	if (workq_event_manager_running)
+		goto out;
+	if (!workq_event_atfork_registered) {
+		error = pthread_atfork(NULL, NULL, workq_event_fork_child);
+		if (error != 0)
+			goto out;
+		workq_event_atfork_registered = true;
+	}
+	error = pthread_attr_init(&attr);
+	if (error != 0)
+		goto out;
+	error = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	if (error == 0)
+		error = pthread_create(&thread, &attr, workq_event_manager, (void*)(intptr_t) kq);
+	pthread_attr_destroy(&attr);
+	if (error == 0)
+		workq_event_manager_running = true;
+out:
+	libsimple_lock_unlock(&workq_event_lock);
+	return error;
+}
+#endif
 
 // Batches too large for the stack are mapped directly, as libsystem_kernel
 // sits below the malloc implementation. Returns NULL on failure.
@@ -62,14 +156,16 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 	struct kevent64_s* mapped_changes = NULL;
 	struct kevent64_s* mapped_events = NULL;
 	unsigned long mapped_changes_size = 0, mapped_events_size = 0;
+	bool workq = (flags & KEVENT_FLAG_WORKQ) != 0;
+	bool error_events = (flags & KEVENT_FLAG_ERROR_EVENTS) != 0;
 
 	if (nchanges < 0 || nevents < 0)
 		return -EINVAL;
 
-	if ((kq == -1) != !!(flags & KEVENT_FLAG_WORKQ))
+	if ((kq == -1) != workq)
 		return -EINVAL;
 
-	if (__atomic_load_n(&default_kq, __ATOMIC_ACQUIRE) == -1)
+	if (workq && __atomic_load_n(&default_kq, __ATOMIC_ACQUIRE) == -1)
 	{
 		int expected = -1;
 		int new_kq = sys_kqueue();
@@ -81,6 +177,20 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 		if (!__atomic_compare_exchange_n(&default_kq, &expected, new_kq, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 			sys_close_nocancel(new_kq);
 	}
+
+	if (workq)
+		kq = __atomic_load_n(&default_kq, __ATOMIC_ACQUIRE);
+
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	// Darwin's error-only submissions register events for independent workq
+	// delivery. Starting the waiter before applying the first changelist
+	// leaves the queue ready even if registration itself reports an error.
+	if (workq && error_events) {
+		int error = start_workq_event_manager(kq);
+		if (error != 0)
+			return -error;
+	}
+#endif
 
 	// Counts come from the caller: keep small batches on the stack, map larger ones
 	if (changelist != NULL && nchanges > 0)
@@ -114,16 +224,12 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 			eventlist64 = mapped_events;
 		}
 	}
-	if (nevents == 0 && (flags & KEVENT_FLAG_WORKQ))
+	if (nevents == 0 && workq && !error_events)
 	{
 		eventlist = &workq_event;
 		nevents = 1;
 		eventlist64 = small_events;
 	}
-
-	// kq is -1 for the workqueue's kqueue, which is the process's default one
-	if (flags & KEVENT_FLAG_WORKQ)
-		kq = __atomic_load_n(&default_kq, __ATOMIC_ACQUIRE);
 
 	rv = sys_kevent64(kq, changelist64, nchanges, eventlist64, nevents, flags, (flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL);
 
@@ -135,7 +241,7 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 			kevent_64_to_qos(&eventlist64[i], &eventlist[i]);
 	}
 
-	if ((flags & KEVENT_FLAG_WORKQ) && rv > 0)
+	if (workq && !error_events && rv > 0)
 	{
 		// Pass to workqueue and wait
 		wq_kevent.sem = 0;
