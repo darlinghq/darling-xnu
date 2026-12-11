@@ -453,6 +453,20 @@ set_source_files_properties(${CMAKE_BINARY_DIR}/src/external/darlingserver/src/r
 	COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/include/linux_premigration/resources/dserver-rpc-defs.h"
 )
 
+# The arm64 instruction emulation runs in the SIGILL handler, possibly before libsystem_c, which provides the
+# stack protector's guard and failure handler, is initialized: keep it independent of them.
+set_source_files_properties(
+	src/linux_premigration/signal/arm64_insn_emu.c
+	src/linux_premigration/signal/arm64_insn_table.c
+	src/linux_premigration/signal/arm64_insn_table_crypto.c
+	src/linux_premigration/signal/arm64_insn_table_fp.c
+	src/linux_premigration/signal/arm64_insn_table_fp16.c
+	src/linux_premigration/signal/arm64_insn_table_lse.c
+	src/linux_premigration/signal/arm64_insn_table_misc.c
+	src/linux_premigration/signal/arm64_insn_table_simd.c
+	PROPERTIES COMPILE_OPTIONS "-fno-stack-protector"
+)
+
 include_directories(
 	${CMAKE_SOURCE_DIR}/src/libsimple/include
 )
