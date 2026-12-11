@@ -21,6 +21,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #define _DARLING_ARM64_INSN_EMU_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Reads DARLING_ARM64_INSN_EMU from the environment (arm64_insn_emu.c). Called once, at libsystem_kernel's
@@ -55,10 +56,24 @@ void arm64_insn_emu_init(const char* envp[]);
 // Handles a SIGILL raised for the instruction at regs->pc. Returns true when the thread can resume with *regs
 // (the instruction was patched and runs again, or it was emulated and PC moved past it), false when the
 // instruction is not one it handles. Async-signal-safe.
-bool arm64_insn_emu_sigill(struct linux_gregset* regs);
+//
+// fpsimd is the FP/SIMD record of the signal frame (arm64_insn_emu_fpsimd()), or NULL if it has none; entries that
+// need FP/SIMD registers do not emulate without it. Changes made to it are what the thread resumes with.
+bool arm64_insn_emu_sigill(struct linux_gregset* regs, struct linux_fpsimd_context* fpsimd);
+
+// The FP/SIMD record (FPSIMD_MAGIC) among the records of a signal frame's __reserved area, or NULL.
+struct linux_fpsimd_context* arm64_insn_emu_fpsimd(struct linux_mcontext* mcontext);
+
+// The registers an emulation works on: the general-purpose ones, and the FP/SIMD ones (NULL when the signal frame
+// has none; an emulation that needs them then returns false).
+struct arm64_insn_state
+{
+	struct linux_gregset* regs;
+	struct linux_fpsimd_context* fpsimd;
+};
 
 // The longest instruction sequence a table entry may produce (the branch back is not counted).
-#define ARM64_INSN_EMU_MAX_SEQ 24
+#define ARM64_INSN_EMU_MAX_SEQ 64
 
 // A replacement sequence being built. Sequences must be position-independent: branches inside the sequence are
 // fine, PC-relative references to anything outside it are not (the sequence runs either at the faulting address
@@ -70,8 +85,9 @@ struct arm64_insn_seq
 	bool overflow;
 	// bytes by which the sequence has lowered SP so far (arm64_insn_save())
 	unsigned frame;
-	// registers saved by arm64_insn_save(), bit n for Xn, and whether NZCV was
+	// registers saved by arm64_insn_save(), bit n for Xn (saved) or Qn (saved_v), and whether NZCV was
 	uint32_t saved;
+	uint32_t saved_v;
 	bool saved_nzcv;
 };
 
@@ -86,13 +102,27 @@ struct arm64_insn_entry
 	// Appends the instructions that do what insn does to seq. Returns false if it cannot (seq is then
 	// discarded). NULL: never patched, always emulated.
 	bool (*replace)(uint32_t insn, struct arm64_insn_seq* seq);
-	// Performs insn on the saved registers and moves regs->pc past it. Returns false if it cannot. Used only
-	// when patching is impossible. NULL: no emulation.
-	bool (*emulate)(uint32_t insn, struct linux_gregset* regs);
+	// Performs insn on the saved registers and moves state->regs->pc past it. Returns false if it cannot. Used
+	// only when patching is impossible. NULL: no emulation.
+	bool (*emulate)(uint32_t insn, struct arm64_insn_state* state);
 };
 
-extern const struct arm64_insn_entry arm64_insn_table[];
-extern const unsigned arm64_insn_table_count;
+// The table is in groups, one file each (arm64_insn_table*.c); arm64_insn_table.c lists them. Lookup takes the
+// first entry that matches, in the order of the groups and of the entries in them.
+struct arm64_insn_group
+{
+	const struct arm64_insn_entry* entries;
+	const unsigned* count;
+};
+
+extern const struct arm64_insn_group arm64_insn_groups[];
+extern const unsigned arm64_insn_group_count;
+
+// Declares a group's table, as its file defines it: const struct arm64_insn_entry arm64_insn_table_<name>[] and
+// const unsigned arm64_insn_table_<name>_count.
+#define ARM64_INSN_GROUP(name) \
+	extern const struct arm64_insn_entry arm64_insn_table_##name[]; \
+	extern const unsigned arm64_insn_table_##name##_count
 
 // Fields of an instruction word.
 static inline uint32_t arm64_insn_bits(uint32_t insn, unsigned lsb, unsigned width)
@@ -112,6 +142,78 @@ static inline unsigned arm64_insn_rn(uint32_t insn) { return (insn >> 5) & 0x1f;
 
 // Register 31 is SP as the base of a load or store, and in ADD/SUB (immediate); elsewhere it is the zero register.
 #define ARM64_REG_SP_OR_ZR 31
+
+// ---- helpers for emulations ------------------------------------------------------------------------------------
+
+// The general-purpose register n as a base (31: SP) or as a value (31: zero).
+static inline uint64_t arm64_insn_base(const struct arm64_insn_state* state, unsigned n)
+{
+	return n == ARM64_REG_SP_OR_ZR ? state->regs->sp : state->regs->regs[n];
+}
+
+static inline uint64_t arm64_insn_xreg(const struct arm64_insn_state* state, unsigned n)
+{
+	return n == ARM64_REG_SP_OR_ZR ? 0 : state->regs->regs[n];
+}
+
+// Writes register n (31, the zero register: nothing).
+static inline void arm64_insn_set_xreg(struct arm64_insn_state* state, unsigned n, uint64_t value)
+{
+	if (n != ARM64_REG_SP_OR_ZR)
+		state->regs->regs[n] = value;
+}
+
+// NZCV, in bits 31-28 as in PSTATE and the NZCV system register.
+static inline uint32_t arm64_insn_nzcv(const struct arm64_insn_state* state)
+{
+	return (uint32_t) state->regs->pstate & 0xf0000000u;
+}
+
+static inline void arm64_insn_set_nzcv(struct arm64_insn_state* state, uint32_t nzcv)
+{
+	state->regs->pstate = (state->regs->pstate & ~0xf0000000ull) | (nzcv & 0xf0000000u);
+}
+
+// SIMD&FP register n, all 128 bits (state->fpsimd must not be NULL). Lane i of size 1 << size bytes is at byte
+// offset i << size (little-endian).
+static inline void* arm64_insn_vreg(struct arm64_insn_state* state, unsigned n)
+{
+	return &state->fpsimd->vregs[n];
+}
+
+// Runs host floating-point code as the faulting thread would: arm64_insn_fp_begin() sets the host FPCR to the
+// thread's and clears the host FPSR; arm64_insn_fp_end() adds the exception flags the host raised meanwhile to the
+// thread's FPSR and puts the host's FPCR and FPSR back. Between the two, plain C floating-point arithmetic and
+// conversions (Armv8.0 instructions) round, flush and raise flags under the thread's FPCR.
+//
+// The compiler does not know that these change how arithmetic behaves, and may move register-only arithmetic across
+// them: pass the operands through ARM64_INSN_FP_OPAQUE() after arm64_insn_fp_begin() and the results through it
+// before arm64_insn_fp_end().
+#define ARM64_INSN_FP_OPAQUE(x) __asm__ volatile("" : "+w"(x))
+
+struct arm64_insn_fp_saved
+{
+	uint64_t fpcr, fpsr;
+};
+
+static inline struct arm64_insn_fp_saved arm64_insn_fp_begin(const struct arm64_insn_state* state)
+{
+	struct arm64_insn_fp_saved saved;
+	__asm__ volatile("mrs %0, fpcr" : "=r"(saved.fpcr));
+	__asm__ volatile("mrs %0, fpsr" : "=r"(saved.fpsr));
+	__asm__ volatile("msr fpcr, %0" : : "r"((uint64_t) state->fpsimd->fpcr) : "memory");
+	__asm__ volatile("msr fpsr, xzr" : : : "memory");
+	return saved;
+}
+
+static inline void arm64_insn_fp_end(struct arm64_insn_state* state, struct arm64_insn_fp_saved saved)
+{
+	uint64_t raised;
+	__asm__ volatile("mrs %0, fpsr" : "=r"(raised) : : "memory");
+	state->fpsimd->fpsr |= (uint32_t) raised;
+	__asm__ volatile("msr fpsr, %0" : : "r"(saved.fpsr) : "memory");
+	__asm__ volatile("msr fpcr, %0" : : "r"(saved.fpcr) : "memory");
+}
 
 // Encoders (Arm Architecture Reference Manual, DDI 0487). size is log2 of the access size in bytes (0 byte,
 // 1 halfword, 2 word, 3 doubleword). Register numbers are 0-31.
@@ -169,6 +271,17 @@ static inline uint32_t arm64_enc_ldr_x(unsigned rt, unsigned rn, uint32_t offset
 	return 0xf9400000u | ((offset / 8) << 10) | (rn << 5) | rt;
 }
 
+// STR Qt, [Xn|SP, #offset] and LDR Qt, [Xn|SP, #offset] (offset a multiple of 16, below 65536)
+static inline uint32_t arm64_enc_str_q(unsigned rt, unsigned rn, uint32_t offset)
+{
+	return 0x3d800000u | ((offset / 16) << 10) | (rn << 5) | rt;
+}
+
+static inline uint32_t arm64_enc_ldr_q(unsigned rt, unsigned rn, uint32_t offset)
+{
+	return 0x3dc00000u | ((offset / 16) << 10) | (rn << 5) | rt;
+}
+
 // MRS Xt, NZCV and MSR NZCV, Xt
 static inline uint32_t arm64_enc_mrs_nzcv(unsigned rt) { return 0xd53b4200u | rt; }
 static inline uint32_t arm64_enc_msr_nzcv(unsigned rt) { return 0xd51b4200u | rt; }
@@ -194,14 +307,21 @@ static inline uint32_t arm64_enc_b_cond(unsigned cond, int32_t insns)
 // Appends one instruction.
 void arm64_insn_emit(struct arm64_insn_seq* seq, uint32_t insn);
 
-// A register from x9-x17 outside avoid (bit n for Xn), for use as scratch after arm64_insn_save().
+// A register from x9-x17 outside avoid (bit n for Xn), for use as scratch after arm64_insn_save(). avoid must
+// leave one of them free (a sequence that needs more scratch registers than that must pick them itself).
 unsigned arm64_insn_scratch(uint32_t avoid);
 
 // Saves the registers of mask (bit n for Xn), and NZCV if nzcv is true (which needs a register in mask), on the
 // stack below the 128-byte red zone of Darwin's arm64 ABI: lowers SP by the red zone plus the save area. Once per
 // sequence; arm64_insn_restore() undoes it and must come last.
 void arm64_insn_save(struct arm64_insn_seq* seq, uint32_t mask, bool nzcv);
+// The same, with the SIMD&FP registers of vmask (bit n for Qn, all 128 bits) as well.
+void arm64_insn_save_v(struct arm64_insn_seq* seq, uint32_t mask, uint32_t vmask, bool nzcv);
 void arm64_insn_restore(struct arm64_insn_seq* seq);
+
+// A SIMD&FP register outside avoid (bit n for Vn), for use as scratch after arm64_insn_save_v(). avoid must
+// leave one free.
+unsigned arm64_insn_scratch_v(uint32_t avoid);
 
 // Xd = Xn + offset, where Xn 31 is the SP the faulting instruction saw (accounting for a frame the sequence
 // pushed). |offset| plus the frame must stay below 4096. Flags are unchanged.

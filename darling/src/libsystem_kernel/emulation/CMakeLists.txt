@@ -110,6 +110,12 @@ set(linux_premigration_sources
 	src/linux_premigration/resources/dserver-rpc-defs.c
 	src/linux_premigration/signal/arm64_insn_emu.c
 	src/linux_premigration/signal/arm64_insn_table.c
+	src/linux_premigration/signal/arm64_insn_table_crypto.c
+	src/linux_premigration/signal/arm64_insn_table_fp.c
+	src/linux_premigration/signal/arm64_insn_table_fp16.c
+	src/linux_premigration/signal/arm64_insn_table_lse.c
+	src/linux_premigration/signal/arm64_insn_table_misc.c
+	src/linux_premigration/signal/arm64_insn_table_simd.c
 	src/linux_premigration/signal/sig_restorer.S
 	src/linux_premigration/signal/sigexc.c
 	src/linux_premigration/elfcalls_wrapper.c
@@ -445,6 +451,20 @@ set_source_files_properties(src/legacy_path/signal/sigexc.c PROPERTIES OBJECT_DE
 set_source_files_properties(${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c PROPERTIES
 	GENERATED TRUE
 	COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/include/linux_premigration/resources/dserver-rpc-defs.h"
+)
+
+# The arm64 instruction emulation runs in the SIGILL handler, possibly before libsystem_c, which provides the
+# stack protector's guard and failure handler, is initialized: keep it independent of them.
+set_source_files_properties(
+	src/linux_premigration/signal/arm64_insn_emu.c
+	src/linux_premigration/signal/arm64_insn_table.c
+	src/linux_premigration/signal/arm64_insn_table_crypto.c
+	src/linux_premigration/signal/arm64_insn_table_fp.c
+	src/linux_premigration/signal/arm64_insn_table_fp16.c
+	src/linux_premigration/signal/arm64_insn_table_lse.c
+	src/linux_premigration/signal/arm64_insn_table_misc.c
+	src/linux_premigration/signal/arm64_insn_table_simd.c
+	PROPERTIES COMPILE_OPTIONS "-fno-stack-protector"
 )
 
 include_directories(
