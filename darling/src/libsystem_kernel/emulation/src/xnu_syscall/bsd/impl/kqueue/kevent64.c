@@ -30,6 +30,7 @@ int kevent64_qos_impl(int kq, const struct kevent64_s *changelist, int nchanges,
 
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 extern const int kevent64_qos_returns_message_priority __attribute__((weak_import));
+extern const int kevent64_qos_returns_mach_auxiliary __attribute__((weak_import));
 
 extern int kevent64_qos_data_impl(int kq, const struct kevent64_s *changelist, int nchanges,
 			struct kevent64_s *eventlist, int nevents, unsigned int flags,
@@ -46,6 +47,7 @@ long sys_kevent64_qos_data(int kq, const struct kevent64_s *changelist, int ncha
 {
 	int ret;
 	bool has_message_priority = false;
+	bool has_mach_auxiliary = false;
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 	if (data_out != NULL && data_available != NULL && kevent64_qos_data_impl != NULL) {
 		size_t initial = *data_available;
@@ -62,10 +64,15 @@ long sys_kevent64_qos_data(int kq, const struct kevent64_s *changelist, int ncha
 	}
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 	has_message_priority = &kevent64_qos_returns_message_priority != NULL && kevent64_qos_returns_message_priority;
+	has_mach_auxiliary = &kevent64_qos_returns_mach_auxiliary != NULL && kevent64_qos_returns_mach_auxiliary;
 #endif
 	if (event_qos && !has_message_priority) {
 		for (int i = 0; i < ret; ++i)
 			event_qos[i].ext[2] = 0;
+	}
+	if (event_qos && !has_mach_auxiliary) {
+		for (int i = 0; i < ret; ++i)
+			event_qos[i].ext[3] = 0;
 	}
 	return ret == -1 ? -errno : ret;
 }
