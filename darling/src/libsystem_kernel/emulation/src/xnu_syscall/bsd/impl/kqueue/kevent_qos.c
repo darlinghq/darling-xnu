@@ -42,6 +42,21 @@ struct workq_receive_area {
 	_Alignas(uint64_t) unsigned char storage[WQ_KEVENT_DATA_SIZE];
 };
 
+struct legacy_workq_event {
+	struct wq_kevent_data delivery;
+	struct workq_receive_area area;
+	bool child;
+};
+
+static void complete_legacy_workq_event(struct wq_kevent_data* delivery)
+{
+	struct legacy_workq_event* event = (void*)delivery;
+	if (event->child)
+		sys_munmap(event, sizeof(*event));
+	else
+		sem_up(&delivery->sem);
+}
+
 // The manager can scan once while every worker still owns a different area.
 static struct workq_receive_area workq_receive_areas[WQ_MAX_THREADS + 1];
 static unsigned int workq_receive_refs[WQ_MAX_THREADS + 1];
@@ -247,6 +262,9 @@ void workq_event_postfork_child(struct wq_kevent_data* current_delivery)
 		batch->kq = -1;
 		batch->synchronous = false;
 		--workq_event_batch_space;
+	} else if (current_delivery && current_delivery->completed == complete_legacy_workq_event) {
+		struct legacy_workq_event* event = (void*)current_delivery;
+		event->child = true;
 	}
 }
 
@@ -305,6 +323,12 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 	struct kevent64_s* changelist64 = NULL;
 	struct kevent64_s* eventlist64 = NULL;
 	struct wq_kevent_data wq_kevent;
+	struct wq_kevent_data* delivery = &wq_kevent;
+	void (*complete)(struct wq_kevent_data*) = NULL;
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	struct legacy_workq_event* legacy = NULL;
+	unsigned long legacy_available;
+#endif
 	struct timespec polling_timeout = {};
 	struct kevent64_s small_changes[KEVENT_STACK_BATCH], small_events[KEVENT_STACK_BATCH];
 	struct kevent_qos_s workq_event;
@@ -386,6 +410,25 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 		eventlist64 = small_events;
 	}
 
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	// The implicit delivery has no user event list to retain receive data.
+	if (eventlist == &workq_event && (!data_out || !data_available)) {
+		legacy = sys_mmap(NULL, sizeof(*legacy), PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANON, -1, 0);
+		if ((uintptr_t)legacy >= (uintptr_t)-4095) {
+			rv = (int)(intptr_t)legacy;
+			legacy = NULL;
+			goto out;
+		}
+		delivery = &legacy->delivery;
+		complete = complete_legacy_workq_event;
+		data_out = legacy->area.storage;
+		legacy_available = sizeof(legacy->area.storage);
+		data_available = &legacy_available;
+		flags |= KEVENT_FLAG_STACK_DATA;
+	}
+#endif
+
 	rv = sys_kevent64_qos_data(kq, changelist64, nchanges, eventlist64, nevents, flags,
 		(flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL, changelist, eventlist,
 		data_out, data_available);
@@ -401,30 +444,30 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 	if (workq && !error_events && rv > 0)
 	{
 		// Pass to workqueue and wait
-		wq_kevent = (struct wq_kevent_data) {
+		*delivery = (struct wq_kevent_data) {
 			.events = eventlist,
 			.nevents = rv,
 			.capacity = nevents,
+			.completed = complete,
 		};
 
-		// Preserve the legacy synchronous workqueue call path.
-		int request = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &wq_kevent, 1, 0);
-		if (request < 0)
-		{
-			kevent_buffer_unmap(mapped_events, mapped_events_size);
-			kevent_buffer_unmap(mapped_changes, mapped_changes_size);
-			return request;
+		int request = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, delivery, 1, 0);
+		if (request < 0) {
+			rv = request;
+			goto out;
 		}
-		
-		// __simple_printf("waiting for workq processing\n");
-		sem_down(&wq_kevent.sem, -1);
+		sem_down(&delivery->sem, -1);
 
-		rv = wq_kevent.nevents;
+		rv = delivery->nevents;
 		if (rv > 0)
-			memmove(eventlist, wq_kevent.events, (size_t) rv * sizeof(struct kevent_qos_s));
-		// __simple_printf("workq done processing, returning %d to caller\n", rv);
+			memmove(eventlist, delivery->events, (size_t)rv * sizeof(struct kevent_qos_s));
 	}
 
+out:
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	if (legacy != NULL)
+		sys_munmap(legacy, sizeof(*legacy));
+#endif
 	kevent_buffer_unmap(mapped_events, mapped_events_size);
 	kevent_buffer_unmap(mapped_changes, mapped_changes_size);
 	return rv;
