@@ -40,17 +40,46 @@ static bool workq_event_atfork_registered;
 
 extern void sigexc_setup2(void);
 
+static int workq_event_priority(int qos)
+{
+	return qos ? qos : _pthread_default_priority(0);
+}
+
+static int deliver_workq_events(int kq, const struct kevent_qos_s *pending, int count, int priority)
+{
+	struct kevent_qos_s events[KEVENT_STACK_BATCH];
+	struct kevent64_s changes[KEVENT_STACK_BATCH];
+	memmove(events, pending, (size_t)count * sizeof(*events));
+	struct wq_kevent_data delivery = {
+		.events = events,
+		.nevents = count,
+		.capacity = KEVENT_STACK_BATCH,
+	};
+	int status = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &delivery, 1, priority);
+	if (status < 0)
+		return status;
+	sem_down(&delivery.sem, -1);
+
+	// Apply the worker's returned changes before resuming the scan.
+	for (int i = 0; i < delivery.nevents; ++i)
+		kevent_qos_to_64(&events[i], &changes[i]);
+	if (delivery.nevents > 0)
+		sys_kevent64_qos(kq, changes, delivery.nevents, NULL, 0,
+			KEVENT_FLAG_ERROR_EVENTS, NULL, events, NULL);
+	return 0;
+}
+
 static void* workq_event_manager(void* argument)
 {
 	int kq = (int)(intptr_t) argument;
 	struct kevent64_s ready[KEVENT_STACK_BATCH];
 	struct kevent_qos_s events[KEVENT_STACK_BATCH];
-	int priority = _pthread_default_priority(0);
 
 	// pthread_create can inherit the emulated syscall's signal mask.
 	sigexc_setup2();
 	for (;;) {
-		int count = sys_kevent64(kq, NULL, 0, ready, KEVENT_STACK_BATCH, 0, NULL);
+		int count = sys_kevent64_qos(kq, NULL, 0, ready, KEVENT_STACK_BATCH,
+			0, NULL, NULL, events);
 		if (count == -EINTR)
 			continue;
 		if (count < 0)
@@ -60,23 +89,20 @@ static void* workq_event_manager(void* argument)
 
 		for (int i = 0; i < count; ++i)
 			kevent_64_to_qos(&ready[i], &events[i]);
-		struct wq_kevent_data delivery = {
-			.events = events,
-			.nevents = count,
-			.capacity = KEVENT_STACK_BATCH,
-		};
-		if (sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &delivery, 1, priority) < 0)
-			break;
-		sem_down(&delivery.sem, -1);
-
-		// libpthread's worker callback may return a changelist to apply before
-		// the next scan. Scan only after the backend has applied those changes.
-		for (int i = 0; i < delivery.nevents; ++i)
-			kevent_qos_to_64(&events[i], &ready[i]);
-		if (delivery.nevents > 0)
-			sys_kevent64(kq, ready, delivery.nevents, NULL, 0, KEVENT_FLAG_ERROR_EVENTS, NULL);
+		// One upcall has one priority. In particular, libdispatch drains
+		// anonymous timers only on event-manager deliveries.
+		for (int begin = 0; begin < count;) {
+			int priority = workq_event_priority(events[begin].qos);
+			int end = begin + 1;
+			while (end < count && workq_event_priority(events[end].qos) == priority)
+				++end;
+			if (deliver_workq_events(kq, events + begin, end - begin, priority) < 0)
+				goto out;
+			begin = end;
+		}
 	}
 
+out:
 	libsimple_lock_lock(&workq_event_lock);
 	workq_event_manager_running = false;
 	libsimple_lock_unlock(&workq_event_lock);
@@ -232,7 +258,8 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 		eventlist64 = small_events;
 	}
 
-	rv = sys_kevent64(kq, changelist64, nchanges, eventlist64, nevents, flags, (flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL);
+	rv = sys_kevent64_qos(kq, changelist64, nchanges, eventlist64, nevents, flags,
+		(flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL, changelist, eventlist);
 
 	if (rv > 0)
 	{
@@ -250,6 +277,7 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 		wq_kevent.nevents = rv;
 		wq_kevent.capacity = nevents;
 
+		// Preserve the legacy synchronous workqueue call path.
 		int request = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &wq_kevent, 1, 0);
 		if (request < 0)
 		{
@@ -290,7 +318,7 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
 	ev->ident = ev64->ident;
 	ev->filter = ev64->filter;
 	ev->flags = ev64->flags;
-	ev->qos = 0;
+	ev->xflags = 0;
 	ev->fflags = ev64->fflags;
 	ev->data = ev64->data;
 	ev->udata = ev64->udata;
