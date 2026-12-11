@@ -20,8 +20,13 @@
 #include <darling/emulation/linux_premigration/ext/for-iosurface.h>
 
 #include <sys/fcntl.h>
+#include <sys/errno.h>
 
+#include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 
 #include <darlingserver/rpc.h>
@@ -59,6 +64,20 @@ int __darling_iosurface_lookup(uint32_t surface_id, int* memory) {
 		*memory = received(fd);
 	return result;
 };
+
+int __darling_iosurface_reopen_memory(int memory, int* reopened) {
+	if (memory < 0)
+		return EBADF;
+
+	// Let Linux resolve the descriptor link even when the object is unlinked.
+	char path[32];
+	__simple_sprintf(path, "/proc/self/fd/%d", memory);
+	int fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, path, LINUX_O_RDWR | LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return to_bsd_error(fd);
+	*reopened = fd;
+	return 0;
+}
 
 int __darling_iosurface_publish_gpu_buffer(uint32_t surface_id, int buffer, dserver_iosurface_gpu_buffer_t* info, int* published) {
 	int fd = -1;
