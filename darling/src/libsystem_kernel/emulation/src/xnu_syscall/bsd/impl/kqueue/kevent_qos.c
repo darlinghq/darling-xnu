@@ -36,7 +36,17 @@ static void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s 
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 static libsimple_lock_t workq_event_lock = LIBSIMPLE_LOCK_INITIALIZER;
 static bool workq_event_manager_running;
-static bool workq_event_atfork_registered;
+
+// Keep at most one outstanding batch per worker the workqueue can run.
+struct workq_event_batch {
+	struct wq_kevent_data delivery;
+	struct kevent_qos_s events[KEVENT_STACK_BATCH];
+	int kq;
+};
+
+static struct workq_event_batch workq_event_batches[WQ_MAX_THREADS];
+static bool workq_event_batch_used[WQ_MAX_THREADS];
+static int workq_event_batch_space = WQ_MAX_THREADS;
 
 extern void sigexc_setup2(void);
 
@@ -45,10 +55,84 @@ static int workq_event_priority(int qos)
 	return qos ? qos : _pthread_default_priority(0);
 }
 
+static void apply_workq_changes(int kq, struct kevent_qos_s* events, int count)
+{
+	if (kq < 0 || count == 0)
+		return;
+	struct kevent64_s changes[KEVENT_STACK_BATCH];
+	for (int i = 0; i < count; ++i)
+		kevent_qos_to_64(&events[i], &changes[i]);
+	sys_kevent64_qos(kq, changes, count, NULL, 0,
+		KEVENT_FLAG_ERROR_EVENTS, NULL, events, NULL);
+}
+
+static void release_workq_event_batch(struct workq_event_batch* batch)
+{
+	libsimple_lock_lock(&workq_event_lock);
+	workq_event_batch_used[batch - workq_event_batches] = false;
+	libsimple_lock_unlock(&workq_event_lock);
+	sem_up(&workq_event_batch_space);
+}
+
+static void complete_workq_event_batch(struct wq_kevent_data* delivery)
+{
+	struct workq_event_batch* batch = (struct workq_event_batch*)
+		((char*)delivery - offsetof(struct workq_event_batch, delivery));
+	apply_workq_changes(batch->kq, batch->events, delivery->nevents);
+	release_workq_event_batch(batch);
+}
+
+static struct workq_event_batch* reserve_workq_event_batch(void)
+{
+	sem_down(&workq_event_batch_space, -1);
+	struct workq_event_batch* batch = NULL;
+	libsimple_lock_lock(&workq_event_lock);
+	for (size_t i = 0; i < WQ_MAX_THREADS; ++i) {
+		if (!workq_event_batch_used[i]) {
+			batch = &workq_event_batches[i];
+			workq_event_batch_used[i] = true;
+			break;
+		}
+	}
+	libsimple_lock_unlock(&workq_event_lock);
+	if (!batch)
+		sem_up(&workq_event_batch_space);
+	return batch;
+}
+
+static bool workq_events_may_overlap(const struct kevent_qos_s* events, int count, int priority)
+{
+	if (priority & _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG)
+		return false;
+	for (int i = 0; i < count; ++i) {
+		// A level-triggered note can remain readable until the callback acts on it.
+		if (!(events[i].flags & (EV_CLEAR | EV_DISPATCH | EV_ONESHOT)))
+			return false;
+	}
+	return true;
+}
+
 static int deliver_workq_events(int kq, const struct kevent_qos_s *pending, int count, int priority)
 {
+	if (workq_events_may_overlap(pending, count, priority)) {
+		struct workq_event_batch* batch = reserve_workq_event_batch();
+		if (batch) {
+			batch->kq = kq;
+			memmove(batch->events, pending, (size_t)count * sizeof(*pending));
+			batch->delivery = (struct wq_kevent_data) {
+				.events = batch->events,
+				.nevents = count,
+				.capacity = KEVENT_STACK_BATCH,
+				.completed = complete_workq_event_batch,
+			};
+			int status = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &batch->delivery, 1, priority);
+			if (status < 0)
+				release_workq_event_batch(batch);
+			return status;
+		}
+	}
+
 	struct kevent_qos_s events[KEVENT_STACK_BATCH];
-	struct kevent64_s changes[KEVENT_STACK_BATCH];
 	memmove(events, pending, (size_t)count * sizeof(*events));
 	struct wq_kevent_data delivery = {
 		.events = events,
@@ -59,13 +143,7 @@ static int deliver_workq_events(int kq, const struct kevent_qos_s *pending, int 
 	if (status < 0)
 		return status;
 	sem_down(&delivery.sem, -1);
-
-	// Apply the worker's returned changes before resuming the scan.
-	for (int i = 0; i < delivery.nevents; ++i)
-		kevent_qos_to_64(&events[i], &changes[i]);
-	if (delivery.nevents > 0)
-		sys_kevent64_qos(kq, changes, delivery.nevents, NULL, 0,
-			KEVENT_FLAG_ERROR_EVENTS, NULL, events, NULL);
+	apply_workq_changes(kq, events, delivery.nevents);
 	return 0;
 }
 
@@ -109,11 +187,23 @@ out:
 	return NULL;
 }
 
-static void workq_event_fork_child(void)
+void workq_event_postfork_child(struct wq_kevent_data* current_delivery)
 {
 	libsimple_lock_init(&workq_event_lock);
 	workq_event_manager_running = false;
 	__atomic_store_n(&default_kq, -1, __ATOMIC_RELAXED);
+	workq_event_batch_space = WQ_MAX_THREADS;
+	for (size_t i = 0; i < WQ_MAX_THREADS; ++i)
+		workq_event_batch_used[i] = false;
+	if (current_delivery && current_delivery->completed == complete_workq_event_batch) {
+		struct workq_event_batch* batch = (struct workq_event_batch*)
+			((char*)current_delivery - offsetof(struct workq_event_batch, delivery));
+		// The forking worker still returns its own batch in the child.
+		// Its changelist belongs to the parent's default kqueue.
+		workq_event_batch_used[batch - workq_event_batches] = true;
+		batch->kq = -1;
+		--workq_event_batch_space;
+	}
 }
 
 static int start_workq_event_manager(int kq)
@@ -125,12 +215,6 @@ static int start_workq_event_manager(int kq)
 	libsimple_lock_lock(&workq_event_lock);
 	if (workq_event_manager_running)
 		goto out;
-	if (!workq_event_atfork_registered) {
-		error = pthread_atfork(NULL, NULL, workq_event_fork_child);
-		if (error != 0)
-			goto out;
-		workq_event_atfork_registered = true;
-	}
 	error = pthread_attr_init(&attr);
 	if (error != 0)
 		goto out;
