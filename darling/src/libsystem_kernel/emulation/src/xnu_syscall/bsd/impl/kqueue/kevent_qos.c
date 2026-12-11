@@ -272,10 +272,11 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 	if (workq && !error_events && rv > 0)
 	{
 		// Pass to workqueue and wait
-		wq_kevent.sem = 0;
-		wq_kevent.events = eventlist;
-		wq_kevent.nevents = rv;
-		wq_kevent.capacity = nevents;
+		wq_kevent = (struct wq_kevent_data) {
+			.events = eventlist,
+			.nevents = rv,
+			.capacity = nevents,
+		};
 
 		// Preserve the legacy synchronous workqueue call path.
 		int request = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &wq_kevent, 1, 0);
