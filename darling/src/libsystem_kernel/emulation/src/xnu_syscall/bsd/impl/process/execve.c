@@ -157,7 +157,7 @@ static int android_ld_library_path(char* out, size_t size, const char* mldr_path
 }
 
 long sys_execve_with_spawn_options(const char* fname, const char** argvp, const char** envp,
-		const bool* materialize, uint64_t bootstrap_ticket)
+		const bool* materialize, uint64_t ports_ticket)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -440,16 +440,16 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
 	bool managed = is_script || is_macho;
-	if (bootstrap_ticket && !managed) {
+	if (ports_ticket && !managed) {
 		close_internal(dserver_execve_pipe[0]);
 		close_internal(dserver_execve_pipe[1]);
 		return -ENOTSUP;
 	}
-	bool checkout_with_options = managed && (materialize || bootstrap_ticket);
+	bool checkout_with_options = managed && (materialize || ports_ticket);
 	uint64_t exec_generation = 0;
 	if (checkout_with_options)
 		ret = dserver_rpc_spawn_exec_checkout(dserver_execve_pipe[0],
-			materialize ? *materialize : -1, bootstrap_ticket, &exec_generation);
+			materialize ? *materialize : -1, ports_ticket, &exec_generation);
 	else
 		ret = dserver_rpc_checkout(dserver_execve_pipe[0], managed);
 	if (ret < 0) {
