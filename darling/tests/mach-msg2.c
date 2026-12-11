@@ -5,6 +5,7 @@
 // at run time so the same binary reports a missing export instead of failing to load.
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -117,8 +118,6 @@ static int filled(const char* p, size_t n, unsigned seed)
 	return 1;
 }
 
-// Darling cannot carry the auxiliary data of a vector send or receive and refuses it; macOS delivers it. The checks of
-// that refusal run only with the argument "darling" (the guest runs), the rest of the program is the same on both.
 static int darling_limits;
 
 int main(int argc, char** argv)
@@ -236,32 +235,60 @@ int main(int argc, char** argv)
 	expect_rc(msg2_packed(NULL, MACH_SEND_MSG, mkhdr(copy_send, port, MACH_PORT_NULL, 0), hdr + 8, 0, 0, MACH_PORT_NULL, 0, 0),
 	    MACH_SEND_INVALID_DATA, "a longer send with no data is refused");
 
-	// vector counts as mach_msg2_trap validates them; auxiliary data is refused, never dropped
-	msg2_vector_t vv[2] = { { .msgv_data = (mach_vm_address_t)(uintptr_t)&vsend, .msgv_send_size = sizeof vsend,
-	                                .msgv_rcv_size = sizeof in },
-		{ .msgv_data = (mach_vm_address_t)(uintptr_t)&in, .msgv_send_size = 16, .msgv_rcv_size = 16 } };
+	// The kernel writes the auxiliary header and carries the bytes after it.
+	struct test_aux {
+		uint32_t size;
+		uint32_t reserved;
+		char data[32];
+	} aux_send = { .size = 91, .reserved = 12 }, aux_receive;
+	fill(aux_send.data, sizeof aux_send.data, 37);
+	msg2_vector_t vv[2] = {
+		{ .msgv_data = (mach_vm_address_t)(uintptr_t)&vsend, .msgv_send_size = sizeof vsend,
+		  .msgv_rcv_addr = (mach_vm_address_t)(uintptr_t)&in, .msgv_rcv_size = sizeof in },
+		{ .msgv_data = (mach_vm_address_t)(uintptr_t)&aux_send, .msgv_send_size = sizeof aux_send,
+		  .msgv_rcv_addr = (mach_vm_address_t)(uintptr_t)&aux_receive, .msgv_rcv_size = sizeof aux_receive },
+	};
 	const mach_msg_header_t vh = mkhdr(copy_send, port, MACH_PORT_NULL, 0x4d37);
-	expect_rc(msg2_packed(vv, MSG2_MSG_VECTOR | MACH_SEND_MSG, vh, 0, 0, 0, MACH_PORT_NULL, 0, 0), MACH_SEND_MSG_TOO_SMALL,
-	    "a send vector count of zero is refused");
-	expect_rc(msg2_packed(vv, MSG2_MSG_VECTOR | MACH_SEND_MSG, vh, 3, 0, 0, MACH_PORT_NULL, 0, 0), MACH_SEND_INVALID_DATA,
-	    "a send vector count above two is refused");
-	if (darling_limits) {
-		expect_rc(msg2_packed(vv, MSG2_MSG_VECTOR | MACH_SEND_MSG, vh, 2, 0, 2, MACH_PORT_NULL, 0, 0), MACH_SEND_INVALID_DATA,
-	    "an auxiliary send vector with data is refused");
-	}
-	expect_rc(msg2_packed(vv, MSG2_MSG_VECTOR | MACH_RCV_MSG | MACH_RCV_TIMEOUT, vh, 0, 0, 0, other, 10, 0),
+	const uint64_t vector_receive = MSG2_MSG_VECTOR | MACH_RCV_MSG | MACH_RCV_TIMEOUT;
+	const uint64_t vector_send = MSG2_MSG_VECTOR | MACH_SEND_MSG | MACH_SEND_TIMEOUT;
+	expect_rc(msg2_packed(vv, vector_send, vh, 0, 0, 0, MACH_PORT_NULL, 10, 0),
+	    MACH_SEND_MSG_TOO_SMALL, "a send vector count of zero is refused");
+	expect_rc(msg2_packed(vv, vector_send, vh, 3, 0, 0, MACH_PORT_NULL, 10, 0),
+	    MACH_SEND_INVALID_DATA, "a send vector count above two is refused");
+	expect_rc(msg2_packed(vv, vector_receive, vh, 0, 0, 0, other, 10, 0),
 	    MACH_RCV_INVALID_ARGUMENTS, "a receive vector count of zero is refused");
-	if (darling_limits) {
-		expect_rc(msg2_packed(vv, MSG2_MSG_VECTOR | MACH_RCV_MSG | MACH_RCV_TIMEOUT, vh, 0, 0, 2, other, 10, 0),
-	    MACH_RCV_INVALID_ARGUMENTS, "an auxiliary receive vector is refused");
-	}
-	expect_rc(msg2(&in, MACH_RCV_MSG | MACH_RCV_TIMEOUT, mkhdr(0, 0, 0, 0), 0, sizeof in, other, 10, 0x1234), MACH_RCV_TIMED_OUT,
-	    "an empty queue times out");
 
-	// a bad receive vector does not stop the send (mach_msg2_trap validates it after the send): the message arrives and
-	// the call reports the receive error
+	expect_rc(msg2_packed(vv, vector_send, vh, 2, 0, 0, MACH_PORT_NULL, 10, 0),
+	    MACH_MSG_SUCCESS, "send a message with an auxiliary payload");
+	memset(&aux_receive, 0xee, sizeof aux_receive);
+	vv[1].msgv_rcv_size = 8;
+	expect_rc(msg2_packed(vv, vector_receive | MACH_RCV_LARGE, vh, 0, 0, 2, port, 10, 0),
+	    MACH_RCV_TOO_LARGE, "short auxiliary buffer reports its required size");
+	expect(aux_receive.size == sizeof aux_send && aux_receive.reserved == UINT32_C(0xeeeeeeee),
+	    "a size-only result overwrites just the auxiliary size");
+	vv[1].msgv_rcv_size = sizeof aux_receive;
+	expect_rc(msg2_packed(vv, vector_receive, vh, 0, 0, 2, port, 10, 0),
+	    MACH_MSG_SUCCESS, "auxiliary message remains queued for a larger receive");
+	expect(in.header.msgh_id == vh.msgh_id && aux_receive.size == sizeof aux_send &&
+	    aux_receive.reserved == 0 && filled(aux_receive.data, sizeof aux_receive.data, 37),
+	    "auxiliary header is normalized and the payload is unchanged");
+
+	expect_rc(msg2_packed(vv, vector_send, vh, 1, 0, 0, MACH_PORT_NULL, 10, 0),
+	    MACH_MSG_SUCCESS, "send a message without auxiliary data");
+	expect_rc(msg2_packed(vv, vector_receive, vh, 0, 0, 2, port, 10, 0),
+	    MACH_MSG_SUCCESS, "receive a message into buffers for message and auxiliary data");
+	expect(aux_receive.size == 0 && aux_receive.reserved == 0, "an empty auxiliary vector receives a zero header");
+
+	expect_rc(msg2_packed(vv, vector_send, vh, 2, 0, 0, MACH_PORT_NULL, 10, 0),
+	    MACH_MSG_SUCCESS, "send another message with auxiliary data");
+	expect_rc(mach_msg(&in.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof in, port, 1000, MACH_PORT_NULL),
+	    MACH_MSG_SUCCESS, "a legacy receiver gets the primary message");
+	expect(in.header.msgh_id == vh.msgh_id, "legacy receive preserves the primary message ID");
+
+	// The send completes before validating receive buffers in a combined call.
+	vv[1].msgv_rcv_size = 4;
 	static const struct { mach_msg_size_t rcv_count; mach_msg_id_t id; } rcv_cases[] = { { 0, 0x4d38 }, { 2, 0x4d39 } };
-	for (int i = 0; i < (darling_limits ? 2 : 1); i++) {
+	for (size_t i = 0; i < sizeof(rcv_cases) / sizeof(rcv_cases[0]); i++) {
 		expect_rc(msg2_packed(vv, MSG2_MSG_VECTOR | MACH_SEND_MSG | MACH_RCV_MSG,
 		              mkhdr(copy_send, port, MACH_PORT_NULL, rcv_cases[i].id), 1, 0, rcv_cases[i].rcv_count, port,
 		              MACH_MSG_TIMEOUT_NONE, 0),
@@ -295,6 +322,18 @@ int main(int argc, char** argv)
 		    "a valid port in the priority half is not the sync port");
 	}
 
-	printf("PASS: mach_msg2_internal sends and receives, plain, one-call, vector and complex messages\n");
+	// Mach timers preallocate a message using the same inline buffer as ordinary IPC.
+	mach_port_t (*timer_create_call)(void) = dlsym(RTLD_DEFAULT, "mk_timer_create");
+	kern_return_t (*timer_arm_call)(mach_port_t, uint64_t) = dlsym(RTLD_DEFAULT, "mk_timer_arm");
+	kern_return_t (*timer_destroy_call)(mach_port_t) = dlsym(RTLD_DEFAULT, "mk_timer_destroy");
+	expect(timer_create_call && timer_arm_call && timer_destroy_call, "libsystem_kernel exports Mach timer traps");
+	mach_port_t timer = timer_create_call();
+	expect(MACH_PORT_VALID(timer), "create a timer with a preallocated Mach message");
+	expect_rc(timer_arm_call(timer, mach_absolute_time()), KERN_SUCCESS, "arm the Mach timer");
+	expect_rc(mach_msg(&in.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof in, timer, 1000, MACH_PORT_NULL),
+	    MACH_MSG_SUCCESS, "receive the preallocated timer message");
+	expect_rc(timer_destroy_call(timer), KERN_SUCCESS, "destroy the Mach timer");
+
+	printf("PASS: mach_msg2_internal sends and receives, plain, one-call, vector and complex messages, and Mach timers\n");
 	return 0;
 }
