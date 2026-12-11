@@ -9,7 +9,6 @@
 
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 
-#define __PTHREAD_EXPOSE_INTERNALS__ 1
 #include <stdbool.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -28,7 +27,6 @@
 #include <darling/emulation/linux_premigration/ext/sys/eventfd.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
-#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 
