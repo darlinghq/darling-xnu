@@ -2,6 +2,8 @@
  * Copyright (C) 2026 Lubos Dolezel
  */
 
+#define __PTHREAD_EXPOSE_INTERNALS__ 1
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_id.h>
 #include <sys/errno.h>
 
