@@ -108,6 +108,7 @@ set(linux_premigration_sources
 	src/linux_premigration/ext/uname.c
 	src/linux_premigration/misc/ioctl.c
 	src/linux_premigration/resources/dserver-rpc-defs.c
+	src/linux_premigration/resources/dserver-rpc-ring.c
 	src/linux_premigration/signal/sig_restorer.S
 	src/linux_premigration/signal/sigexc.c
 	src/linux_premigration/elfcalls_wrapper.c
