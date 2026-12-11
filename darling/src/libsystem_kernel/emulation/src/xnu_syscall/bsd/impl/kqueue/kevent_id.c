@@ -18,6 +18,7 @@
 
 #include <pthread/priority_private.h>
 #include <pthread/workqueue_private.h>
+#include <pthread/workqueue_syscalls.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/tsd.h>
 #include <darling/emulation/conversion/errno.h>
@@ -33,6 +34,7 @@
 struct workloop_batch {
 	uint64_t id;
 	struct kevent_qos_s events[WORKQ_KEVENT_EVENT_BUFFER_LEN];
+	_Alignas(uint64_t) unsigned char data[WQ_KEVENT_DATA_SIZE];
 };
 
 // libpthread reads the workloop ID immediately before the first event.
@@ -131,7 +133,7 @@ static int workloop_watch_locked(struct workloop* loop, int operation)
 }
 
 static int workloop_collect_locked(struct workloop* loop, struct kevent_qos_s* events,
-	int capacity, bool scan)
+	int capacity, bool scan, void* data_out, unsigned long* data_available, unsigned int flags)
 {
 	int count = 0;
 	if (loop->pending) {
@@ -144,7 +146,7 @@ static int workloop_collect_locked(struct workloop* loop, struct kevent_qos_s* e
 	if (loop->kq >= 0 && count < capacity && (scan || loop->readable)) {
 		loop->readable = false;
 		int ready = sys_kevent_qos(loop->kq, NULL, 0, events + count, capacity - count,
-			NULL, NULL, KEVENT_FLAG_IMMEDIATE);
+			data_out, data_available, KEVENT_FLAG_IMMEDIATE | (flags & KEVENT_FLAG_STACK_DATA));
 		if (ready < 0)
 			return count ? count : ready;
 		count += ready;
@@ -157,8 +159,9 @@ static int workloop_prepare_locked(struct workloop* loop)
 	if (loop->inflight || loop->owner)
 		return 0;
 
+	unsigned long available = sizeof(loop->batch.data);
 	int count = workloop_collect_locked(loop, loop->batch.events,
-		WORKQ_KEVENT_EVENT_BUFFER_LEN, false);
+		WORKQ_KEVENT_EVENT_BUFFER_LEN, false, loop->batch.data, &available, KEVENT_FLAG_STACK_DATA);
 	if (count <= 0) {
 		if (loop->kq >= 0 && !loop->armed)
 			workloop_watch_locked(loop, EPOLL_CTL_MOD);
@@ -508,12 +511,12 @@ long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchan
 	unsigned int flags)
 {
 	const unsigned int allowed = KEVENT_FLAG_IMMEDIATE | KEVENT_FLAG_ERROR_EVENTS |
-		KEVENT_FLAG_WORKLOOP | KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST |
+		KEVENT_FLAG_STACK_DATA | KEVENT_FLAG_WORKLOOP | KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST |
 		KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST;
 	if (!id || id == UINT64_MAX || nchanges < 0 || nevents < 0 || (nchanges && !changelist) ||
 			(nevents && !eventlist) || !(flags & KEVENT_FLAG_WORKLOOP))
 		return -EINVAL;
-	if (flags & ~allowed || data_out || data_available)
+	if (flags & ~allowed)
 		return -ENOTSUP;
 
 	libsimple_lock_lock(&workloop_lock);
@@ -570,8 +573,15 @@ long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchan
 			eventlist[result++] = change;
 		}
 
-		if (scan && result == 0 && !loop->owner)
-			result = workloop_collect_locked(loop, eventlist, nevents, true);
+		if (scan && result == 0 && !loop->owner) {
+			bool has_area = data_out && data_available;
+			unsigned long initial = has_area ? *data_available : 0;
+			unsigned long available = initial;
+			result = workloop_collect_locked(loop, eventlist, nevents, true,
+				data_out, has_area ? &available : NULL, flags);
+			if (result >= 0 && available != initial)
+				*data_available = available;
+		}
 		priority = workloop_prepare_locked(loop);
 		workloop_remove_idle_locked(loop);
 	}
