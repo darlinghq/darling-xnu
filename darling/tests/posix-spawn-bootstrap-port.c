@@ -55,13 +55,16 @@ static kern_return_t receive(mach_port_t port, mach_msg_timeout_t timeout)
 	return kr;
 }
 
-static int run_spawn(const char *self, mach_port_t port, pid_t *pid)
+static int run_spawn(const char *self, mach_port_t first, mach_port_t last, size_t count, pid_t *pid)
 {
 	posix_spawnattr_t attr;
 	int error = posix_spawnattr_init(&attr);
 	if (error != 0)
 		return error;
-	error = posix_spawnattr_setspecialport_np(&attr, port, TASK_BOOTSTRAP_PORT);
+	for (size_t i = 1; i < count && error == 0; ++i)
+		error = posix_spawnattr_setspecialport_np(&attr, first, TASK_BOOTSTRAP_PORT);
+	if (error == 0)
+		error = posix_spawnattr_setspecialport_np(&attr, last, TASK_BOOTSTRAP_PORT);
 	if (error == 0) {
 		char *args[] = { (char *)self, "child", NULL };
 		error = posix_spawn(pid, self, NULL, &attr, args, environ);
@@ -80,7 +83,8 @@ int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "child") == 0)
 		return child();
-	if (argc != 1 || argv[0][0] != '/') {
+	int check_page_limit = argc == 2 && strcmp(argv[1], "page-limit") == 0;
+	if ((argc != 1 && !check_page_limit) || argv[0][0] != '/') {
 		fprintf(stderr, "Invoke this test with its absolute path\n");
 		return 2;
 	}
@@ -97,21 +101,36 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
+	// kern_exec.c accepts one page of actions, with an 8-byte header and 24-byte records.
+	const size_t count = check_page_limit ? ((size_t)getpagesize() - 8) / 24 : 2;
 	pid_t pid = -1;
-	int error = run_spawn(argv[0], alternate, &pid);
+	int error = run_spawn(argv[0], parent, alternate, count, &pid);
 	kern_return_t alternate_result = receive(alternate, 2000);
 	kern_return_t parent_result = receive(parent, 0);
 	int child_ok = error == 0 && child_exited(pid);
 
 	pid = -1;
-	int invalid_error = run_spawn(argv[0], receive_only, &pid);
-	if (invalid_error == 0)
+	int invalid_first = run_spawn(argv[0], receive_only, alternate, 2, &pid);
+	if (invalid_first == 0)
 		child_exited(pid);
+	pid = -1;
+	int invalid_last = run_spawn(argv[0], alternate, receive_only, 2, &pid);
+	if (invalid_last == 0)
+		child_exited(pid);
+	int too_many = EINVAL;
+	if (check_page_limit) {
+		pid = -1;
+		too_many = run_spawn(argv[0], parent, alternate, count + 1, &pid);
+		if (too_many == 0)
+			child_exited(pid);
+	}
 	mach_port_t actual = MACH_PORT_NULL;
 	int parent_kept = task_get_bootstrap_port(mach_task_self(), &actual) == KERN_SUCCESS && actual == parent;
 	kern_return_t restore = task_set_bootstrap_port(mach_task_self(), original);
-	printf("spawn=%d received=%d parent_receive=%d child_exited=%d invalid=%d parent_unchanged=%d\n",
-		error, alternate_result, parent_result, child_ok, invalid_error, parent_kept);
+	printf("actions=%zu spawn=%d received=%d parent_receive=%d child_exited=%d invalid_first=%d invalid_last=%d parent_unchanged=%d\n",
+		count, error, alternate_result, parent_result, child_ok, invalid_first, invalid_last, parent_kept);
+	if (check_page_limit)
+		printf("too_many_actions=%d\n", too_many);
 	return error != 0 || alternate_result != KERN_SUCCESS || parent_result != MACH_RCV_TIMED_OUT ||
-		!child_ok || invalid_error != EINVAL || !parent_kept || restore != KERN_SUCCESS;
+		!child_ok || invalid_first != EINVAL || invalid_last != EINVAL || too_many != EINVAL || !parent_kept || restore != KERN_SUCCESS;
 }
