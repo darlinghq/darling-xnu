@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <libsimple/lock.h>
 #include <pthread/priority_private.h>
+#include <pthread/workqueue_syscalls.h>
 #endif
 
 #include <darling/emulation/common/base.h>
@@ -37,11 +38,36 @@ static void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s 
 static libsimple_lock_t workq_event_lock = LIBSIMPLE_LOCK_INITIALIZER;
 static bool workq_event_manager_running;
 
+struct workq_receive_area {
+	_Alignas(uint64_t) unsigned char storage[WQ_KEVENT_DATA_SIZE];
+};
+
+struct legacy_workq_event {
+	struct wq_kevent_data delivery;
+	struct workq_receive_area area;
+	bool child;
+};
+
+static void complete_legacy_workq_event(struct wq_kevent_data* delivery)
+{
+	struct legacy_workq_event* event = (void*)delivery;
+	if (event->child)
+		sys_munmap(event, sizeof(*event));
+	else
+		sem_up(&delivery->sem);
+}
+
+// The manager can scan once while every worker still owns a different area.
+static struct workq_receive_area workq_receive_areas[WQ_MAX_THREADS + 1];
+static unsigned int workq_receive_refs[WQ_MAX_THREADS + 1];
+
 // Keep at most one outstanding batch per worker the workqueue can run.
 struct workq_event_batch {
 	struct wq_kevent_data delivery;
 	struct kevent_qos_s events[KEVENT_STACK_BATCH];
+	struct workq_receive_area* area;
 	int kq;
+	bool synchronous;
 };
 
 static struct workq_event_batch workq_event_batches[WQ_MAX_THREADS];
@@ -66,9 +92,32 @@ static void apply_workq_changes(int kq, struct kevent_qos_s* events, int count)
 		KEVENT_FLAG_ERROR_EVENTS, NULL, events, NULL);
 }
 
+static struct workq_receive_area* reserve_workq_receive_area(void)
+{
+	struct workq_receive_area* area = NULL;
+	libsimple_lock_lock(&workq_event_lock);
+	for (size_t i = 0; i < WQ_MAX_THREADS + 1; ++i) {
+		if (workq_receive_refs[i] == 0) {
+			workq_receive_refs[i] = 1;
+			area = &workq_receive_areas[i];
+			break;
+		}
+	}
+	libsimple_lock_unlock(&workq_event_lock);
+	return area;
+}
+
+static void release_workq_receive_area(struct workq_receive_area* area)
+{
+	libsimple_lock_lock(&workq_event_lock);
+	--workq_receive_refs[area - workq_receive_areas];
+	libsimple_lock_unlock(&workq_event_lock);
+}
+
 static void release_workq_event_batch(struct workq_event_batch* batch)
 {
 	libsimple_lock_lock(&workq_event_lock);
+	--workq_receive_refs[batch->area - workq_receive_areas];
 	workq_event_batch_used[batch - workq_event_batches] = false;
 	libsimple_lock_unlock(&workq_event_lock);
 	sem_up(&workq_event_batch_space);
@@ -78,11 +127,15 @@ static void complete_workq_event_batch(struct wq_kevent_data* delivery)
 {
 	struct workq_event_batch* batch = (struct workq_event_batch*)
 		((char*)delivery - offsetof(struct workq_event_batch, delivery));
+	if (batch->synchronous) {
+		sem_up(&delivery->sem);
+		return;
+	}
 	apply_workq_changes(batch->kq, batch->events, delivery->nevents);
 	release_workq_event_batch(batch);
 }
 
-static struct workq_event_batch* reserve_workq_event_batch(void)
+static struct workq_event_batch* reserve_workq_event_batch(struct workq_receive_area* area)
 {
 	sem_down(&workq_event_batch_space, -1);
 	struct workq_event_batch* batch = NULL;
@@ -91,6 +144,8 @@ static struct workq_event_batch* reserve_workq_event_batch(void)
 		if (!workq_event_batch_used[i]) {
 			batch = &workq_event_batches[i];
 			workq_event_batch_used[i] = true;
+			batch->area = area;
+			++workq_receive_refs[area - workq_receive_areas];
 			break;
 		}
 	}
@@ -112,39 +167,32 @@ static bool workq_events_may_overlap(const struct kevent_qos_s* events, int coun
 	return true;
 }
 
-static int deliver_workq_events(int kq, const struct kevent_qos_s *pending, int count, int priority)
+static int deliver_workq_events(int kq, const struct kevent_qos_s *pending, int count,
+	int priority, struct workq_receive_area* area)
 {
-	if (workq_events_may_overlap(pending, count, priority)) {
-		struct workq_event_batch* batch = reserve_workq_event_batch();
-		if (batch) {
-			batch->kq = kq;
-			memmove(batch->events, pending, (size_t)count * sizeof(*pending));
-			batch->delivery = (struct wq_kevent_data) {
-				.events = batch->events,
-				.nevents = count,
-				.capacity = KEVENT_STACK_BATCH,
-				.completed = complete_workq_event_batch,
-			};
-			int status = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &batch->delivery, 1, priority);
-			if (status < 0)
-				release_workq_event_batch(batch);
-			return status;
-		}
-	}
+	struct workq_event_batch* batch = reserve_workq_event_batch(area);
+	if (!batch)
+		return -ENOMEM;
 
-	struct kevent_qos_s events[KEVENT_STACK_BATCH];
-	memmove(events, pending, (size_t)count * sizeof(*events));
-	struct wq_kevent_data delivery = {
-		.events = events,
+	batch->kq = kq;
+	batch->synchronous = !workq_events_may_overlap(pending, count, priority);
+	memmove(batch->events, pending, (size_t)count * sizeof(*pending));
+	batch->delivery = (struct wq_kevent_data) {
+		.events = batch->events,
 		.nevents = count,
 		.capacity = KEVENT_STACK_BATCH,
+		.completed = complete_workq_event_batch,
 	};
-	int status = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &delivery, 1, priority);
-	if (status < 0)
-		return status;
-	sem_down(&delivery.sem, -1);
-	apply_workq_changes(kq, events, delivery.nevents);
-	return 0;
+	const bool synchronous = batch->synchronous;
+	int status = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &batch->delivery, 1, priority);
+	if (status < 0) {
+		release_workq_event_batch(batch);
+	} else if (synchronous) {
+		sem_down(&batch->delivery.sem, -1);
+		apply_workq_changes(kq, batch->events, batch->delivery.nevents);
+		release_workq_event_batch(batch);
+	}
+	return status;
 }
 
 static void* workq_event_manager(void* argument)
@@ -156,14 +204,18 @@ static void* workq_event_manager(void* argument)
 	// pthread_create can inherit the emulated syscall's signal mask.
 	sigexc_setup2();
 	for (;;) {
-		int count = sys_kevent64_qos(kq, NULL, 0, ready, KEVENT_STACK_BATCH,
-			0, NULL, NULL, events);
-		if (count == -EINTR)
-			continue;
-		if (count < 0)
+		struct workq_receive_area* area = reserve_workq_receive_area();
+		if (!area)
 			break;
-		if (count == 0)
+		unsigned long available = sizeof(area->storage);
+		int count = sys_kevent64_qos_data(kq, NULL, 0, ready, KEVENT_STACK_BATCH,
+			KEVENT_FLAG_STACK_DATA, NULL, NULL, events, area->storage, &available);
+		if (count <= 0) {
+			release_workq_receive_area(area);
+			if (count < 0 && count != -EINTR)
+				break;
 			continue;
+		}
 
 		for (int i = 0; i < count; ++i)
 			kevent_64_to_qos(&ready[i], &events[i]);
@@ -174,10 +226,13 @@ static void* workq_event_manager(void* argument)
 			int end = begin + 1;
 			while (end < count && workq_event_priority(events[end].qos) == priority)
 				++end;
-			if (deliver_workq_events(kq, events + begin, end - begin, priority) < 0)
+			if (deliver_workq_events(kq, events + begin, end - begin, priority, area) < 0) {
+				release_workq_receive_area(area);
 				goto out;
+			}
 			begin = end;
 		}
+		release_workq_receive_area(area);
 	}
 
 out:
@@ -195,14 +250,21 @@ void workq_event_postfork_child(struct wq_kevent_data* current_delivery)
 	workq_event_batch_space = WQ_MAX_THREADS;
 	for (size_t i = 0; i < WQ_MAX_THREADS; ++i)
 		workq_event_batch_used[i] = false;
+	for (size_t i = 0; i < WQ_MAX_THREADS + 1; ++i)
+		workq_receive_refs[i] = 0;
 	if (current_delivery && current_delivery->completed == complete_workq_event_batch) {
 		struct workq_event_batch* batch = (struct workq_event_batch*)
 			((char*)current_delivery - offsetof(struct workq_event_batch, delivery));
 		// The forking worker still returns its own batch in the child.
 		// Its changelist belongs to the parent's default kqueue.
 		workq_event_batch_used[batch - workq_event_batches] = true;
+		workq_receive_refs[batch->area - workq_receive_areas] = 1;
 		batch->kq = -1;
+		batch->synchronous = false;
 		--workq_event_batch_space;
+	} else if (current_delivery && current_delivery->completed == complete_legacy_workq_event) {
+		struct legacy_workq_event* event = (void*)current_delivery;
+		event->child = true;
 	}
 }
 
@@ -261,6 +323,12 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 	struct kevent64_s* changelist64 = NULL;
 	struct kevent64_s* eventlist64 = NULL;
 	struct wq_kevent_data wq_kevent;
+	struct wq_kevent_data* delivery = &wq_kevent;
+	void (*complete)(struct wq_kevent_data*) = NULL;
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	struct legacy_workq_event* legacy = NULL;
+	unsigned long legacy_available;
+#endif
 	struct timespec polling_timeout = {};
 	struct kevent64_s small_changes[KEVENT_STACK_BATCH], small_events[KEVENT_STACK_BATCH];
 	struct kevent_qos_s workq_event;
@@ -342,8 +410,28 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 		eventlist64 = small_events;
 	}
 
-	rv = sys_kevent64_qos(kq, changelist64, nchanges, eventlist64, nevents, flags,
-		(flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL, changelist, eventlist);
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	// The implicit delivery has no user event list to retain receive data.
+	if (eventlist == &workq_event && (!data_out || !data_available)) {
+		legacy = sys_mmap(NULL, sizeof(*legacy), PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANON, -1, 0);
+		if ((uintptr_t)legacy >= (uintptr_t)-4095) {
+			rv = (int)(intptr_t)legacy;
+			legacy = NULL;
+			goto out;
+		}
+		delivery = &legacy->delivery;
+		complete = complete_legacy_workq_event;
+		data_out = legacy->area.storage;
+		legacy_available = sizeof(legacy->area.storage);
+		data_available = &legacy_available;
+		flags |= KEVENT_FLAG_STACK_DATA;
+	}
+#endif
+
+	rv = sys_kevent64_qos_data(kq, changelist64, nchanges, eventlist64, nevents, flags,
+		(flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL, changelist, eventlist,
+		data_out, data_available);
 
 	if (rv > 0)
 	{
@@ -356,30 +444,30 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 	if (workq && !error_events && rv > 0)
 	{
 		// Pass to workqueue and wait
-		wq_kevent = (struct wq_kevent_data) {
+		*delivery = (struct wq_kevent_data) {
 			.events = eventlist,
 			.nevents = rv,
 			.capacity = nevents,
+			.completed = complete,
 		};
 
-		// Preserve the legacy synchronous workqueue call path.
-		int request = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &wq_kevent, 1, 0);
-		if (request < 0)
-		{
-			kevent_buffer_unmap(mapped_events, mapped_events_size);
-			kevent_buffer_unmap(mapped_changes, mapped_changes_size);
-			return request;
+		int request = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, delivery, 1, 0);
+		if (request < 0) {
+			rv = request;
+			goto out;
 		}
-		
-		// __simple_printf("waiting for workq processing\n");
-		sem_down(&wq_kevent.sem, -1);
+		sem_down(&delivery->sem, -1);
 
-		rv = wq_kevent.nevents;
+		rv = delivery->nevents;
 		if (rv > 0)
-			memmove(eventlist, wq_kevent.events, (size_t) rv * sizeof(struct kevent_qos_s));
-		// __simple_printf("workq done processing, returning %d to caller\n", rv);
+			memmove(eventlist, delivery->events, (size_t)rv * sizeof(struct kevent_qos_s));
 	}
 
+out:
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+	if (legacy != NULL)
+		sys_munmap(legacy, sizeof(*legacy));
+#endif
 	kevent_buffer_unmap(mapped_events, mapped_events_size);
 	kevent_buffer_unmap(mapped_changes, mapped_changes_size);
 	return rv;
@@ -409,5 +497,5 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
 	ev->udata = ev64->udata;
 	ev->ext[0] = ev64->ext[0];
 	ev->ext[1] = ev64->ext[1];
-	ev->ext[2] = ev->ext[3] = 0;
+	// The copyout backend supplies the Mach message QoS and auxiliary size in ext[2] and ext[3].
 }
