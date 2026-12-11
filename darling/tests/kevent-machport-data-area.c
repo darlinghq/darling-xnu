@@ -24,6 +24,8 @@ typedef int (*qos_syscall)(int, const struct kevent_qos_s *, int,
     struct kevent_qos_s *, int, void *, size_t *, unsigned int);
 
 static const unsigned int test_message_id = 43291;
+// XNU's private kevent flags are omitted from public SDK headers.
+enum { stack_data = 0x8 };
 
 struct message {
     mach_msg_header_t header;
@@ -69,12 +71,8 @@ static int verify_message(const void *storage, unsigned int id)
     return 0;
 }
 
-int main(void)
+static int check_area(qos_syscall kevent_qos, unsigned int flags)
 {
-    alarm(10);
-    qos_syscall kevent_qos = (qos_syscall)dlsym(RTLD_DEFAULT, "kevent_qos");
-    if (kevent_qos == NULL)
-        return 2;
     int kq = kqueue();
     if (kq < 0)
         return 3;
@@ -93,20 +91,23 @@ int main(void)
         // A second socket notification may reach epoll after the first one.
         size_t available = sizeof(storage) - used;
         remaining = available;
-        int count = kevent_qos(kq, NULL, 0, events, 2, storage + used, &remaining, 0);
+        void *base = flags & stack_data ? storage : storage + used;
+        int count = kevent_qos(kq, NULL, 0, events, 2, base, &remaining, flags);
         if (count < 1)
             return 5;
         size_t before = used;
         for (int i = 0; i < count; ++i) {
             const struct kevent_qos_s *event = &events[i];
             unsigned int index = event->ident == ports[1];
-            printf("event port=%llu receive=%#x bytes=%llu caller_area=%d\n",
-                (unsigned long long)event->ident, event->fflags, (unsigned long long)event->ext[1],
-                event->ext[0] == (uintptr_t)(storage + used));
+            printf("flags=%#x port=%llu receive=%#x bytes=%llu\n", flags,
+                (unsigned long long)event->ident, event->fflags, (unsigned long long)event->ext[1]);
             if (event->ident != ports[index] || (seen & (1u << index)) ||
-                event->fflags != MACH_MSG_SUCCESS || event->ext[0] != (uintptr_t)(storage + used) ||
-                event->ext[1] < sizeof(struct message) || event->ext[1] > sizeof(storage) - used ||
-                verify_message(storage + used, test_message_id + index))
+                event->fflags != MACH_MSG_SUCCESS ||
+                event->ext[1] < sizeof(struct message) || event->ext[1] > sizeof(storage) - used)
+                return 1;
+            size_t offset = flags & stack_data ? sizeof(storage) - used - event->ext[1] : used;
+            if (event->ext[0] != (uintptr_t)(storage + offset) ||
+                verify_message(storage + offset, test_message_id + index))
                 return 1;
             used += event->ext[1];
             seen |= 1u << index;
@@ -121,7 +122,7 @@ int main(void)
         return 6;
     size_t short_size = sizeof(mach_msg_header_t);
     remaining = short_size;
-    int count = kevent_qos(kq, NULL, 0, events, 1, storage, &remaining, 0);
+    int count = kevent_qos(kq, NULL, 0, events, 1, storage, &remaining, flags);
     printf("short area count=%d receive=%#x residual=%zu\n", count, events[0].fflags, remaining);
     if (count != 1 || events[0].ident != retry_port || events[0].fflags != MACH_RCV_TOO_LARGE ||
         events[0].ext[1] != sizeof(struct message) || remaining != short_size)
@@ -132,4 +133,16 @@ int main(void)
     printf("direct retry return=%#x\n", retry);
     close(kq);
     return retry != MACH_MSG_SUCCESS || verify_message(storage, test_message_id + 2);
+}
+
+int main(void)
+{
+    alarm(10);
+    qos_syscall kevent_qos = (qos_syscall)dlsym(RTLD_DEFAULT, "kevent_qos");
+    if (kevent_qos == NULL)
+        return 2;
+    int result = check_area(kevent_qos, 0);
+    if (result != 0)
+        return result;
+    return check_area(kevent_qos, stack_data);
 }

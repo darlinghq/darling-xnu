@@ -42,9 +42,7 @@ long sys_kevent64_qos_data(int kq, const struct kevent64_s *changelist, int ncha
 			void *data_out, unsigned long *data_available)
 {
 	int ret;
-	// Descending placement requires the Mach receive side to use MACH_RCV_STACK.
-	if (!(flags & KEVENT_FLAG_STACK_DATA) && data_out != NULL &&
-			data_available != NULL && kevent64_qos_data_impl != NULL) {
+	if (data_out != NULL && data_available != NULL && kevent64_qos_data_impl != NULL) {
 		size_t initial = *data_available;
 		size_t remaining = initial;
 		ret = kevent64_qos_data_impl(kq, changelist, nchanges, eventlist, nevents, flags,
