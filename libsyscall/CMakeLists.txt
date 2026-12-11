@@ -775,7 +775,7 @@ set(syscall_sources
 # ppc version yet), and is compiled with GCC, so the flags are handed up as options.
 if (DARLING_PPC)
 	set(libsyscall_ppc_sources ${syscall_sources})
-	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/legacy/select\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
 	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
 	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
 	list(REMOVE_ITEM libsyscall_ppc_sources
