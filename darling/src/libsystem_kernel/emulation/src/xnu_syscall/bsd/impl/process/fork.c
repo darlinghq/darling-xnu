@@ -16,6 +16,7 @@
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/aio/aio.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/os_fault_with_payload.h>
 #include <darling/emulation/common/tsd.h>
@@ -112,6 +113,12 @@ long sys_fork(void)
 		}
 		if (bsdthread_registered())
 			set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
+
+		// Darling libSystem performs kqueue cleanup in its child hook.
+		// When another libSystem calls fork, libkernel owns this step.
+		if (_darling_libkernel_functions == NULL)
+			kqueue_atfork();
+
 		if (wdfd >= 0)
 			sys_fchdir(wdfd);
 
