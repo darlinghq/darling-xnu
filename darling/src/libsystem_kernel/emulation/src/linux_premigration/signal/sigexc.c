@@ -25,6 +25,7 @@
 #include <darling/emulation/other/restartable.h>
 #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
 #include <darling/emulation/linux_premigration/signal/tsd_trap.h>
+#include <darling/emulation/linux_premigration/signal/arm64_insn_emu.h>
 
 #include <darlingserver/rpc.h>
 
@@ -894,6 +895,9 @@ unsigned long sigexc_handlers_run(void)
 // - Darwin `mrs Xt, CNTPCT_EL0` where the host kernel traps it (seen on Asahi
 //   aarch64, where CNTVCT_EL0 and CNTFRQ_EL0 are readable). CNTVCT_EL0 equals
 //   CNTPCT_EL0 only when CNTVOFF_EL2 is zero, which EL0 cannot read.
+// - instructions of later architecture extensions that the host CPU lacks
+//   (arm64_insn_emu.h). This is a fix for the host CPU, so it comes before the
+//   application's handlers and a debugger see anything.
 static bool emulate_arm64_sigill(const struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
 	struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;
@@ -917,7 +921,7 @@ static bool emulate_arm64_sigill(const struct linux_siginfo* info, struct linux_
 	}
 	else
 	{
-		return false;
+		return arm64_insn_emu_sigill(regs);
 	}
 
 	if (destination != 31)
