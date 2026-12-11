@@ -48,6 +48,9 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 	}
 
 	linux_flags = msgflags_bsd_to_linux(flags);
+	bool local_datagram = socket_is_local_datagram(fd);
+	if (local_datagram)
+		linux_flags |= LINUX_MSG_DONTWAIT;
 	if (nosigpipe_get(fd))
 		linux_flags |= LINUX_MSG_NOSIGNAL;
 
@@ -59,8 +62,11 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 #endif
 	sockaddr_fixup_release(dir_fd);
 
-	if (ret < 0)
+	if (ret < 0) {
 		ret = errno_linux_to_bsd(ret);
+		if (local_datagram && ret == -EAGAIN)
+			ret = -ENOBUFS;
+	}
 
 	return ret;
 }

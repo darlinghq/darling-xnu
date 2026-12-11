@@ -3,6 +3,9 @@
 #include <sys/socket.h>
 
 #include <darling/emulation/conversion/network/duct.h>
+#include <darling/emulation/conversion/network/getsockopt.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
@@ -20,6 +23,25 @@ extern char *strrchr(const char *str, int character);
 #ifndef LINUX_O_PATH
 #define LINUX_O_PATH 010000000
 #endif
+
+static int linux_socket_option(int fd, int option)
+{
+	int value;
+	unsigned int size = sizeof(value);
+#ifdef __NR_socketcall
+	long result = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKOPT,
+		((long[6]) { fd, LINUX_SOL_SOCKET, option, &value, &size, 0 }));
+#else
+	long result = LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, option, &value, &size);
+#endif
+	return result == 0 && size == sizeof(value) ? value : -1;
+}
+
+bool socket_is_local_datagram(int fd)
+{
+	return linux_socket_option(fd, LINUX_SO_TYPE) == LINUX_SOCK_DGRAM &&
+		linux_socket_option(fd, LINUX_SO_DOMAIN) == LINUX_PF_LOCAL;
+}
 
 unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len) {
 	unsigned long size = bsd_sockaddr_len;
