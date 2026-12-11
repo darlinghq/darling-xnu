@@ -22,7 +22,8 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 //
 // Adding an instruction
 // ---------------------
-// Add one entry to arm64_insn_table below:
+// Add one entry to the table of the instruction's group (arm64_insn_table_<group>.c; this file has the FEAT_LRCPC
+// group and the list of groups):
 //
 // - mask and match: the bits that identify the instruction, and their values. Fixed fields belong in the mask;
 //   register and immediate fields do not.
@@ -42,14 +43,15 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 //
 // LSE atomics (FEAT_LSE: CAS*, CASP*, SWP*, LDADD* and the other LD<op>*, ST<op>*) fit the same scheme: replace
 // builds an exclusive-access retry loop that the core puts in a stub. For LDADDAL Ws, Wt, [Xn], for example:
-// save two scratch registers (Xa for the old value, Xb for the sum, then the STLXR status), and NZCV when the loop
-// compares (CAS, LDSMAX...), with arm64_insn_save(); if Xn is SP, compute the base into a third scratch register
+// save three scratch registers (Xa for the old value, Xb for the sum, Xc for the STLXR status), and NZCV when the loop
+// compares (CAS, LDSMAX...), with arm64_insn_save(); if Xn is SP, compute the base into a fourth scratch register
 // first, since the save moved SP. Then
 //
 //     loop: LDAXR  Wa, [Xn]          (LDXR without acquire for the plain forms)
 //           ADD    Wb, Wa, Ws
-//           STLXR  Wb', Wb, [Xn]     (STXR without release; Wb' is the status, which may reuse Xb)
-//           CBNZ   Wb', loop
+//           STLXR  Wc, Wb, [Xn]      (STXR without release; the status register Wc must differ from the data
+//                                     and the base, which the architecture leaves CONSTRAINED UNPREDICTABLE)
+//           CBNZ   Wc, loop
 //           MOV    Wt, Wa            (unless Rt is 31)
 //
 // and arm64_insn_restore(). Nothing but registers may be touched between the exclusive load and store (no stack
@@ -122,8 +124,9 @@ static bool ldapr_replace(uint32_t insn, struct arm64_insn_seq* seq)
 	return true;
 }
 
-static bool ldapr_emulate(uint32_t insn, struct linux_gregset* regs)
+static bool ldapr_emulate(uint32_t insn, struct arm64_insn_state* state)
 {
+	struct linux_gregset* regs = state->regs;
 	unsigned size = arm64_insn_bits(insn, 30, 2);
 	write_result(regs, arm64_insn_rt(insn), load_acquire(read_base(regs, arm64_insn_rn(insn)), size));
 	regs->pc += 4;
@@ -172,8 +175,9 @@ static bool ldapur_replace(uint32_t insn, struct arm64_insn_seq* seq)
 	return true;
 }
 
-static bool ldapur_emulate(uint32_t insn, struct linux_gregset* regs)
+static bool ldapur_emulate(uint32_t insn, struct arm64_insn_state* state)
 {
+	struct linux_gregset* regs = state->regs;
 	unsigned size = arm64_insn_bits(insn, 30, 2);
 	unsigned opc = arm64_insn_bits(insn, 22, 2);
 	uint64_t address = read_base(regs, arm64_insn_rn(insn)) + (uint64_t) arm64_insn_sbits(insn, 12, 9);
@@ -208,8 +212,9 @@ static bool stlur_replace(uint32_t insn, struct arm64_insn_seq* seq)
 	return true;
 }
 
-static bool stlur_emulate(uint32_t insn, struct linux_gregset* regs)
+static bool stlur_emulate(uint32_t insn, struct arm64_insn_state* state)
 {
+	struct linux_gregset* regs = state->regs;
 	unsigned size = arm64_insn_bits(insn, 30, 2);
 	uint64_t address = read_base(regs, arm64_insn_rn(insn)) + (uint64_t) arm64_insn_sbits(insn, 12, 9);
 
@@ -223,7 +228,7 @@ static bool stlur_emulate(uint32_t insn, struct linux_gregset* regs)
 #define LDAPR_MASK 0xfffffc00u
 #define LRCPC2_MASK 0xffe00c00u
 
-const struct arm64_insn_entry arm64_insn_table[] = {
+const struct arm64_insn_entry arm64_insn_table_lrcpc[] = {
 	{ LDAPR_MASK, 0x38bfc000u, "LDAPRB", "FEAT_LRCPC", ldapr_replace, ldapr_emulate },
 	{ LDAPR_MASK, 0x78bfc000u, "LDAPRH", "FEAT_LRCPC", ldapr_replace, ldapr_emulate },
 	{ LDAPR_MASK, 0xb8bfc000u, "LDAPR (32-bit)", "FEAT_LRCPC", ldapr_replace, ldapr_emulate },
@@ -244,6 +249,30 @@ const struct arm64_insn_entry arm64_insn_table[] = {
 	{ LRCPC2_MASK, 0xd9400000u, "LDAPUR (64-bit)", "FEAT_LRCPC2", ldapur_replace, ldapur_emulate },
 };
 
-const unsigned arm64_insn_table_count = sizeof(arm64_insn_table) / sizeof(arm64_insn_table[0]);
+const unsigned arm64_insn_table_lrcpc_count = sizeof(arm64_insn_table_lrcpc) / sizeof(arm64_insn_table_lrcpc[0]);
+
+// ---- the groups ------------------------------------------------------------------------------------------------
+
+ARM64_INSN_GROUP(lrcpc);
+ARM64_INSN_GROUP(lse);
+ARM64_INSN_GROUP(misc);
+ARM64_INSN_GROUP(crypto);
+ARM64_INSN_GROUP(simd);
+ARM64_INSN_GROUP(fp);
+ARM64_INSN_GROUP(fp16);
+
+#define GROUP(name) { arm64_insn_table_##name, &arm64_insn_table_##name##_count }
+
+const struct arm64_insn_group arm64_insn_groups[] = {
+	GROUP(lrcpc),  // FEAT_LRCPC, FEAT_LRCPC2 (this file)
+	GROUP(lse),    // FEAT_LSE (arm64_insn_table_lse.c)
+	GROUP(misc),   // FEAT_FlagM, FEAT_FlagM2, FEAT_SB, FEAT_DIT, FEAT_DPB, FEAT_DPB2, FEAT_ECV, FEAT_WFxT, FEAT_PAuth
+	GROUP(crypto), // FEAT_AES, FEAT_PMULL, FEAT_SHA1, FEAT_SHA256, FEAT_SHA512, FEAT_SHA3
+	GROUP(simd),   // FEAT_RDM, FEAT_DotProd, FEAT_I8MM
+	GROUP(fp),     // FEAT_JSCVT, FEAT_FRINTTS, FEAT_FCMA, FEAT_FHM, FEAT_BF16
+	GROUP(fp16),   // FEAT_FP16
+};
+
+const unsigned arm64_insn_group_count = sizeof(arm64_insn_groups) / sizeof(arm64_insn_groups[0]);
 
 #endif // arm64

@@ -921,7 +921,7 @@ static bool emulate_arm64_sigill(const struct linux_siginfo* info, struct linux_
 	}
 	else
 	{
-		return arm64_insn_emu_sigill(regs);
+		return arm64_insn_emu_sigill(regs, arm64_insn_emu_fpsimd(&ctxt->uc_mcontext));
 	}
 
 	if (destination != 31)

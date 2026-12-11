@@ -98,29 +98,55 @@ unsigned arm64_insn_scratch(uint32_t avoid)
 		if (!(avoid & (1u << r)))
 			return r;
 	}
+	// not reached when avoid leaves one of x9-x17 free (the header's precondition)
 	return 9;
 }
 
-static unsigned save_area(uint32_t mask, bool nzcv)
+unsigned arm64_insn_scratch_v(uint32_t avoid)
 {
-	unsigned slots = __builtin_popcount(mask) + (nzcv ? 1 : 0);
-	return (slots * 8 + 15) & ~15u;
+	for (unsigned r = 31; r > 0; r--)
+	{
+		if (!(avoid & (1u << r)))
+			return r;
+	}
+	return 0;
+}
+
+// The save area: the Q registers first (16 bytes each), then the X registers, then NZCV (8 bytes each).
+static unsigned save_area(uint32_t mask, uint32_t vmask, bool nzcv)
+{
+	unsigned bytes = 16 * __builtin_popcount(vmask) + 8 * (__builtin_popcount(mask) + (nzcv ? 1 : 0));
+	return (bytes + 15) & ~15u;
 }
 
 void arm64_insn_save(struct arm64_insn_seq* seq, uint32_t mask, bool nzcv)
 {
-	unsigned slot = 0;
+	arm64_insn_save_v(seq, mask, 0, nzcv);
+}
+
+void arm64_insn_save_v(struct arm64_insn_seq* seq, uint32_t mask, uint32_t vmask, bool nzcv)
+{
+	unsigned offset = 0;
 	unsigned first = 32;
 
-	if (seq->frame != 0 || (nzcv && mask == 0))
+	// x31 is no register to save here (it would be the zero register in STR)
+	if (seq->frame != 0 || (nzcv && mask == 0) || (mask & (1u << 31)))
 	{
 		seq->overflow = true;
 		return;
 	}
 
 	// a signal delivered while the sequence runs puts its frame below the new SP, so the saved registers are safe
-	seq->frame = RED_ZONE + save_area(mask, nzcv);
+	seq->frame = RED_ZONE + save_area(mask, vmask, nzcv);
 	arm64_insn_emit(seq, arm64_enc_sub_imm(ARM64_REG_SP_OR_ZR, ARM64_REG_SP_OR_ZR, seq->frame));
+
+	for (unsigned r = 0; r < 32; r++)
+	{
+		if (!(vmask & (1u << r)))
+			continue;
+		arm64_insn_emit(seq, arm64_enc_str_q(r, ARM64_REG_SP_OR_ZR, offset));
+		offset += 16;
+	}
 
 	for (unsigned r = 0; r < 31; r++)
 	{
@@ -128,23 +154,24 @@ void arm64_insn_save(struct arm64_insn_seq* seq, uint32_t mask, bool nzcv)
 			continue;
 		if (first == 32)
 			first = r;
-		arm64_insn_emit(seq, arm64_enc_str_x(r, ARM64_REG_SP_OR_ZR, 8 * slot++));
+		arm64_insn_emit(seq, arm64_enc_str_x(r, ARM64_REG_SP_OR_ZR, offset));
+		offset += 8;
 	}
 
 	if (nzcv)
 	{
 		arm64_insn_emit(seq, arm64_enc_mrs_nzcv(first));
-		arm64_insn_emit(seq, arm64_enc_str_x(first, ARM64_REG_SP_OR_ZR, 8 * slot));
+		arm64_insn_emit(seq, arm64_enc_str_x(first, ARM64_REG_SP_OR_ZR, offset));
 	}
 
 	seq->saved = mask;
+	seq->saved_v = vmask;
 	seq->saved_nzcv = nzcv;
 }
 
 void arm64_insn_restore(struct arm64_insn_seq* seq)
 {
-	unsigned slot = 0;
-	unsigned first = 32;
+	unsigned offset = 16 * __builtin_popcount(seq->saved_v);
 	uint32_t mask = seq->saved;
 
 	if (seq->frame == 0)
@@ -152,21 +179,34 @@ void arm64_insn_restore(struct arm64_insn_seq* seq)
 
 	if (seq->saved_nzcv)
 	{
+		unsigned first;
 		for (first = 0; !(mask & (1u << first)); first++)
 			;
-		arm64_insn_emit(seq, arm64_enc_ldr_x(first, ARM64_REG_SP_OR_ZR, 8 * __builtin_popcount(mask)));
+		arm64_insn_emit(seq, arm64_enc_ldr_x(first, ARM64_REG_SP_OR_ZR, offset + 8 * __builtin_popcount(mask)));
 		arm64_insn_emit(seq, arm64_enc_msr_nzcv(first));
 	}
 
 	for (unsigned r = 0; r < 31; r++)
 	{
-		if (mask & (1u << r))
-			arm64_insn_emit(seq, arm64_enc_ldr_x(r, ARM64_REG_SP_OR_ZR, 8 * slot++));
+		if (!(mask & (1u << r)))
+			continue;
+		arm64_insn_emit(seq, arm64_enc_ldr_x(r, ARM64_REG_SP_OR_ZR, offset));
+		offset += 8;
+	}
+
+	offset = 0;
+	for (unsigned r = 0; r < 32; r++)
+	{
+		if (!(seq->saved_v & (1u << r)))
+			continue;
+		arm64_insn_emit(seq, arm64_enc_ldr_q(r, ARM64_REG_SP_OR_ZR, offset));
+		offset += 16;
 	}
 
 	arm64_insn_emit(seq, arm64_enc_add_imm(ARM64_REG_SP_OR_ZR, ARM64_REG_SP_OR_ZR, seq->frame));
 	seq->frame = 0;
 	seq->saved = 0;
+	seq->saved_v = 0;
 	seq->saved_nzcv = false;
 }
 
@@ -540,10 +580,15 @@ static uintptr_t stub_alloc(uintptr_t site, size_t length)
 
 static const struct arm64_insn_entry* table_lookup(uint32_t insn)
 {
-	for (unsigned i = 0; i < arm64_insn_table_count; i++)
+	for (unsigned g = 0; g < arm64_insn_group_count; g++)
 	{
-		if ((insn & arm64_insn_table[i].mask) == arm64_insn_table[i].match)
-			return &arm64_insn_table[i];
+		const struct arm64_insn_entry* entries = arm64_insn_groups[g].entries;
+		unsigned count = *arm64_insn_groups[g].count;
+		for (unsigned i = 0; i < count; i++)
+		{
+			if ((insn & entries[i].mask) == entries[i].match)
+				return &entries[i];
+		}
 	}
 	return NULL;
 }
@@ -590,8 +635,31 @@ static bool patch_site(uintptr_t site, uint32_t insn, const struct arm64_insn_en
 	return true;
 }
 
-bool arm64_insn_emu_sigill(struct linux_gregset* regs)
+// Linux puts records in the signal frame's __reserved area, each with a magic and a size; a zero magic ends them.
+#define FPSIMD_MAGIC 0x46508001u
+#define EXTRA_MAGIC 0x45585401u
+
+struct linux_fpsimd_context* arm64_insn_emu_fpsimd(struct linux_mcontext* mcontext)
 {
+	unsigned char* reserved = mcontext->__reserved;
+	size_t offset = 0;
+
+	while (offset + sizeof(struct linux_aarch64_ctx) <= sizeof(mcontext->__reserved))
+	{
+		struct linux_aarch64_ctx* head = (struct linux_aarch64_ctx*) (reserved + offset);
+		if (head->magic == 0 || head->size < sizeof(*head) || (head->size & 15) != 0)
+			break;
+		if (head->magic == FPSIMD_MAGIC && head->size >= sizeof(struct linux_fpsimd_context))
+			return (struct linux_fpsimd_context*) head;
+		offset += head->size;
+	}
+	return NULL;
+}
+
+bool arm64_insn_emu_sigill(struct linux_gregset* regs, struct linux_fpsimd_context* fpsimd)
+{
+	struct arm64_insn_state state = { .regs = regs, .fpsimd = fpsimd };
+
 	if (insn_emu_mode == INSN_EMU_OFF)
 		return false;
 
@@ -605,8 +673,15 @@ bool arm64_insn_emu_sigill(struct linux_gregset* regs)
 	{
 		insn = *code;
 		entry = table_lookup(insn);
-		return entry != NULL && entry->emulate != NULL && entry->emulate(insn, regs);
+		return entry != NULL && entry->emulate != NULL && entry->emulate(insn, &state);
 	}
+
+	// an entry that is never patched (no replacement) needs no lock either: its site cannot change underneath, and
+	// taking the lock would serialize every thread that runs such instructions on one spinlock
+	insn = *code;
+	entry = table_lookup(insn);
+	if (entry != NULL && entry->replace == NULL)
+		return entry->emulate != NULL && entry->emulate(insn, &state);
 
 	insn_emu_lock();
 
@@ -628,7 +703,7 @@ bool arm64_insn_emu_sigill(struct linux_gregset* regs)
 	if (patched)
 		return true;
 
-	return entry->emulate != NULL && entry->emulate(insn, regs);
+	return entry->emulate != NULL && entry->emulate(insn, &state);
 }
 
 #endif // arm64

@@ -110,6 +110,12 @@ set(linux_premigration_sources
 	src/linux_premigration/resources/dserver-rpc-defs.c
 	src/linux_premigration/signal/arm64_insn_emu.c
 	src/linux_premigration/signal/arm64_insn_table.c
+	src/linux_premigration/signal/arm64_insn_table_crypto.c
+	src/linux_premigration/signal/arm64_insn_table_fp.c
+	src/linux_premigration/signal/arm64_insn_table_fp16.c
+	src/linux_premigration/signal/arm64_insn_table_lse.c
+	src/linux_premigration/signal/arm64_insn_table_misc.c
+	src/linux_premigration/signal/arm64_insn_table_simd.c
 	src/linux_premigration/signal/sig_restorer.S
 	src/linux_premigration/signal/sigexc.c
 	src/linux_premigration/elfcalls_wrapper.c
