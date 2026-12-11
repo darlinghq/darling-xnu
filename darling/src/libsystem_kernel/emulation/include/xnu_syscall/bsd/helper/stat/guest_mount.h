@@ -14,12 +14,19 @@
 //
 
 /**
- * Sets f_mntonname, f_fstypename and f_mntfromname of `buf` for the mount that holds `host_path` (a host path).
+ * The f_fsid of a volume (statfs) and the ATTR_CMN_FSID of its objects (getattrlist), from the Linux st_dev of the
+ * object: val[0] is the BSD st_dev that stat reports, val[1] is 0.
+ */
+unsigned long long guest_mount_fsid(unsigned long long linux_dev);
+
+/**
+ * Sets f_mntonname, f_fstypename, f_mntfromname of `buf` for the mount that holds `host_path` (a host path), and f_fsid
+ * to `fsid` (guest_mount_fsid() of the queried object's st_dev, which a caller holding only a descriptor takes by fstat).
  *
  * @retval `0` on success
  * @retval a negative BSD errno if the mount table or the guest root can't be read
  */
-long guest_mount_describe(const char* host_path, struct bsd_statfs64* buf);
+long guest_mount_describe(const char* host_path, unsigned long long fsid, struct bsd_statfs64* buf);
 
 /**
  * The statfs of the mount that holds `host_path` (a host path): the Linux statfs converted, then described by
