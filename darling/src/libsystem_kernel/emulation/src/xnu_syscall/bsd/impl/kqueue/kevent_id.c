@@ -19,6 +19,8 @@
 #include <pthread/workqueue_private.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/tsd.h>
+#include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/linux_premigration/ext/futex.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
@@ -31,12 +33,22 @@ struct workloop_batch {
 // libpthread reads the workloop ID immediately before the first event.
 _Static_assert(offsetof(struct workloop_batch, events) == sizeof(uint64_t), "workloop upcall layout");
 
+struct workloop_waiter {
+	LIST_ENTRY(workloop_waiter) entry;
+	uint64_t id;
+	bool woken;
+	int* blocked;
+	int blocked_tid;
+};
+
 struct workloop {
 	LIST_ENTRY(workloop) entry;
+	LIST_HEAD(, workloop_waiter) waiters;
 	struct kevent_qos_s request;
 	struct workloop_batch batch;
 	struct wq_kevent_data delivery;
 	uint32_t owner;
+	unsigned int blocked_count;
 	bool registered;
 	bool pending;
 	bool inflight;
@@ -72,7 +84,8 @@ static struct workloop* workloop_create_locked(uint64_t id)
 
 static void workloop_remove_idle_locked(struct workloop* loop)
 {
-	if (!loop->registered && !loop->inflight && !loop->owner) {
+	if (!loop->registered && !loop->inflight && !loop->owner &&
+			!loop->blocked_count && LIST_EMPTY(&loop->waiters)) {
 		LIST_REMOVE(loop, entry);
 		sys_munmap(loop, sizeof(*loop));
 	}
@@ -126,13 +139,9 @@ static int workloop_debounce(struct workloop* loop, struct kevent_qos_s* change)
 	return error;
 }
 
-static int workloop_change_locked(struct workloop* loop, struct kevent_qos_s* change)
+static int workloop_change_request_locked(struct workloop* loop, struct kevent_qos_s* change)
 {
-	if (change->filter != EVFILT_WORKLOOP ||
-			(change->fflags & NOTE_WL_COMMANDS_MASK) != NOTE_WL_THREAD_REQUEST)
-		return ENOTSUP;
-	if (change->ident != loop->batch.id ||
-			(change->fflags & ~(NOTE_WL_THREAD_REQUEST | NOTE_WL_UPDATES_MASK)))
+	if (change->ident != loop->batch.id)
 		return EINVAL;
 	if ((change->flags & EV_DELETE) &&
 			(change->fflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)))
@@ -165,6 +174,94 @@ static int workloop_change_locked(struct workloop* loop, struct kevent_qos_s* ch
 	return 0;
 }
 
+static struct workloop_waiter* workloop_find_waiter_locked(struct workloop* loop, uint64_t id)
+{
+	struct workloop_waiter* waiter;
+	LIST_FOREACH(waiter, &loop->waiters, entry) {
+		if (waiter->id == id)
+			return waiter;
+	}
+	return NULL;
+}
+
+static void workloop_wake_locked(struct workloop_waiter* waiter)
+{
+	waiter->woken = true;
+	if (waiter->blocked) {
+		__atomic_store_n(waiter->blocked, 1, __ATOMIC_RELEASE);
+		LINUX_SYSCALL(__NR_futex, waiter->blocked, FUTEX_WAKE, 1, NULL, NULL, 0);
+		waiter->blocked = NULL;
+	}
+}
+
+static int workloop_change_waiter_locked(struct workloop* loop, struct kevent_qos_s* change,
+	uint32_t command, int* blocked)
+{
+	bool deleting = (change->flags & EV_DELETE) != 0;
+	if (change->ident == loop->batch.id || (change->fflags & NOTE_WL_UPDATE_QOS) ||
+			(!deleting && !(change->flags & EV_DISABLE)) ||
+			(command == NOTE_WL_SYNC_WAIT && ((change->fflags & NOTE_WL_END_OWNERSHIP) || !blocked)))
+		return EINVAL;
+
+	struct workloop_waiter* waiter = workloop_find_waiter_locked(loop, change->ident);
+	if (!waiter && (deleting || !(change->flags & EV_ADD)))
+		return ENOENT;
+
+	int error = workloop_debounce(loop, change);
+	if (error == ESTALE && (change->fflags & NOTE_WL_IGNORE_ESTALE))
+		return 0;
+	if (error)
+		return error;
+
+	if (deleting) {
+		workloop_wake_locked(waiter);
+		LIST_REMOVE(waiter, entry);
+		sys_munmap(waiter, sizeof(*waiter));
+		return 0;
+	}
+
+	if (!waiter) {
+		waiter = sys_mmap(NULL, sizeof(*waiter), PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANON, -1, 0);
+		if ((uintptr_t)waiter >= (uintptr_t)-4095)
+			return ENOMEM;
+		waiter->id = change->ident;
+		LIST_INSERT_HEAD(&loop->waiters, waiter, entry);
+	}
+	if (command == NOTE_WL_SYNC_WAKE) {
+		if (waiter->woken)
+			return EALREADY;
+		workloop_wake_locked(waiter);
+	} else if (!waiter->woken) {
+		if (waiter->blocked)
+			return EBUSY;
+		*blocked = 0;
+		waiter->blocked = blocked;
+		waiter->blocked_tid = (int)LINUX_SYSCALL0(__NR_gettid);
+		++loop->blocked_count;
+	}
+	return 0;
+}
+
+static int workloop_change_locked(struct workloop* loop, struct kevent_qos_s* change, int* blocked)
+{
+	if (change->filter != EVFILT_WORKLOOP)
+		return ENOTSUP;
+
+	uint32_t command = change->fflags & NOTE_WL_COMMANDS_MASK;
+	if (change->fflags & ~(command | NOTE_WL_UPDATES_MASK))
+		return EINVAL;
+	switch (command) {
+	case NOTE_WL_THREAD_REQUEST:
+		return workloop_change_request_locked(loop, change);
+	case NOTE_WL_SYNC_WAIT:
+	case NOTE_WL_SYNC_WAKE:
+		return workloop_change_waiter_locked(loop, change, command, blocked);
+	default:
+		return ENOTSUP;
+	}
+}
+
 static void workloop_complete(struct wq_kevent_data* delivery)
 {
 	struct workloop* loop = (void*)((char*)delivery - offsetof(struct workloop, delivery));
@@ -175,7 +272,7 @@ static void workloop_complete(struct wq_kevent_data* delivery)
 		return;
 	}
 	for (int i = 0; i < delivery->nevents; ++i)
-		workloop_change_locked(loop, &delivery->events[i]);
+		workloop_change_locked(loop, &delivery->events[i], NULL);
 	loop->inflight = false;
 	int priority = workloop_prepare_locked(loop);
 	workloop_remove_idle_locked(loop);
@@ -185,12 +282,21 @@ static void workloop_complete(struct wq_kevent_data* delivery)
 		workq_enqueue_workloop(&loop->delivery, priority);
 }
 
-void workloop_postfork_child(struct wq_kevent_data* current_delivery)
+void workloop_postfork_child(struct wq_kevent_data* current_delivery, int forker_tid)
 {
 	libsimple_lock_init(&workloop_lock);
 	while (!LIST_EMPTY(&workloops)) {
 		struct workloop* loop = LIST_FIRST(&workloops);
 		LIST_REMOVE(loop, entry);
+		while (!LIST_EMPTY(&loop->waiters)) {
+			struct workloop_waiter* waiter = LIST_FIRST(&loop->waiters);
+			LIST_REMOVE(waiter, entry);
+			// A restarted futex wait in the surviving thread must fail its
+			// comparison so that the child leaves the discarded workloop.
+			if (waiter->blocked && waiter->blocked_tid == forker_tid)
+				__atomic_store_n(waiter->blocked, 1, __ATOMIC_RELEASE);
+			sys_munmap(waiter, sizeof(*waiter));
+		}
 		if (&loop->delivery == current_delivery) {
 			// A callback may still be using its event buffer in the child.
 			loop->detached = true;
@@ -198,6 +304,19 @@ void workloop_postfork_child(struct wq_kevent_data* current_delivery)
 			sys_munmap(loop, sizeof(*loop));
 		}
 	}
+}
+
+static int workloop_wait(int* blocked)
+{
+	while (!__atomic_load_n(blocked, __ATOMIC_ACQUIRE)) {
+		long result = LINUX_SYSCALL(__NR_futex, blocked, FUTEX_WAIT, 0, NULL, NULL, 0);
+		if (result < 0) {
+			int error = -errno_linux_to_bsd(result);
+			if (error != EAGAIN)
+				return error;
+		}
+	}
+	return 0;
 }
 
 long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchanges,
@@ -233,7 +352,28 @@ long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchan
 	if (result == 0 && loop) {
 		for (int i = 0; i < nchanges; ++i) {
 			struct kevent_qos_s change = changelist[i];
-			int error = workloop_change_locked(loop, &change);
+			int blocked = 1;
+			int error = workloop_change_locked(loop, &change, &blocked);
+			if (blocked == 0) {
+				long original_pid = LINUX_SYSCALL0(__NR_getpid);
+				priority = workloop_prepare_locked(loop);
+				libsimple_lock_unlock(&workloop_lock);
+				if (priority)
+					workq_enqueue_workloop(&loop->delivery, priority);
+				error = workloop_wait(&blocked);
+
+				// A signal handler can fork while this syscall is waiting.
+				// That child no longer has the parent workloop.
+				if (LINUX_SYSCALL0(__NR_getpid) != original_pid)
+					return -EINTR;
+				libsimple_lock_lock(&workloop_lock);
+				struct workloop_waiter* waiter = workloop_find_waiter_locked(loop, change.ident);
+				if (waiter && waiter->blocked == &blocked)
+					waiter->blocked = NULL;
+				if (__atomic_load_n(&blocked, __ATOMIC_ACQUIRE))
+					error = 0;
+				--loop->blocked_count;
+			}
 			if (!error && !(change.flags & EV_RECEIPT))
 				continue;
 			if (result == nevents) {
