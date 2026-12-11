@@ -342,8 +342,9 @@ long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 		eventlist64 = small_events;
 	}
 
-	rv = sys_kevent64_qos(kq, changelist64, nchanges, eventlist64, nevents, flags,
-		(flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL, changelist, eventlist);
+	rv = sys_kevent64_qos_data(kq, changelist64, nchanges, eventlist64, nevents, flags,
+		(flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL, changelist, eventlist,
+		data_out, data_available);
 
 	if (rv > 0)
 	{

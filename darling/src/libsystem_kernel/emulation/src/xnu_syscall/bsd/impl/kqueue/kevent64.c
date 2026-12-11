@@ -29,18 +29,46 @@ int kevent64_qos_impl(int kq, const struct kevent64_s *changelist, int nchanges,
 
 extern const int kevent64_qos_returns_message_priority __attribute__((weak_import));
 
-long sys_kevent64_qos(int kq, const struct kevent64_s *changelist, int nchanges,
+extern int kevent64_qos_data_impl(int kq, const struct kevent64_s *changelist, int nchanges,
 			struct kevent64_s *eventlist, int nevents, unsigned int flags,
 			const struct timespec *timeout,
-			const struct kevent_qos_s *change_qos, struct kevent_qos_s *event_qos)
+			const struct kevent_qos_s *change_qos, struct kevent_qos_s *event_qos,
+			void *data_out, size_t *data_available) __attribute__((weak_import));
+
+long sys_kevent64_qos_data(int kq, const struct kevent64_s *changelist, int nchanges,
+			struct kevent64_s *eventlist, int nevents, unsigned int flags,
+			const struct timespec *timeout,
+			const struct kevent_qos_s *change_qos, struct kevent_qos_s *event_qos,
+			void *data_out, unsigned long *data_available)
 {
-	int ret = kevent64_qos_impl(kq, changelist, nchanges, eventlist, nevents, flags, timeout,
-		change_qos, event_qos);
+	int ret;
+	// Descending placement requires the Mach receive side to use MACH_RCV_STACK.
+	if (!(flags & KEVENT_FLAG_STACK_DATA) && data_out != NULL &&
+			data_available != NULL && kevent64_qos_data_impl != NULL) {
+		size_t initial = *data_available;
+		size_t remaining = initial;
+		ret = kevent64_qos_data_impl(kq, changelist, nchanges, eventlist, nevents, flags,
+			timeout, change_qos, event_qos, data_out, &remaining);
+		if (ret >= 0 && remaining != initial)
+			*data_available = remaining;
+	} else {
+		ret = kevent64_qos_impl(kq, changelist, nchanges, eventlist, nevents, flags, timeout,
+			change_qos, event_qos);
+	}
 	if (event_qos && (&kevent64_qos_returns_message_priority == NULL || !kevent64_qos_returns_message_priority)) {
 		for (int i = 0; i < ret; ++i)
 			event_qos[i].ext[2] = 0;
 	}
 	return ret == -1 ? -errno : ret;
+}
+
+long sys_kevent64_qos(int kq, const struct kevent64_s *changelist, int nchanges,
+			struct kevent64_s *eventlist, int nevents, unsigned int flags,
+			const struct timespec *timeout,
+			const struct kevent_qos_s *change_qos, struct kevent_qos_s *event_qos)
+{
+	return sys_kevent64_qos_data(kq, changelist, nchanges, eventlist, nevents, flags,
+		timeout, change_qos, event_qos, NULL, NULL);
 }
 
 long sys_kevent64(int kq, const struct kevent64_s *changelist, int nchanges,
