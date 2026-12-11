@@ -131,24 +131,7 @@ static long wait_for_stop_at_start(int pid)
 	return ret;
 }
 
-// The port action layout is defined by XNU's bsd/sys/spawn_internal.h.
-struct spawn_port_action {
-	int32_t type;
-	uint32_t mask;
-	uint32_t port;
-	int32_t behavior;
-	int32_t flavor;
-	int32_t which;
-};
-
-struct spawn_port_actions {
-	int32_t allocated;
-	int32_t count;
-	struct spawn_port_action entries[];
-};
-
 enum {
-	spawn_port_action_special = 0,
 #if defined(__arm64__) || defined(__aarch64__)
 	spawn_port_actions_max_size = 16384,
 #else
@@ -161,29 +144,27 @@ static int prepare_spawn_bootstrap(const struct _posix_spawn_args_desc* desc, ui
 	if (!desc || !desc->port_actions_size)
 		return 0;
 
-	const struct spawn_port_actions* actions = (const struct spawn_port_actions*)desc->port_actions;
+	const struct _posix_spawn_port_actions* actions = desc->port_actions;
 	// XNU's kern_exec.c requires exactly one header plus the listed actions, up to one page.
-	if (!actions || desc->port_actions_size < sizeof(*actions) + sizeof(actions->entries[0]) ||
+	if (!actions || desc->port_actions_size < PS_PORT_ACTIONS_SIZE(1) ||
 		desc->port_actions_size > spawn_port_actions_max_size)
 		return -EINVAL;
 	size_t payload_size = desc->port_actions_size - sizeof(*actions);
-	if (actions->count < 1 || payload_size % sizeof(actions->entries[0]) ||
-		(size_t)actions->count != payload_size / sizeof(actions->entries[0]))
+	if (actions->pspa_count < 1 || payload_size % sizeof(_ps_port_action_t) ||
+		(size_t)actions->pspa_count != payload_size / sizeof(_ps_port_action_t))
 		return -EINVAL;
 
-	uint32_t ports[(spawn_port_actions_max_size - sizeof(*actions)) / sizeof(actions->entries[0])];
+	uint32_t ports[(spawn_port_actions_max_size - sizeof(*actions)) / sizeof(_ps_port_action_t)];
 	uint32_t count = 0;
-	for (int32_t i = 0; i < actions->count; ++i) {
-		const struct spawn_port_action* action = &actions->entries[i];
-		if (action->type != spawn_port_action_special || action->which != TASK_BOOTSTRAP_PORT)
+	for (int i = 0; i < actions->pspa_count; ++i) {
+		const _ps_port_action_t* action = &actions->pspa_actions[i];
+		if (action->port_type != PSPA_SPECIAL || action->which != TASK_BOOTSTRAP_PORT)
 			continue;
-		ports[count++] = action->port;
+		ports[count++] = action->new_port;
 	}
 
 	if (!count)
 		return 0;
-	if (desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC))
-		return -ENOTSUP; // The replacement task must commit its own port at successful exec.
 	return errno_linux_to_bsd(dserver_rpc_spawn_bootstrap_prepare(ports, count, ticket));
 }
 
@@ -194,6 +175,7 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 	int pipe[2] = { -1, -1 };
 	uint64_t bootstrap_ticket = 0;
 	int32_t spawning_tid = 0;
+	bool replace = desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC);
 	bool materialize_dataless;
 	const bool* dataless_policy = NULL;
 	if (desc && desc->attrp &&
@@ -235,10 +217,10 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 	ret = prepare_spawn_bootstrap(desc, &bootstrap_ticket);
 	if (ret < 0)
 		goto out;
-	if (bootstrap_ticket)
+	if (bootstrap_ticket && !replace)
 		spawning_tid = LINUX_SYSCALL0(__NR_gettid);
 
-	if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+	if (replace)
 		goto no_fork;
 
 	ret = LINUX_SYSCALL(__NR_pipe2, pipe, LINUX_O_CLOEXEC);
@@ -613,13 +595,13 @@ no_fork:
 			envp = new_envp;
 		}
 
-		ret = sys_execve_with_dataless_policy(path, (const char**)argvp, (const char**)envp, dataless_policy);
+		ret = sys_execve_with_spawn_options(path, (const char**)argvp, (const char**)envp,
+			dataless_policy, replace ? bootstrap_ticket : 0);
 fail:
-		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+		if (replace)
 		{
 			// no_fork case: ret is already a BSD errno from sys_execve or local setup.
-			close_fileport_fds(fileport_fds, act_count);
-			return ret;
+			goto out;
 		}
 		else
 		{
