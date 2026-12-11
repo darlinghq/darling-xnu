@@ -5,6 +5,7 @@
 // at run time so the same binary reports a missing export instead of failing to load.
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -321,6 +322,18 @@ int main(int argc, char** argv)
 		    "a valid port in the priority half is not the sync port");
 	}
 
-	printf("PASS: mach_msg2_internal sends and receives, plain, one-call, vector and complex messages\n");
+	// Mach timers preallocate a message using the same inline buffer as ordinary IPC.
+	mach_port_t (*timer_create_call)(void) = dlsym(RTLD_DEFAULT, "mk_timer_create");
+	kern_return_t (*timer_arm_call)(mach_port_t, uint64_t) = dlsym(RTLD_DEFAULT, "mk_timer_arm");
+	kern_return_t (*timer_destroy_call)(mach_port_t) = dlsym(RTLD_DEFAULT, "mk_timer_destroy");
+	expect(timer_create_call && timer_arm_call && timer_destroy_call, "libsystem_kernel exports Mach timer traps");
+	mach_port_t timer = timer_create_call();
+	expect(MACH_PORT_VALID(timer), "create a timer with a preallocated Mach message");
+	expect_rc(timer_arm_call(timer, mach_absolute_time()), KERN_SUCCESS, "arm the Mach timer");
+	expect_rc(mach_msg(&in.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof in, timer, 1000, MACH_PORT_NULL),
+	    MACH_MSG_SUCCESS, "receive the preallocated timer message");
+	expect_rc(timer_destroy_call(timer), KERN_SUCCESS, "destroy the Mach timer");
+
+	printf("PASS: mach_msg2_internal sends and receives, plain, one-call, vector and complex messages, and Mach timers\n");
 	return 0;
 }
