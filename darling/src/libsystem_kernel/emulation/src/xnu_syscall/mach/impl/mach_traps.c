@@ -120,7 +120,7 @@ static int ool_free_collect(const mach_msg_header_t* msg, mach_msg_size_t send_s
 #endif
 }
 
-mach_msg_return_t mach_msg_overwrite_trap_impl(
+mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 				mach_msg_header_t *msg,
 				mach_msg_option_t option,
 				mach_msg_size_t send_size,
@@ -129,13 +129,13 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
 				mach_msg_timeout_t timeout,
 				mach_port_name_t notify,
 				mach_msg_header_t *rcv_msg,
-				mach_msg_size_t rcv_limit)
+				const struct darling_mach_msg_auxiliary *auxiliary)
 {
 	int code;
 	mach_msg_return_t result;
 
 	// simple messages to this task's own ports in shared-queue mode
-	if (mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
+	if (!auxiliary && mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
 		return result;
 
 retry:
@@ -148,8 +148,14 @@ retry:
 			mach_msg_order_send(msg, send_size);
 #endif
 
-		code = dserver_rpc_mach_msg_overwrite(msg, nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option,
-			send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+		mach_msg_option_t rpc_options = nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option;
+		if (auxiliary) {
+			code = dserver_rpc_mach_msg_overwrite_aux(msg, rpc_options, send_size, rcv_size, rcv_name, timeout, notify,
+				rcv_msg, auxiliary->send, auxiliary->send_size, auxiliary->receive, auxiliary->receive_size,
+				auxiliary->receive_vector);
+		} else {
+			code = dserver_rpc_mach_msg_overwrite(msg, rpc_options, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+		}
 
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
 		// what is in the buffers now: the message sent, unless a message (or with MACH_RCV_LARGE, the header of one
@@ -165,6 +171,14 @@ retry:
 				mach_msg_order_received(rcv_buffer, rcv_size);
 			else if (too_large)
 				mach_msg_order_header(rcv_buffer);
+			if (auxiliary && auxiliary->receive_size && (option & MACH_RCV_MSG) &&
+			    (received || mr == MACH_RCV_TOO_LARGE)) {
+				uint32_t header[2];
+				size_t size = too_large ? sizeof(header[0]) : sizeof(header);
+				__builtin_memcpy(header, auxiliary->receive, size);
+				linux_le32_array(header, size / sizeof(header[0]));
+				__builtin_memcpy(auxiliary->receive, header, size);
+			}
 		}
 #endif
 
@@ -205,6 +219,15 @@ retry:
 	}
 
 	return code;
+}
+
+mach_msg_return_t mach_msg_overwrite_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option,
+	mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name,
+	mach_msg_timeout_t timeout, mach_port_name_t notify, mach_msg_header_t *rcv_msg,
+	mach_msg_size_t rcv_limit)
+{
+	return mach_msg_overwrite_aux_trap_impl(msg, option, send_size, rcv_size, rcv_name, timeout,
+		notify, rcv_msg, NULL);
 }
 
 kern_return_t semaphore_signal_trap_impl(
