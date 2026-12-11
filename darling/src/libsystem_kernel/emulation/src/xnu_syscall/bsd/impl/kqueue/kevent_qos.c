@@ -324,5 +324,6 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
 	ev->udata = ev64->udata;
 	ev->ext[0] = ev64->ext[0];
 	ev->ext[1] = ev64->ext[1];
-	ev->ext[2] = ev->ext[3] = 0;
+	// The copyout backend has already supplied the Mach message QoS in ext[2].
+	ev->ext[3] = 0;
 }
