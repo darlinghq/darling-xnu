@@ -316,82 +316,22 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize)
 {
 #ifndef VARIANT_DYLD
-	char path[64], stat[1024];
-	char *statptr;
-	const char* elem;
-	unsigned long long starttime;
-	int32_t ppid;
+	struct proc_uniqidentifierinfo info = {0};
 
-	struct proc_uniqidentifierinfo* info = (struct proc_uniqidentifierinfo*) buffer;
-
-	if (bufsize < sizeof(*info))
+	if (bufsize < (int32_t)sizeof(info))
 		return -ENOMEM;
+	if (!buffer)
+		return -EFAULT;
 
-	memset(buffer, 0, bufsize);
+	// Use the process identity that darlingserver records in the task's audit token.
+	int ret = dserver_rpc_get_process_unique_identifiers(pid, info.p_uuid,
+		&info.p_uniqueid, &info.p_puniqueid, &info.p_idversion);
+	if (ret != 0)
+		return errno_linux_to_bsd(ret);
 
-	// p_uuid is the LC_UUID of the target's main executable, which the loader
-	// recorded with darlingserver when it started the image
-	int uuid_rv = dserver_rpc_get_executable_uuid(pid, info->p_uuid);
-	if (uuid_rv > 0)
-		return -uuid_rv; // ESRCH: no such process
-	if (uuid_rv < 0)
-		memset(info->p_uuid, 0, sizeof(info->p_uuid));
-
-	//////////////////////////
-	// Read info for pid    //
-	//////////////////////////
-
-	__simple_sprintf(path, "/proc/%d/stat", pid);
-	if (!read_string(path, stat, sizeof(stat)))
-		return -ESRCH;
-
-	statptr = stat;
-	skip_stat_elems(&statptr, 3); // skip until ppid
-
-	elem = next_stat_elem(&statptr);
-	if (!elem)
-		return -EINVAL;
-
-	ppid = __simple_atoi(elem, NULL);
-
-	skip_stat_elems(&statptr, 17); // skip until starttime
-	elem = next_stat_elem(&statptr);
-
-	if (!elem)
-		return -EINVAL;
-
-	starttime = __simple_atoi(elem, NULL);
-	info->p_uniqueid = starttime << 16;
-	info->p_uniqueid |= (pid & 0xffff);
-
-	//////////////////////////
-	// Read info for ppid   //
-	//////////////////////////
-
-	if (ppid == 0) {
-		// A parent outside this PID namespace is reported as zero.
-		info->p_puniqueid = 0;
-		return sizeof(*info);
-	}
-	__simple_sprintf(path, "/proc/%d/stat", ppid);
-	if (!read_string(path, stat, sizeof(stat)))
-		return -ESRCH;
-
-	statptr = stat;
-	skip_stat_elems(&statptr, 21); // skip until starttime
-	elem = next_stat_elem(&statptr);
-
-	if (!elem)
-		return -EINVAL;
-
-	starttime = __simple_atoi(elem, NULL);
-	info->p_puniqueid = starttime << 16;
-	info->p_puniqueid |= (ppid & 0xffff);
-
-	// proc_pidinfo reports bytes copied, not a boolean success value.
-	return sizeof(*info);
+	memcpy(buffer, &info, sizeof(info));
+	return sizeof(info);
 #else
-	// This variant does not populate the output structure.
 	return -ENOTSUP;
 #endif
 }
