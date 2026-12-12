@@ -115,6 +115,25 @@ static long add_file_signatures(int fd, int cmd, fsignatures_t* signatures)
 	return 0;
 }
 
+static long add_simulator_loader_signature(int fd, fsignatures_t* signatures)
+{
+	uint64_t signed_end = 0;
+	int ret;
+
+	if (signatures == NULL)
+		return -EFAULT;
+	if (signatures->fs_file_start < 0)
+		return -EINVAL;
+
+	ret = dserver_rpc_cs_verify_simulator_loader(fd, (uint64_t)signatures->fs_file_start,
+		(uintptr_t)signatures->fs_blob_start, signatures->fs_blob_size, &signed_end);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+
+	signatures->fs_file_start = (off_t)signed_end;
+	return 0;
+}
+
 // F_CHECK_LV: whether the calling process's library validation accepts the
 // image. Library validation refuses nothing unless the policy enforces code
 // signing, so only then is darlingserver asked.
@@ -282,6 +301,8 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 		case F_ADDFILESIGS:
 		case F_ADDFILESIGS_RETURN:
 			return add_file_signatures(fd, cmd, (fsignatures_t*)arg);
+		case F_ADDFILESIGS_FOR_DYLD_SIM:
+			return add_simulator_loader_signature(fd, (fsignatures_t*)arg);
 		case F_CHECK_LV:
 			return check_library_validation(fd, (fchecklv_t*)arg);
 		case DC_F_SNAPSHOT_IMAGE:
