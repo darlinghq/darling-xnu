@@ -38,6 +38,7 @@ enum {
 	_KERN_OSVARIANT_STATUS,
 	_KERN_OSRELEASETYPE,
 	_KERN_BOOTARGS,
+	_KERN_BOOTSESSIONUUID,
 
 	_KERN_SEMMNS = 1000,
 };
@@ -69,6 +70,7 @@ static sysctl_handler(handle_hv_vmm_present);
 static sysctl_handler(handle_osvariant_status);
 static sysctl_handler(handle_osreleasetype);
 static sysctl_handler(handle_bootargs);
+static sysctl_handler(handle_bootsessionuuid);
 static sysctl_handler(handle_secure_kernel);
 
 extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
@@ -108,6 +110,7 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = _KERN_OSVARIANT_STATUS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "osvariant_status", .handler = handle_osvariant_status },
 	{ .oid = _KERN_OSRELEASETYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osreleasetype", .handler = handle_osreleasetype },
 	{ .oid = _KERN_BOOTARGS, .type = CTLTYPE_STRING, .exttype = "S", .name = "bootargs", .handler = handle_bootargs },
+	{ .oid = _KERN_BOOTSESSIONUUID, .type = CTLTYPE_STRING, .exttype = "S", .name = "bootsessionuuid", .handler = handle_bootsessionuuid },
 	{ .oid = _KERN_SECURE_KERNEL, .type = CTLTYPE_INT, .exttype = "I", .name = "secure_kernel", .handler = handle_secure_kernel },
 	{ .oid = KERN_SYSV, .type = CTLTYPE_NODE, .exttype = "", .name = "sysv", .subctls = sysctls_kern_sysv },
 	{ .oid = -1 }
@@ -591,4 +594,34 @@ static sysctl_handler(handle_bootargs)
 {
 	copyout_string("", (char*) old, oldlen);
 	return 0;
+}
+
+// The Darwin boot UUID identifies the running kernel, like kern.boottime.
+// Ported from x86sim/darling-xnu e3f6bab52aa31878aa9e883ff37b8813dbcbc435.
+static sysctl_handler(handle_bootsessionuuid)
+{
+	char uuid[38];
+
+	if (_new != NULL || newlen != 0)
+		return -EPERM;
+	if (!read_string("/proc/sys/kernel/random/boot_id", uuid, sizeof(uuid)))
+		return -ENOENT;
+
+	size_t length = strlen(uuid);
+	if (length > 0 && uuid[length - 1] == '\n')
+		uuid[--length] = '\0';
+	if (length != 36)
+		return -EINVAL;
+
+	if (old != NULL && (oldlen == NULL || *oldlen < length + 1)) {
+		if (oldlen != NULL)
+			*oldlen = 0;
+		return -ENOMEM;
+	}
+
+	for (size_t i = 0; i < length; i++) {
+		if (uuid[i] >= 'a' && uuid[i] <= 'f')
+			uuid[i] += 'A' - 'a';
+	}
+	return copyout_string(uuid, (char*)old, oldlen);
 }
