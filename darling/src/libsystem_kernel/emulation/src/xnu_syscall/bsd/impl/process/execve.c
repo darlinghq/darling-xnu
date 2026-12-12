@@ -12,6 +12,8 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
@@ -154,6 +156,25 @@ static int android_ld_library_path(char* out, size_t size, const char* mldr_path
 			return 0;
 	}
 	return 1;
+}
+
+// Only for owned native descriptors. Leave the original available for cleanup
+// if duplication fails, and preserve the checkout pipe's close-on-exec flag.
+static int relocate_exec_pipe_descriptor(int* descriptor)
+{
+	if (*descriptor >= 3)
+		return 0;
+
+	int replacement;
+	do {
+		replacement = LINUX_SYSCALL(__NR_fcntl, *descriptor, LINUX_F_DUPFD_CLOEXEC, 3);
+	} while (replacement == -LINUX_EINTR);
+	if (replacement < 0)
+		return replacement;
+
+	close_internal(*descriptor);
+	*descriptor = replacement;
+	return 0;
 }
 
 long sys_execve(const char* fname, const char** argvp, const char** envp)
@@ -436,6 +457,17 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	ret = LINUX_SYSCALL(__NR_pipe2, dserver_execve_pipe, LINUX_O_CLOEXEC);
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
+
+	// A closed standard stream can be reused by pipe2. Restore those slots
+	// before checkout and keep both private endpoints above stdin/out/err.
+	for (int endpoint = 0; endpoint < 2; ++endpoint) {
+		ret = relocate_exec_pipe_descriptor(&dserver_execve_pipe[endpoint]);
+		if (ret < 0) {
+			close_internal(dserver_execve_pipe[0]);
+			close_internal(dserver_execve_pipe[1]);
+			return errno_linux_to_bsd(ret);
+		}
+	}
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
 	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
