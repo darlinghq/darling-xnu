@@ -43,6 +43,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csrctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makefd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makeport.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getentropy.h>
@@ -536,6 +537,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[478] = sys_bsdthread_ctl,
 	[482] = sys_thread_selfusage,
 	[483] = sys_csrctl,
+	[499] = sys_work_interval_ctl,
 	[500] = sys_getentropy,
 	[501] = sys_necp_open,
 	[502] = sys_necp_client_action,
