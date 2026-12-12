@@ -829,6 +829,19 @@ posix_spawnattr_setprocesstype_np(posix_spawnattr_t * __restrict attr,
 	return 0;
 }
 
+int
+posix_spawnattr_setdataless_iopolicy_np(posix_spawnattr_t * __restrict attr, const int policy)
+{
+	if (attr == NULL || *attr == NULL) {
+		return EINVAL;
+	}
+
+	_posix_spawnattr_t psattr = *(_posix_spawnattr_t *)attr;
+	psattr->psa_options |= PSA_OPTION_DATALESS_IOPOLICY;
+	psattr->psa_dataless_iopolicy = policy;
+	return 0;
+}
+
 /*
  * posix_spawn_createportactions_np
  * Description: create a new posix_spawn_port_actions struct and link

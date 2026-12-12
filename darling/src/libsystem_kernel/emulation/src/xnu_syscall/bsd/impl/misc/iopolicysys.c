@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/iopolicysys.h>
 
 #include <sys/errno.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -8,9 +9,11 @@
 #include <darling/emulation/common/tsd.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>
+#include <darlingserver/rpc.h>
 
-// I/O policies: the process scoped policies are kept in this image (a fork copies them), the thread scoped ones in a
-// thread specific value. Nothing is enforced; the values are only remembered so that a get returns what a set stored.
+// The process materialization policy belongs to darlingserver so it survives exec.
+// Other process policies are kept in this image, and thread policies use a thread specific value.
+// The values are available through iopolicysys; this does not implement dataless file materialization.
 // The accepted scopes, policies and read-back values are what macOS 26.7.3 answers to setiopolicy_np() and
 // getiopolicy_np() for each type (black-box, see the test), where 10.14 has the type at all.
 //
@@ -18,7 +21,7 @@
 // - Darling has no entitlements. macOS lets root set case sensitivity, statfs and content protection policies only
 //   with root or an entitlement, and permissions and mtime ones only with an entitlement; here root may set all of
 //   them and everybody else gets EPERM (the answer observed for a non-root process).
-// - An exec resets the process scoped state (this image is reloaded).
+// - An exec resets process policies kept in this image.
 // - The disk type does not model the interaction with QoS (EIDRM).
 // - Types above IOPOL_TYPE_VFS_SKIP_MTIME_UPDATE are EINVAL.
 
@@ -57,12 +60,9 @@ struct iopol_param {
 #define MATERIALIZE_OFF 1
 #define MATERIALIZE_ON 2
 
-// Process scoped state: one flag per two-valued type (the flag set means the non-default value), the process's
-// materialization policy and the disk policies of the process and of IOPOL_SCOPE_DARWIN_BG. A disk policy is kept as
+// Process scoped state: one flag per two-valued type (the flag set means the non-default value)
+// and the disk policies of the process and of IOPOL_SCOPE_DARWIN_BG. A disk policy is kept as
 // it reads back: IOPOL_IMPORTANT and IOPOL_DEFAULT are both the default tier and read back as IOPOL_DEFAULT.
-// A process that has not set the materialization policy reads IOPOL_MATERIALIZE_DATALESS_FILES_ON; setting
-// IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT for the process reads back as OFF.
-#define PROCESS_MATERIALIZE_OFF (1u << 8)
 static volatile uint32_t process_flags;
 static volatile int process_disk = DISK_DEFAULT;
 static volatile int process_background_disk = DISK_UTILITY; // xnu: the background scope reads UTILITY unless set
@@ -183,23 +183,30 @@ static long materialize(int cmd, int scope, int* policy)
 {
 	if (scope != SCOPE_PROCESS && scope != SCOPE_THREAD)
 		return -EINVAL;
-	if (cmd == IOPOL_CMD_SET) {
-		if (*policy != MATERIALIZE_DEFAULT && *policy != MATERIALIZE_OFF && *policy != MATERIALIZE_ON)
-			return -EINVAL;
-		if (scope == SCOPE_THREAD)
-			set_thread_state((thread_state() & ~(3u << THREAD_MATERIALIZE_SHIFT)) | ((uintptr_t) *policy << THREAD_MATERIALIZE_SHIFT));
-		else if (*policy == MATERIALIZE_ON)
-			__atomic_and_fetch(&process_flags, ~PROCESS_MATERIALIZE_OFF, __ATOMIC_RELAXED);
-		else // OFF, and DEFAULT too
-			__atomic_or_fetch(&process_flags, PROCESS_MATERIALIZE_OFF, __ATOMIC_RELAXED);
+	if (cmd != IOPOL_CMD_GET && cmd != IOPOL_CMD_SET)
+		return -EINVAL;
+	if (cmd == IOPOL_CMD_SET && *policy != MATERIALIZE_DEFAULT &&
+			*policy != MATERIALIZE_OFF && *policy != MATERIALIZE_ON)
+		return -EINVAL;
+	if (scope == SCOPE_PROCESS) {
+		// At process scope DEFAULT reads back as OFF.
+		bool allowed;
+		int result = dserver_rpc_dataless_materialization(cmd == IOPOL_CMD_SET,
+			cmd == IOPOL_CMD_SET && *policy == MATERIALIZE_ON, &allowed);
+		if (result < 0)
+			return errno_linux_to_bsd(result);
+		if (cmd == IOPOL_CMD_GET)
+			*policy = allowed ? MATERIALIZE_ON : MATERIALIZE_OFF;
 		return 0;
 	}
-	if (cmd != IOPOL_CMD_GET)
-		return -EINVAL;
-	if (scope == SCOPE_THREAD)
-		*policy = (thread_state() >> THREAD_MATERIALIZE_SHIFT) & 3; // a thread without its own setting inherits: DEFAULT
-	else
-		*policy = (process_flags & PROCESS_MATERIALIZE_OFF) ? MATERIALIZE_OFF : MATERIALIZE_ON;
+
+	if (cmd == IOPOL_CMD_SET) {
+		set_thread_state((thread_state() & ~(3u << THREAD_MATERIALIZE_SHIFT)) |
+			((uintptr_t)*policy << THREAD_MATERIALIZE_SHIFT));
+	} else {
+		// A thread without its own setting reads DEFAULT.
+		*policy = (thread_state() >> THREAD_MATERIALIZE_SHIFT) & 3;
+	}
 	return 0;
 }
 
