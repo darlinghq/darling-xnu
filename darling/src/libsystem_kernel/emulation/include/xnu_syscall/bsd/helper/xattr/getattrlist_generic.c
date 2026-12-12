@@ -1011,9 +1011,9 @@ int bulk)
 				continue;
 			}
 		} else if (width->bit == 0x00008000) {
-			*((uint32_t*)next) = fileStat.st_uid;
+			*((uint32_t*)next) = stat_uid_linux_to_bsd(fileStat.st_uid);
 		} else if (width->bit == 0x00010000) {
-			*((uint32_t*)next) = fileStat.st_gid;
+			*((uint32_t*)next) = stat_gid_linux_to_bsd(fileStat.st_gid);
 		} else if (width->bit == 0x00020000) {
 			*((uint32_t*)next) = fileStat.st_mode;
 		} else if (width->bit == 0x00040000) {
