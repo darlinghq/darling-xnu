@@ -264,6 +264,15 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		{
 			return _proc_pidonfo_uniqinfo(pid, buffer, bufsize);
 		}
+		case PROC_PIDPLATFORMINFO:
+		{
+			if (bufsize < (int32_t)PROC_PIDPLATFORMINFO_SIZE)
+				return -ENOMEM;
+			int ret = dserver_rpc_get_executable_platform(pid, buffer);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			return PROC_PIDPLATFORMINFO_SIZE;
+		}
 		case PROC_PIDTBSDINFO:
 		{
 			return _proc_pidinfo_tbsdinfo(pid, buffer, bufsize);
