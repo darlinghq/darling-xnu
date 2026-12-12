@@ -268,6 +268,24 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		{
 			return _proc_pidinfo_tbsdinfo(pid, buffer, bufsize);
 		}
+		case PROC_PIDT_BSDINFOWITHUNIQID:
+		{
+			struct proc_bsdinfowithuniqid info = {0};
+			if (bufsize < (int32_t)sizeof(info))
+				return -ENOMEM;
+			if (buffer == NULL)
+				return -EFAULT;
+
+			long result = _proc_pidinfo_tbsdinfo(pid, &info.pbsd, sizeof(info.pbsd));
+			if (result < 0)
+				return result;
+			result = _proc_pidonfo_uniqinfo(pid, &info.p_uniqidentifier, sizeof(info.p_uniqidentifier));
+			if (result < 0)
+				return result;
+
+			memcpy(buffer, &info, sizeof(info));
+			return sizeof(info);
+		}
 		case PROC_PIDTHREADINFO:
 		{
 			return _proc_pidinfo_pidthreadinfo(pid, arg, buffer, bufsize);
