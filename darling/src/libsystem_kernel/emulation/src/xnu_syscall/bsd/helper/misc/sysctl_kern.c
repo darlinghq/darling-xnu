@@ -38,6 +38,7 @@ enum {
 	_KERN_OSVARIANT_STATUS,
 	_KERN_OSRELEASETYPE,
 	_KERN_BOOTARGS,
+	_KERN_MAX_TASK_PMEM,
 
 	_KERN_SEMMNS = 1000,
 };
@@ -55,6 +56,7 @@ static sysctl_handler(handle_version);
 static sysctl_handler(handle_osversion);
 static sysctl_handler(handle_maxproc);
 static sysctl_handler(handle_memorystatus_level);
+static sysctl_handler(handle_max_task_pmem);
 static sysctl_handler(handle_maxfiles);
 static sysctl_handler(handle_maxfilesperproc);
 static sysctl_handler(handle_num_files);
@@ -83,6 +85,7 @@ const struct known_sysctl sysctls_kern_sysv[] = {
 
 const struct known_sysctl sysctls_kern[] = {
 	{ .oid = _KERN_MEMORYSTATUS_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_level", .handler = handle_memorystatus_level },
+	{ .oid = _KERN_MAX_TASK_PMEM, .type = CTLTYPE_INT, .exttype = "I", .name = "max_task_pmem", .handler = handle_max_task_pmem },
 	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
 	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
 	{ .oid = KERN_PROCARGS2, .type = CTLTYPE_STRUCT, .exttype = "", .name = "procargs2", .handler = handle_procargs32 },
@@ -538,6 +541,27 @@ static sysctl_handler(handle_memorystatus_level) {
 	sysctl_handle_size(sizeof(int));
 	return _sysctl_memorystatus_level((int*)old);
 }
+// Darling has no XNU per-task physical footprint limit. XNU reports zero
+// when that limit is disabled.
+static sysctl_handler(handle_max_task_pmem)
+{
+	const int limit_mb = 0;
+
+	if (_new != NULL || newlen != 0)
+		return -EPERM;
+	if (oldlen == NULL)
+		return old == NULL ? 0 : -ENOMEM;
+	if (old != NULL) {
+		if (*oldlen < sizeof(limit_mb)) {
+			*oldlen = 0;
+			return -ENOMEM;
+		}
+		memcpy(old, &limit_mb, sizeof(limit_mb));
+	}
+	*oldlen = sizeof(limit_mb);
+	return 0;
+}
+
 // Linux's fs.file-max does not fit in an int and is no useful limit for
 // a guest; report macOS's value for a machine with little memory.
 static sysctl_handler(handle_maxfiles) {
