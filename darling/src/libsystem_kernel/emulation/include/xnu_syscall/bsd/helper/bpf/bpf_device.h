@@ -20,6 +20,8 @@
 #ifndef DARLING_EMULATION_BPF_DEVICE_H
 #define DARLING_EMULATION_BPF_DEVICE_H
 
+#include <stddef.h>
+
 // /dev/bpfN packet capture devices (bpf(4)), emulated on Linux AF_PACKET
 // sockets. Each open device is a packet socket; the BPF state that XNU keeps
 // in the kernel is kept per open file in this process.
@@ -45,7 +47,7 @@ void bpf_device_postfork_child(void);
 
 // read(2), write(2) and ioctl(2) on a BPF descriptor. Each returns 0 and
 // leaves *retval untouched if fd is not a BPF device.
-int bpf_device_read(int fd, void* buf, int len, long* retval);
+int bpf_device_read(int fd, void* buf, size_t len, long* retval);
 int bpf_device_write(int fd, const void* buf, int len, long* retval);
 int bpf_device_ioctl(int fd, unsigned int cmd, void* arg, int* retval);
 
