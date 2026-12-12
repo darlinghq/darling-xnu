@@ -29,8 +29,7 @@ static int linux_socket_option(int fd, int option)
 	int value;
 	unsigned int size = sizeof(value);
 #ifdef __NR_socketcall
-	long result = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKOPT,
-		((long[6]) { fd, LINUX_SOL_SOCKET, option, &value, &size, 0 }));
+	long result = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, LINUX_SOL_SOCKET, option, (long)&value, (long)&size, 0);
 #else
 	long result = LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, option, &value, &size);
 #endif
