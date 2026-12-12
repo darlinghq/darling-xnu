@@ -15,6 +15,7 @@ struct wq_kevent_data
 	int nevents;                 // number of events in; returned events out
 	int capacity;                // room in `events` for returned events
 	int sem;
+	void (*completed)(struct wq_kevent_data*);
 	// owned by the workqueue code while the request is queued:
 	int flags;
 	struct wq_kevent_data* next;
@@ -23,6 +24,12 @@ struct wq_kevent_data
 struct timespec;
 
 long sys_workq_kernreturn(int options, void* item, int affinity, int prio);
+
+#if !defined(VARIANT_DYLD) && !defined(__ppc__)
+void workq_enqueue_workloop(struct wq_kevent_data* delivery, int priority);
+struct wq_kevent_data* workq_current_delivery(void);
+void workloop_postfork_child(struct wq_kevent_data* current_delivery);
+#endif
 
 void workq_postfork_child(void);
 
