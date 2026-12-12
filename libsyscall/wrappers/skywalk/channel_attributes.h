@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct channel_attr *channel_attr_t;
@@ -47,3 +48,8 @@ int os_channel_attr_set(channel_attr_t attr, channel_attr_type_t type, uint64_t 
 int os_channel_attr_get_key(channel_attr_t attr, void *key, uint32_t *length);
 int os_channel_attr_set_key(channel_attr_t attr, const void *key, uint32_t length);
 void os_channel_attr_destroy(channel_attr_t attr);
+
+__attribute__((visibility("hidden")))
+void skywalk_attr_set_provider_value(channel_attr_t attr, channel_attr_type_t type, uint64_t value);
+__attribute__((visibility("hidden")))
+bool skywalk_attr_filter_enabled(channel_attr_t attr);

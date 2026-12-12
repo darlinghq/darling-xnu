@@ -18,6 +18,16 @@ struct channel_attr {
     unsigned char key[CHANNEL_KEY_CAPACITY];
 };
 
+void skywalk_attr_set_provider_value(channel_attr_t attr, channel_attr_type_t type, uint64_t value)
+{
+    attr->values[type] = value;
+}
+
+bool skywalk_attr_filter_enabled(channel_attr_t attr)
+{
+    return attr->values[CHANNEL_ATTR_FILTER] != 0;
+}
+
 enum attr_access {
     ATTR_UNSUPPORTED,
     ATTR_READ_ONLY,
