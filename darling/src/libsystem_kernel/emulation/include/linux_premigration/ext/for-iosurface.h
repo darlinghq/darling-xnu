@@ -54,6 +54,13 @@ VISIBLE
 int __darling_iosurface_lookup(uint32_t surface_id, int* memory);
 
 /**
+ * Opens an independent file description for the shared memory held by @p memory. Fileports
+ * duplicate a file description, while IOSurface needs independent ones for file locking.
+ */
+VISIBLE
+int __darling_iosurface_reopen_memory(int memory, int* reopened);
+
+/**
  * Offers @p buffer, described by @p info, as the surface's GPU buffer, and stores the buffer the
  * surface keeps (the first one offered) in @p published and its description in @p info.
  */
