@@ -25,8 +25,9 @@ awk '
 
 cc=${CC:-cc}
 set -- -std=gnu11 ${CFLAGS:--O2 -g} -Wall -Wextra -Werror -I"$work/inc"
-# Keep the unchanged dispatcher's signed/sizeof comparison warning local.
-"$cc" "$@" -Wno-sign-compare -c "$emu/src/xnu_syscall/bsd/impl/misc/syscall.c" -o "$work/dispatch.o"
+# The unchanged dispatcher uses an unprototyped call and a signed/sizeof comparison.
+# Keep those warning allowances local to that source file.
+"$cc" "$@" -Wno-strict-prototypes -Wno-sign-compare -c "$emu/src/xnu_syscall/bsd/impl/misc/syscall.c" -o "$work/dispatch.o"
 "$cc" "$@" -DBPF_DEVICE_READ_INC="\"$work/bpf_read.inc\"" \
 	"$emu/src/xnu_syscall/bsd/impl/unistd/read.c" \
 	"$emu/src/xnu_syscall/bsd/impl/unistd/pread.c" \
