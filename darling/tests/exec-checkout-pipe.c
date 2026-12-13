@@ -2,7 +2,7 @@
 // The runner includes the actual execve.c helper and pipe setup through checkout.
 // Inspecting only after exec would miss the bug: the pipe already had CLOEXEC.
 //
-// Real pipe2/fcntl/close operations; only duplication errors are injected.
+// Real pipe2/fcntl/close operations; duplication and checkout errors are injected.
 // Contracts: https://man7.org/linux/man-pages/man2/pipe.2.html
 //            https://man7.org/linux/man-pages/man2/F_DUPFD.2const.html
 #define _GNU_SOURCE
@@ -18,7 +18,7 @@
 #include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 
-static int report_fd, closed_mask, interrupt_at, fail_at, dup_calls, checkouts;
+static int report_fd, closed_mask, interrupt_at, fail_at, dup_calls, checkouts, checkout_error;
 static int allocated[4], allocated_count;
 static struct stat stdio_file;
 
@@ -91,6 +91,8 @@ static int checkout(int read_fd, int write_fd, int managed)
 	check_stdio();
 	check(fcntl(read_fd, F_GETFD) == FD_CLOEXEC && fcntl(write_fd, F_GETFD) == FD_CLOEXEC,
 		"both endpoints retain close-on-exec");
+	if (checkout_error)
+		return checkout_error;
 	char byte;
 	check(write(write_fd, "x", 1) == 1 && read(read_fd, &byte, 1) == 1 && byte == 'x', "pipe still transfers data");
 	close(read_fd);
@@ -105,7 +107,7 @@ static int errno_linux_to_bsd(int err) { return err; }
 #define dserver_rpc_checkout(fd, managed) checkout(fd, dserver_execve_pipe[1], managed)
 #include EXEC_CHECKOUT_PIPE_INC
 
-static int run_case(int mask, int interrupt, int failure)
+static int run_case(int mask, int interrupt, int failure, int rpc_error)
 {
 	pid_t child = fork();
 	check(child >= 0, "fork test case");
@@ -114,6 +116,7 @@ static int run_case(int mask, int interrupt, int failure)
 		closed_mask = mask;
 		interrupt_at = interrupt;
 		fail_at = failure;
+		checkout_error = rpc_error;
 		int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
 		check(fd >= 3 && fstat(fd, &stdio_file) == 0, "prepare standard streams");
 		for (int i = 0; i < 3; ++i) {
@@ -124,8 +127,8 @@ static int run_case(int mask, int interrupt, int failure)
 		}
 		close(fd);
 
-		check(setup_pipe() == (failure ? -EMFILE : 0), "setup returns the original result");
-		check(checkouts == (failure ? 0 : 1), "checkout occurs only on success");
+		check(setup_pipe() == (failure ? -EMFILE : rpc_error), "setup returns the original result");
+		check(checkouts == (failure ? 0 : 1), "checkout occurs only after successful relocation");
 		if (interrupt)
 			check(dup_calls > interrupt, "interrupted duplication was retried");
 		check_stdio();
@@ -136,7 +139,8 @@ static int run_case(int mask, int interrupt, int failure)
 	int status;
 	check(waitpid(child, &status, 0) == child, "wait for test case");
 	int passed = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-	printf("%s: closed-mask=%d EINTR-at=%d EMFILE-at=%d\n", passed ? "PASS" : "FAIL", mask, interrupt, failure);
+	printf("%s: closed-mask=%d EINTR-at=%d EMFILE-at=%d checkout-error=%d\n",
+		passed ? "PASS" : "FAIL", mask, interrupt, failure, rpc_error);
 	return !passed;
 }
 
@@ -147,10 +151,11 @@ int main(void)
 		return 1;
 	int failures = 0;
 	for (int mask = 0; mask < 8; ++mask)
-		failures += run_case(mask, 0, 0);
-	failures += run_case(7, 1, 0);
-	failures += run_case(7, 0, 1);
-	failures += run_case(7, 0, 2);
+		failures += run_case(mask, 0, 0, 0);
+	failures += run_case(7, 1, 0, 0);
+	failures += run_case(7, 0, 1, 0);
+	failures += run_case(7, 0, 2, 0);
+	failures += run_case(7, 0, 0, -ENOMEM);
 	close(report_fd);
 	return failures != 0;
 }

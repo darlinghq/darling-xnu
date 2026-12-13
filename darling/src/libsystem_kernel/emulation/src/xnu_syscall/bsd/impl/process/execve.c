@@ -471,8 +471,11 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
 	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
-	if (ret < 0)
+	if (ret < 0) {
+		close_internal(dserver_execve_pipe[0]);
+		close_internal(dserver_execve_pipe[1]);
 		return errno_linux_to_bsd(ret);
+	}
 
 	// close the read end for ourselves
 	close_internal(dserver_execve_pipe[0]);
