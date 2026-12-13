@@ -1,7 +1,7 @@
 #!/bin/bash
 # Usage: darling/tests/run-read-count-host.sh [source-root]
 #
-# Compile the actual read/pread handlers and generic dispatcher, plus the BPF
+# Compile the actual read/pread/readlinkat handlers and dispatcher, plus the BPF
 # read entry point cut out verbatim. Pass another checkout or git archive to
 # run this same fixture before the fix. Requires a Linux x86_64 host.
 set -eu
@@ -13,8 +13,10 @@ trap 'rm -rf "$work"' EXIT
 [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || {
 	echo "read-count: requires Linux x86_64" >&2; exit 2;
 }
-mkdir -p "$work/inc/darling"
+mkdir -p "$work/inc/darling" "$work/inc/os"
 ln -s "$emu/include" "$work/inc/darling/emulation"
+# The unused lkm.h declarations include this guest-only header.
+: > "$work/inc/os/tsd.h"
 
 awk '
 	/^int bpf_device_read\(/ { on = 1 }
@@ -31,5 +33,6 @@ set -- -std=gnu11 ${CFLAGS:--O2 -g} -Wall -Wextra -Werror -I"$work/inc"
 "$cc" "$@" -DBPF_DEVICE_READ_INC="\"$work/bpf_read.inc\"" \
 	"$emu/src/xnu_syscall/bsd/impl/unistd/read.c" \
 	"$emu/src/xnu_syscall/bsd/impl/unistd/pread.c" \
+	"$emu/src/xnu_syscall/bsd/impl/unistd/readlinkat.c" \
 	"$here/read-count-host.c" "$work/dispatch.o" -o "$work/test"
 "$work/test"

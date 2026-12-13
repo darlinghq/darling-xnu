@@ -1,4 +1,4 @@
-// Exercise the production read/pread handlers, generic dispatcher and BPF read
+// Exercise the production read/pread/readlinkat handlers, dispatcher and BPF read
 // entry point. The scripted native boundary records arguments and results;
 // it does not access the buffer or attempt a multigigabyte transfer.
 #include <errno.h>
@@ -7,17 +7,21 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/syscall.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pread.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlinkat.h>
 
 void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[3] = sys_read, [153] = sys_pread,
 	[396] = sys_read_nocancel, [414] = sys_pread_nocancel,
+	[473] = sys_readlinkat,
 };
 
 // Keep the hook active even for ordinary descriptors, exercising its fallback.
@@ -77,6 +81,10 @@ long __real_ioctl(int fd, int request, void* argument)
 }
 long __unknown_syscall(int number, ...) { (void)number; return -LINUX_ENOSYS; }
 
+// Path preparation is outside this fixture; use an ordinary directory descriptor.
+int atfd(int fd) { return fd; }
+int vchroot_expand(struct vchroot_expand_args* args) { (void)args; return 0; }
+
 static void reset(long result, bool bpf)
 {
 	native_calls = cancelable_calls = cancel_checks = conversions = 0;
@@ -135,6 +143,23 @@ int main(void)
 				cancelable_calls == 0, large ? "BPF oversized count rejection" :
 				"BPF ordinary forwarding", entries[entry].number);
 		}
+	}
+	const struct { size_t count; long result; const char* name; } link_cases[] = {
+		{17, 7, "readlinkat ordinary forwarding"},
+		{wide, 7, "readlinkat count width"},
+		{17, -LINUX_EOVERFLOW, "readlinkat errno conversion"},
+	};
+	for (unsigned i = 0; i < sizeof(link_cases) / sizeof(link_cases[0]); ++i) {
+		reset(link_cases[i].result, false);
+		long result = sys_syscall(473, 57, (uintptr_t)"link",
+			(uintptr_t)&buffer, link_cases[i].count, 0, 0);
+		check(native_calls == 1 && native_number == __NR_readlinkat &&
+			arguments[0] == 57 && arguments[2] == (long)&buffer &&
+			(size_t)arguments[3] == link_cases[i].count &&
+			cancel_checks == 0 && cancelable_calls == 0 && bpf_reads == 0 &&
+			conversions == (link_cases[i].result < 0) &&
+			result == (link_cases[i].result < 0 ? -84 : link_cases[i].result),
+			link_cases[i].name, 473);
 	}
 	printf("read-count: %u checks, %u failures\n", checks, failures);
 	return failures != 0;
