@@ -491,6 +491,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 
 	ret = mprotect((void*)address, size, prot);
 	if (ret == -1) {
+		const int error = errno;
 		if (copy) {
 			/* restore each subrange's original cap, so a failed COPY leaves
 			 * the table exactly as it was */
@@ -499,7 +500,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 			else
 				__darling_maxprot_record(address, size, saved_max);
 		}
-		return KERN_FAILURE;
+		return error == EACCES ? KERN_PROTECTION_FAILURE : KERN_FAILURE;
 	}
 
 	return KERN_SUCCESS;
