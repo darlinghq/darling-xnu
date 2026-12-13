@@ -37,8 +37,10 @@ int do_linux_fchmodat(int fd, const char* path, int mode, int flag) {
 		return LINUX_SYSCALL(__NR_fchmodat, fd, path, mode);
 	} else {
 		struct linux_stat st;
-		if (LINUX_SYSCALL(__NR_fstatat64, fd, path, &st, LINUX_AT_EMPTY_PATH | LINUX_AT_SYMLINK_NOFOLLOW) != 0)
-			return -1;
+		int ret = LINUX_SYSCALL(__NR_fstatat64, fd, path, &st,
+			LINUX_AT_EMPTY_PATH | LINUX_AT_SYMLINK_NOFOLLOW);
+		if (ret < 0)
+			return ret;
 
 		// on Linux, symlinks can't be chmodded (only their targets)
 		//
