@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/spawn.h>
+#include <darlingserver/launch-requirement.h>
 #include <sys/fcntl.h>
 #include <sys/errno.h>
 #include <sys/signal.h>
@@ -134,6 +135,28 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 {
 	int ret, my_pid;
 	int pipe[2] = { -1, -1 };
+	const void* requirement = NULL;
+	size_t requirement_size = 0;
+	if (desc && desc->mac_extensions) {
+		const char name[] = DSERVER_LAUNCH_REQUIREMENT_POLICY;
+		const size_t header_size = offsetof(struct xnu_spawn_mac_policies, policies);
+		if (desc->mac_extensions_size < header_size)
+			return -EINVAL;
+		int count = desc->mac_extensions->count;
+		if (count < 0 || (size_t)count > (desc->mac_extensions_size - header_size) / sizeof(struct xnu_spawn_mac_policy))
+			return -EINVAL;
+		for (int i = 0; i < count; ++i) {
+			const struct xnu_spawn_mac_policy* extension = &desc->mac_extensions->policies[i];
+			if (__builtin_memcmp(extension->name, name, sizeof(name)) != 0)
+				continue;
+			if (requirement || !extension->pointer || extension->size < 2 ||
+					extension->size > DSERVER_LAUNCH_REQUIREMENT_MAX)
+				return -EINVAL;
+			requirement = extension->pointer;
+			requirement_size = (size_t)extension->size;
+		}
+	}
+
 	size_t act_count = (desc && desc->factp) ? desc->factp->psfa_act_count : 0;
 	int* fileport_fds = __builtin_alloca((act_count + 1) * sizeof(int));
 
@@ -528,7 +551,8 @@ no_fork:
 			envp = new_envp;
 		}
 
-		ret = sys_execve((char*) path, argvp, envp);
+		ret = sys_execve_with_launch_requirement(path, (const char**)argvp, (const char**)envp,
+			requirement, requirement_size);
 fail:
 		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
 		{

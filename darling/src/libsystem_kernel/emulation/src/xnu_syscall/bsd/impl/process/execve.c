@@ -156,7 +156,8 @@ static int android_ld_library_path(char* out, size_t size, const char* mldr_path
 	return 1;
 }
 
-long sys_execve(const char* fname, const char** argvp, const char** envp)
+long sys_execve_with_launch_requirement(const char* fname, const char** argvp, const char** envp,
+		const void* requirement, size_t requirement_size)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -219,6 +220,12 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	// container whose tag happens to be text) is looked at. Without LaunchCFMApp (a build without PowerPC
 	// emulation) nothing changes: the file fails with ENOEXEC, or runs as a script, as before.
 	// Test: tests/ppc-cfm/check_exec_classic.sh
+	// Match the requested code before choosing an interpreter or a host executable.
+	if (requirement_size != 0 && !is_macho) {
+		LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL(__NR_getpid), 9 /* Linux SIGKILL */);
+		return -EPERM;
+	}
+
 	if (!is_macho && execve_classic_candidate((const uint8_t*) shebang, ret)) {
 		launcher.flags = VCHROOT_FOLLOW;
 		launcher.dfd = get_perthread_wd();
@@ -438,9 +445,15 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 		return errno_linux_to_bsd(ret);
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
-	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
-	if (ret < 0)
+	if (requirement_size != 0)
+		ret = dserver_rpc_launch_exec_checkout(dserver_execve_pipe[0], (void*) requirement, requirement_size);
+	else
+		ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
+	if (ret < 0) {
+		close_internal(dserver_execve_pipe[0]);
+		close_internal(dserver_execve_pipe[1]);
 		return errno_linux_to_bsd(ret);
+	}
 
 	// close the read end for ourselves
 	close_internal(dserver_execve_pipe[0]);
@@ -497,4 +510,9 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			&set, NULL, sizeof(linux_sigset_t));
 
 	return ret;
+}
+
+long sys_execve(const char* fname, const char** argvp, const char** envp)
+{
+	return sys_execve_with_launch_requirement(fname, argvp, envp, NULL, 0);
 }
