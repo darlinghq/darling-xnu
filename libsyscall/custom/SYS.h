@@ -245,17 +245,31 @@ LEAF(_##name, 0)								;\
 2:
 #endif
 
+/*
+ * Darling: architecture-282's asm_help.h makes every LEAF open a CFI frame and
+ * FUNCTION_EPILOGUE (END) close it.  These stubs end with a plain ret instead
+ * of END, which leaves the frame open and the assembler rejects the file
+ * ("Unfinished frame").  Close it explicitly here.  With an older asm_help.h
+ * there is no UNWIND_EPILOGUE and no CFI at all, so the macro is empty and the
+ * generated code is unchanged.
+ */
+#ifndef UNWIND_EPILOGUE
+#define UNWIND_EPILOGUE
+#endif
+
 #define PSEUDO(pseudo, name, nargs, cerror)			\
 LEAF(pseudo, 0)					;\
 	UNIX_SYSCALL_NONAME(name, nargs, cerror)
 
 #define __SYSCALL2(pseudo, name, nargs, cerror) \
 	PSEUDO(pseudo, name, nargs, cerror)			;\
-	ret
+	ret							;\
+	UNWIND_EPILOGUE
 
 #define __SYSCALL(pseudo, name, nargs)			\
 	PSEUDO(pseudo, name, nargs, cerror)			;\
-	ret
+	ret							;\
+	UNWIND_EPILOGUE
 
 #ifdef DARLING
 	#define ULOCK_RAW_SYSCALL(name)				\
@@ -276,7 +290,8 @@ LEAF(pseudo, 0)						;\
 	ret						;\
 3:							;\
 	UNIX_SYSCALL_NONAME(name, nargs, cerror)	;\
-	ret
+	ret						;\
+	UNWIND_EPILOGUE
 
 #elif defined(__arm__)
 
