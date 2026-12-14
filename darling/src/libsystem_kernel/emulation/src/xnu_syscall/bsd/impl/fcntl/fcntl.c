@@ -120,11 +120,11 @@ static long add_file_signatures(int fd, int cmd, fsignatures_t* signatures)
 		if (status == dserver_cs_status_invalid && signatures->fs_file_start == 0 &&
 				signatures->fs_blob_start != NULL && signatures->fs_blob_size != 0) {
 			uint64_t offset = (uintptr_t)signatures->fs_blob_start;
-			ret = dserver_rpc_cs_verify_dyld_cache(fd, offset, signatures->fs_blob_size);
+			ret = errno_linux_to_bsd(dserver_rpc_cs_verify_dyld_cache(fd, offset, signatures->fs_blob_size));
 			if (ret == 0)
 				end = (off_t)offset;
-			else if (ret != -LINUX_ENOEXEC)
-				return errno_linux_to_bsd(ret);
+			else if (ret != -ENOEXEC)
+				return ret;
 		}
 		if (end == 0 && cs_own_policy() == dserver_code_signing_policy_enforce)
 			return -EBADEXEC;
