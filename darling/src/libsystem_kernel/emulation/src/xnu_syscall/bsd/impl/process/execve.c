@@ -157,7 +157,7 @@ static int android_ld_library_path(char* out, size_t size, const char* mldr_path
 }
 
 long sys_execve_with_launch_requirement(const char* fname, const char** argvp, const char** envp,
-		const void* requirement, size_t requirement_size, uint64_t bootstrap_ticket)
+		const void* requirement, size_t requirement_size, uint64_t bootstrap_ticket, const bool* dataless_policy)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -437,7 +437,9 @@ long sys_execve_with_launch_requirement(const char* fname, const char** argvp, c
 	// that darlingserver will monitor. if it reads EOF, it knows the execve succeeded.
 	// if it reads a single byte (that we send it), it knows the execve failed.
 
-	if (bootstrap_ticket && !(is_script || is_macho))
+	bool managed = is_script || is_macho;
+	bool set_dataless = dataless_policy && managed;
+	if (bootstrap_ticket && !managed)
 		return -ENOTSUP;
 
 	int dserver_execve_pipe[2];
@@ -449,13 +451,14 @@ long sys_execve_with_launch_requirement(const char* fname, const char** argvp, c
 		return errno_linux_to_bsd(ret);
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
-	if (bootstrap_ticket)
+	if (bootstrap_ticket || set_dataless)
 		ret = dserver_rpc_spawn_launch_exec_checkout(dserver_execve_pipe[0],
-			(void*)requirement, requirement_size, bootstrap_ticket, &exec_generation);
+			(void*)requirement, requirement_size, bootstrap_ticket, set_dataless,
+			set_dataless && *dataless_policy, &exec_generation);
 	else if (requirement_size != 0)
 		ret = dserver_rpc_launch_exec_checkout(dserver_execve_pipe[0], (void*) requirement, requirement_size);
 	else
-		ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
+		ret = dserver_rpc_checkout(dserver_execve_pipe[0], managed);
 	if (ret < 0) {
 		close_internal(dserver_execve_pipe[0]);
 		close_internal(dserver_execve_pipe[1]);
@@ -523,5 +526,5 @@ long sys_execve_with_launch_requirement(const char* fname, const char** argvp, c
 
 long sys_execve(const char* fname, const char** argvp, const char** envp)
 {
-	return sys_execve_with_launch_requirement(fname, argvp, envp, NULL, 0, 0);
+	return sys_execve_with_launch_requirement(fname, argvp, envp, NULL, 0, 0, NULL);
 }
