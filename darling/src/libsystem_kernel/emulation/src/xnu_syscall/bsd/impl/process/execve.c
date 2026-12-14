@@ -157,7 +157,7 @@ static int android_ld_library_path(char* out, size_t size, const char* mldr_path
 }
 
 long sys_execve_with_launch_requirement(const char* fname, const char** argvp, const char** envp,
-		const void* requirement, size_t requirement_size)
+		const void* requirement, size_t requirement_size, uint64_t bootstrap_ticket)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -437,7 +437,11 @@ long sys_execve_with_launch_requirement(const char* fname, const char** argvp, c
 	// that darlingserver will monitor. if it reads EOF, it knows the execve succeeded.
 	// if it reads a single byte (that we send it), it knows the execve failed.
 
+	if (bootstrap_ticket && !(is_script || is_macho))
+		return -ENOTSUP;
+
 	int dserver_execve_pipe[2];
+	uint64_t exec_generation = 0;
 
 	// open a pipe with FD_CLOEXEC set
 	ret = LINUX_SYSCALL(__NR_pipe2, dserver_execve_pipe, LINUX_O_CLOEXEC);
@@ -445,7 +449,10 @@ long sys_execve_with_launch_requirement(const char* fname, const char** argvp, c
 		return errno_linux_to_bsd(ret);
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
-	if (requirement_size != 0)
+	if (bootstrap_ticket)
+		ret = dserver_rpc_spawn_launch_exec_checkout(dserver_execve_pipe[0],
+			(void*)requirement, requirement_size, bootstrap_ticket, &exec_generation);
+	else if (requirement_size != 0)
 		ret = dserver_rpc_launch_exec_checkout(dserver_execve_pipe[0], (void*) requirement, requirement_size);
 	else
 		ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
@@ -509,10 +516,12 @@ long sys_execve_with_launch_requirement(const char* fname, const char** argvp, c
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 1 /* LINUX_SIG_UNBLOCK */,
 			&set, NULL, sizeof(linux_sigset_t));
 
+	if (exec_generation)
+		dserver_rpc_spawn_launch_exec_cancel(exec_generation);
 	return ret;
 }
 
 long sys_execve(const char* fname, const char** argvp, const char** envp)
 {
-	return sys_execve_with_launch_requirement(fname, argvp, envp, NULL, 0);
+	return sys_execve_with_launch_requirement(fname, argvp, envp, NULL, 0, 0);
 }

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <sys/spawn.h>
 #include <darlingserver/launch-requirement.h>
+#include <mach/task_special_ports.h>
 #include <sys/fcntl.h>
 #include <sys/errno.h>
 #include <sys/signal.h>
@@ -130,6 +131,60 @@ static long wait_for_stop_at_start(int pid)
 	return ret;
 }
 
+// The port action layout is defined by XNU's bsd/sys/spawn_internal.h.
+struct spawn_port_action {
+	int32_t type;
+	uint32_t mask;
+	uint32_t port;
+	int32_t behavior;
+	int32_t flavor;
+	int32_t which;
+};
+
+struct spawn_port_actions {
+	int32_t allocated;
+	int32_t count;
+	struct spawn_port_action entries[];
+};
+
+enum {
+	spawn_port_action_special = 0,
+#if defined(__arm64__) || defined(__aarch64__)
+	spawn_port_actions_max_size = 16384,
+#else
+	spawn_port_actions_max_size = 4096,
+#endif
+};
+
+static int prepare_spawn_bootstrap(const struct _posix_spawn_args_desc* desc, uint64_t* ticket)
+{
+	if (!desc || !desc->port_actions_size)
+		return 0;
+
+	const struct spawn_port_actions* actions = desc->pactp;
+	// XNU's kern_exec.c requires exactly one header plus the listed actions, up to one page.
+	if (!actions || desc->port_actions_size < sizeof(*actions) + sizeof(actions->entries[0]) ||
+		desc->port_actions_size > spawn_port_actions_max_size)
+		return -EINVAL;
+	size_t payload_size = desc->port_actions_size - sizeof(*actions);
+	if (actions->count < 1 || payload_size % sizeof(actions->entries[0]) ||
+		(size_t)actions->count != payload_size / sizeof(actions->entries[0]))
+		return -EINVAL;
+
+	uint32_t ports[(spawn_port_actions_max_size - sizeof(*actions)) / sizeof(actions->entries[0])];
+	uint32_t count = 0;
+	for (int32_t i = 0; i < actions->count; ++i) {
+		const struct spawn_port_action* action = &actions->entries[i];
+		if (action->type != spawn_port_action_special || action->which != TASK_BOOTSTRAP_PORT)
+			continue;
+		ports[count++] = action->port;
+	}
+
+	if (!count)
+		return 0;
+	return errno_linux_to_bsd(dserver_rpc_spawn_bootstrap_prepare(ports, count, ticket));
+}
+
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
 		char** argvp, char** envp)
 {
@@ -157,6 +212,9 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 		}
 	}
 
+	uint64_t bootstrap_ticket = 0;
+	int32_t spawning_tid = 0;
+	bool replace = desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC);
 	size_t act_count = (desc && desc->factp) ? desc->factp->psfa_act_count : 0;
 	int* fileport_fds = __builtin_alloca((act_count + 1) * sizeof(int));
 
@@ -179,15 +237,18 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 		fileport_fds[i] = ret;
 	}
 
-	if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+	ret = prepare_spawn_bootstrap(desc, &bootstrap_ticket);
+	if (ret < 0)
+		goto out;
+	if (bootstrap_ticket && !replace)
+		spawning_tid = LINUX_SYSCALL0(__NR_gettid);
+
+	if (replace)
 		goto no_fork;
 
 	ret = LINUX_SYSCALL(__NR_pipe2, pipe, LINUX_O_CLOEXEC);
 	if (ret < 0)
-	{
-		close_fileport_fds(fileport_fds, act_count);
-		return ret;
-	}
+		goto out;
 
 	// we don't want to call user atfork callbacks, but we *do* want to call most
 	// libsystem atfork callbacks to set up the environment for some of the calls we need
@@ -205,6 +266,12 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 
 		if (_darling_libkernel_functions && _darling_libkernel_functions->posix_spawn_child)
 			_darling_libkernel_functions->posix_spawn_child();
+
+		if (bootstrap_ticket) {
+			ret = errno_linux_to_bsd(dserver_rpc_spawn_bootstrap_apply(spawning_tid, bootstrap_ticket));
+			if (ret < 0)
+				goto fail;
+		}
 
 no_fork:
 		if (desc && desc->attrp)
@@ -552,13 +619,11 @@ no_fork:
 		}
 
 		ret = sys_execve_with_launch_requirement(path, (const char**)argvp, (const char**)envp,
-			requirement, requirement_size);
+			requirement, requirement_size, replace ? bootstrap_ticket : 0);
 fail:
-		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+		if (replace)
 		{
-			// no_fork case: ret is already a BSD errno from sys_execve or local setup.
-			close_fileport_fds(fileport_fds, act_count);
-			return ret;
+			goto out;
 		}
 		else
 		{
@@ -581,15 +646,27 @@ fail:
 		if (my_pid < 0)
 		{
 			ret = my_pid;
+			close_internal(pipe[0]);
 			goto out;
 		}
 
 		if (pid != NULL)
 			*pid = my_pid;
 
-		if (sys_read_nocancel(pipe[0], &ret, sizeof(ret)) != sizeof(ret))
-			ret = 0;
+		long bytes;
+		do {
+			bytes = sys_read_nocancel(pipe[0], &ret, sizeof(ret));
+		} while (bytes == -EINTR);
+		if (bytes != sizeof(ret))
+			ret = bytes < 0 ? (int)bytes : 0;
 		close_internal(pipe[0]);
+
+		if (bootstrap_ticket && ret != 0) {
+			while (sys_wait4_nocancel(my_pid, NULL, 0, NULL) == -EINTR)
+				;
+			if (pid)
+				*pid = 0;
+		}
 
 		if (ret == 0 && desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_START_SUSPENDED))
 		{
@@ -601,6 +678,8 @@ fail:
 	}
 
 out:
+	if (bootstrap_ticket)
+		dserver_rpc_spawn_bootstrap_cancel(bootstrap_ticket);
 	close_fileport_fds(fileport_fds, act_count);
 	return ret;
 }
