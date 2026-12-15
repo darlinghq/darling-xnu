@@ -197,6 +197,7 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	char mldr_nofile_env[48] = { '\0' };
 	char android_ld_env[3 * 4096] = { '\0' };
 	char mldr_bprefs_env[64] = { '\0' };
+	char classic_process_path_env[4096 + 16] = { '\0' };
 
 	ret = dserver_rpc_mldr_path(mldr_path, sizeof(mldr_path), &mldr_path_length);
 	if (ret < 0) {
@@ -261,6 +262,12 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 		classic_argvp[1] = fname;
 		classic_argvp[2] = NULL;
 		argvp = classic_argvp;
+
+		// LaunchServices tells the process of a classic application where the application is in the environment variable
+		// CFProcessPath (Core Foundation takes the process path, and so the main bundle, from it when it is set), because the process's
+		// own executable is the launcher. A caller that set it keeps its value. Only an absolute path is passed on.
+		if (fname[0] == '/' && strlen(fname) < 4096 && env_value(envp, "CFProcessPath") == NULL)
+			__simple_snprintf(classic_process_path_env, sizeof(classic_process_path_env) - 1, "CFProcessPath=%s", fname);
 
 		// from here on it is a Mach-O program, the launcher
 		strcpy(vc.path, launcher.path);
@@ -404,7 +411,8 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			while (envp[len]) len++;
 		}
 
-		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs;
+		const int add_process_path = classic_process_path_env[0] != '\0';
+		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs + add_process_path;
 
 		// allocate a new envp and env0, env1 (+1 for trailing NULL)
 		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count + 1));
@@ -422,6 +430,8 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			modenvp[env_idx++] = mldr_nofile_env;
 		if (add_bprefs)
 			modenvp[env_idx++] = mldr_bprefs_env;
+		if (add_process_path)
+			modenvp[env_idx++] = classic_process_path_env;
 
 		// append original env vars
 		if (envp) {
