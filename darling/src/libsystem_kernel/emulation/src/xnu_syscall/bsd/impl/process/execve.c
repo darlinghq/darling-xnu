@@ -219,8 +219,10 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 		return fd;
 
 	ret = sys_read_nocancel(fd, shebang, sizeof(shebang));
-	if (ret < 0)
+	if (ret < 0) {
+		close_internal(fd);
 		return ret;
+	}
 
 	bool is_script = false;
 	bool is_macho = false;
