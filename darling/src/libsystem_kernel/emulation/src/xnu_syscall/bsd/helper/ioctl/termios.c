@@ -421,8 +421,9 @@ static void cc_linux_to_bsd(const unsigned char* l, unsigned char* b)
 	b[BSD_VSTOP] = c_l2b(l[LINUX_VSTOP]);
 	b[BSD_VLNEXT] = c_l2b(l[LINUX_VLNEXT]);
 	b[BSD_VDISCARD] = c_l2b(l[LINUX_VDISCARD]);
-	b[BSD_VMIN] = c_l2b(l[LINUX_VMIN]);
-	b[BSD_VTIME] = c_l2b(l[LINUX_VTIME]);
+	// MIN and TIME are counts. Both zero and 255 are valid in either ABI.
+	b[BSD_VMIN] = l[LINUX_VMIN];
+	b[BSD_VTIME] = l[LINUX_VTIME];
 }
 
 static void cc_bsd_to_linux(const unsigned char* b, unsigned char* l)
@@ -441,8 +442,8 @@ static void cc_bsd_to_linux(const unsigned char* b, unsigned char* l)
 	l[LINUX_VSTOP] = c_b2l(b[BSD_VSTOP]);
 	l[LINUX_VLNEXT] = c_b2l(b[BSD_VLNEXT]);
 	l[LINUX_VDISCARD] = c_b2l(b[BSD_VDISCARD]);
-	l[LINUX_VMIN] = c_b2l(b[BSD_VMIN]);
-	l[LINUX_VTIME] = c_b2l(b[BSD_VTIME]);
+	l[LINUX_VMIN] = b[BSD_VMIN];
+	l[LINUX_VTIME] = b[BSD_VTIME];
 }
 
 static void iflag_linux_to_bsd(unsigned int l, unsigned long* b)
