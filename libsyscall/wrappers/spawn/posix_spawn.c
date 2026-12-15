@@ -168,6 +168,7 @@ posix_spawnattr_init(posix_spawnattr_t *attr)
 
 		/* Default is no platform given */
 		(*psattrp)->psa_platform = 0;
+		(*psattrp)->psa_sec_flags = 0;
 
 		/* Default is no option */
 		(*psattrp)->psa_options = PSA_OPTION_NONE;
@@ -1161,6 +1162,53 @@ posix_spawn_appendportaction_np(posix_spawnattr_t *attr, _ps_port_action_t *act)
  * Returns:	0			Success
  *              ENOMEM			Couldn't allocate memory
  */
+int
+/*
+ * posix_spawnattr_set_use_sec_transition_shims_np
+ * Description: Set flag to enable security shims on the spawned process.
+ */
+int
+posix_spawnattr_set_use_sec_transition_shims_np(posix_spawnattr_t *attr, uint32_t flags)
+{
+	_posix_spawnattr_t psattr;
+	posix_spawn_secflag_options sec_flags;
+
+	if (attr == NULL || *attr == NULL) {
+		return EINVAL;
+	}
+
+	psattr = *(_posix_spawnattr_t *)attr;
+	sec_flags = (posix_spawn_secflag_options)(flags);
+
+	if (!(sec_flags & POSIX_SPAWN_SECFLAG_EXPLICIT_DISABLE) &&
+	    !(sec_flags & POSIX_SPAWN_SECFLAG_EXPLICIT_REQUIRE_ENABLE)) {
+		/*
+		 * For a long time we've had this unconditional setting
+		 * of POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE whenever this
+		 * function is called. This setting makes little sense
+		 * in face of a request to explicitly disable (in fact, that's
+		 * a combo that is explicitly refused by the kernel) and
+		 * completely defeats the purpose of EXPLICIT_REQUIRE_ENABLE.
+		 * To not risk breaking test environments that may incorrectly
+		 * rely on this behavior, we single out the DISABLE and EXPLICIT_REQUIRE cases
+		 * and proceed otherwise setting the flag.
+		 */
+		sec_flags |= POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE;
+	}
+
+	/*
+	 * Inheritance used to be the internal default, so we maintain legacy
+	 * behavior in this API, as Xcode and internal tests expect.
+	 */
+	if (!(sec_flags & POSIX_SPAWN_SECFLAG_EXPLICIT_DISABLE_INHERIT)) {
+		sec_flags |= POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE_INHERIT;
+	}
+
+	psattr->psa_sec_flags = (uint16_t)sec_flags;
+
+	return 0;
+}
+
 int
 posix_spawnattr_setspecialport_np(
 	posix_spawnattr_t *attr,
