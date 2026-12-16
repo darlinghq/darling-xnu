@@ -17,6 +17,9 @@ void native_exit(int ec);
 
 long native_sysconf(int name);
 int native_fork(void);
+#if defined(__aarch64__)
+bool __darling_guest_arm64_hwcaps(uint64_t caps[2]);
+#endif
 
 // Native thread wrapping
 void* __darling_thread_create(unsigned long stack_size, unsigned long pthobj_size,

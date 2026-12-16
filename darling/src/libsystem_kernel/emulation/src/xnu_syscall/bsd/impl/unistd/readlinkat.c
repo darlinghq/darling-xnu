@@ -11,9 +11,9 @@
 extern __SIZE_TYPE__ strlen(const char* str);
 extern char* strcpy(char* dst, const char* src);
 
-long sys_readlinkat(int fd, const char* path, char* buf, int count)
+long sys_readlinkat(int fd, const char* path, char* buf, size_t count)
 {
-	int ret;
+	long ret;
 	struct vchroot_expand_args vc;
 
 	vc.flags = 0;

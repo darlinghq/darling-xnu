@@ -68,17 +68,16 @@ static struct dc_maxprot_table* dc_maxprot_table(void)
 }
 #else
 #include <_libkernel_init.h>
-extern _libkernel_functions_t _libkernel_functions;
 static struct dc_maxprot_table* dc_maxprot_shared;
 static int dc_maxprot_looked_up;
 static struct dc_maxprot_table* dc_maxprot_table(void)
 {
 	if (__atomic_load_n(&dc_maxprot_looked_up, __ATOMIC_ACQUIRE))
 		return dc_maxprot_shared && dc_maxprot_shared->enabled ? dc_maxprot_shared : NULL;
-	if (_libkernel_functions == NULL || _libkernel_functions->dyld_func_lookup == NULL)
+	if (_darling_libkernel_functions == NULL || _darling_libkernel_functions->dyld_func_lookup == NULL)
 		return NULL; /* too early: try again on the next call */
 	void* (*get)(void) = NULL;
-	_libkernel_functions->dyld_func_lookup("__dyld_get_maxprot_table", (void**)&get);
+	_darling_libkernel_functions->dyld_func_lookup("__dyld_get_maxprot_table", (void**)&get);
 	dc_maxprot_shared = get ? (struct dc_maxprot_table*) get() : NULL;
 	__atomic_store_n(&dc_maxprot_looked_up, 1, __ATOMIC_RELEASE);
 	return dc_maxprot_shared && dc_maxprot_shared->enabled ? dc_maxprot_shared : NULL;

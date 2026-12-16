@@ -1551,12 +1551,12 @@ static int bpf_ioctl(int fd, struct bpf_desc* d, unsigned int cmd, void* arg)
 
 // --- entry points ---------------------------------------------------------
 
-int bpf_device_read(int fd, void* buf, int len, long* retval)
+int bpf_device_read(int fd, void* buf, size_t len, long* retval)
 {
 	struct bpf_desc* d = desc_lookup(fd);
 	if (!d)
 		return 0;
-	*retval = (len < 0) ? -EINVAL : bpf_read(fd, d, buf, (uint32_t) len);
+	*retval = (len > UINT32_MAX) ? -EINVAL : bpf_read(fd, d, buf, (uint32_t) len);
 	desc_release(d);
 	return 1;
 }
@@ -1610,7 +1610,7 @@ long bpf_device_open(int minor, int bsd_flags) { return -ENOENT; }
 void bpf_device_close(int fd) { }
 void bpf_device_dup(int oldfd, int newfd) { }
 void bpf_device_postfork_child(void) { }
-int bpf_device_read(int fd, void* buf, int len, long* retval) { return 0; }
+int bpf_device_read(int fd, void* buf, size_t len, long* retval) { return 0; }
 int bpf_device_write(int fd, const void* buf, int len, long* retval) { return 0; }
 int bpf_device_ioctl(int fd, unsigned int cmd, void* arg, int* retval) { return 0; }
 int bpf_device_stat(int fd, unsigned int* mode, int* rdev) { return 0; }

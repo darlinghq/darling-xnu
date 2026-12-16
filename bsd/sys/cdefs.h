@@ -337,6 +337,27 @@
 #endif
 
 /*
+ * __swift_nonisolated and __swift_nonisolated_unsafe mark a declaration as
+ * nonisolated (or nonisolated(unsafe), for global variables such as the
+ * standard streams) for Swift concurrency checking. They expand to nothing
+ * for a compiler without the swift_attr attribute.
+ */
+#ifndef __swift_nonisolated
+#if __has_attribute(swift_attr)
+#define __swift_nonisolated             __attribute__((__swift_attr__("nonisolated")))
+#else
+#define __swift_nonisolated
+#endif
+#endif
+#ifndef __swift_nonisolated_unsafe
+#if __has_attribute(swift_attr)
+#define __swift_nonisolated_unsafe      __attribute__((__swift_attr__("nonisolated(unsafe)")))
+#else
+#define __swift_nonisolated_unsafe
+#endif
+#endif
+
+/*
  * __abortlike is the attribute to put on functions like abort() that are
  * typically used to mark assertions. These optimize the codegen
  * for outlining while still maintaining debugability.
