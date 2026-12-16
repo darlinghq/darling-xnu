@@ -853,6 +853,7 @@ typedef integer_t mach_msg_option_t;
 #define MACH_SEND_INTERRUPT     0x00000040      /* don't restart interrupted sends */
 #define MACH_SEND_NOTIFY        0x00000080      /* arm send-possible notify */
 #define MACH_SEND_ALWAYS        0x00010000      /* ignore qlimits - kernel only */
+#define MACH_SEND_FILTER_NONFATAL        0x00010000      /* rejection by message filter should return failure - user only */
 #define MACH_SEND_TRAILER       0x00020000      /* sender-provided trailer */
 #define MACH_SEND_NOIMPORTANCE  0x00040000      /* msg won't carry importance */
 #define MACH_SEND_NODENAP       MACH_SEND_NOIMPORTANCE
@@ -919,6 +920,7 @@ typedef integer_t mach_msg_option_t;
 	                                        MACH_SEND_NOTIFY | MACH_SEND_OVERRIDE | \
 	                                        MACH_SEND_TRAILER | MACH_SEND_NOIMPORTANCE | \
 	                                        MACH_SEND_SYNC_OVERRIDE | MACH_SEND_PROPAGATE_QOS | \
+	                                        MACH_SEND_FILTER_NONFATAL | \
 	                                        MACH_SEND_SYNC_BOOTSTRAP_CHECKIN | \
 	                                        MACH_MSG_STRICT_REPLY | MACH_RCV_GUARDED_DESC)
 

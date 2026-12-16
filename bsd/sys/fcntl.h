@@ -127,9 +127,12 @@
 #define O_CREAT         0x00000200      /* create if nonexistant */
 #define O_TRUNC         0x00000400      /* truncate to zero length */
 #define O_EXCL          0x00000800      /* error if already exists */
+#define O_RESOLVE_BENEATH 0x00001000    /* only for open(2), same value as FMARK */
+#define O_UNIQUE        0x00002000      /* only for open(2), same value as FDEFER */
+
 #ifdef KERNEL
-#define FMARK           0x00001000      /* mark during gc() */
-#define FDEFER          0x00002000      /* defer for next gc pass */
+#define FMARK           0x00001000      /* mark during gc(), same value as O_RESOLVE_BENEATH */
+#define FDEFER          0x00002000      /* defer for next gc pass, same value as O_UNIQUE */
 #define FWASLOCKED      0x00004000      /* has or has had an advisory fcntl lock */
 #define FHASLOCK        FWASLOCKED      /* obsolete compatibility name */
 #endif
@@ -149,8 +152,11 @@
 #define FNORDAHEAD      0x00080000      /* fcntl(F_RDAHEAD, 0) */
 #endif
 
-#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
+#if __DARWIN_C_LEVEL >= 200809L
 #define O_DIRECTORY     0x00100000
+#endif
+
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
 #define O_SYMLINK       0x00200000      /* allow open of a symlink */
 #endif
 
@@ -176,6 +182,16 @@
 #define O_NOFOLLOW_ANY  0x20000000      /* no symlinks allowed in path */
 #endif
 
+#if __DARWIN_C_LEVEL >= 200809L
+#define O_EXEC          0x40000000               /* open file for execute only */
+#define O_SEARCH        (O_EXEC | O_DIRECTORY)   /* open directory for search only */
+#endif
+
+#ifdef KERNEL
+#define FEXEC           O_EXEC
+#define FSEARCH         FEXEC
+#endif
+
 #ifdef KERNEL
 /* End of File status flags (fileglob::fg_flag) */
 #endif
@@ -199,6 +215,10 @@
 #endif
 #define AT_REALDEV              0x0200  /* Return real device inodes resides on for fstatat(2) */
 #define AT_FDONLY               0x0400  /* Use only the fd and Ignore the path for fstatat(2) */
+#define AT_SYMLINK_NOFOLLOW_ANY 0x0800  /* Path should not contain any symlinks */
+#define AT_RESOLVE_BENEATH      0x2000  /* Path must reside in the hierarchy beneath the starting directory */
+#define AT_NODELETEBUSY         0x4000  /* Don't delete busy files */
+#define AT_UNIQUE               0x8000  /* prevent a path lookup from succeeding on a vnode with multiple links */
 #endif
 #endif
 
@@ -214,11 +234,13 @@ int openat_authenticated_np(int, const char*, int, int);
 
 #ifdef KERNEL
 /* convert from open() flags to/from fflags; convert O_RD/WR to FREAD/FWRITE */
-#define FFLAGS(oflags)  ((oflags) + 1)
-#define OFLAGS(fflags)  ((fflags) - 1)
+/* O_EXEC turns off FREAD/FWRITE */
+#define FFLAGS(oflags)  (((oflags) & O_EXEC) ? ((oflags) & ~(O_ACCMODE)) : ((oflags) + 1))
+/* There is no way to convey a lack of O_RDONLY but the presence of O_EXEC means that */
+#define OFLAGS(fflags)  (((fflags) & FEXEC) ? ((fflags) & ~(O_ACCMODE)) : ((fflags) - 1))
 
 /* bits to save after open */
-#define FMASK           (FREAD|FWRITE|FAPPEND|FASYNC|FFSYNC|FFDSYNC|FNONBLOCK)
+#define FMASK           (FREAD|FWRITE|FAPPEND|FASYNC|FFSYNC|FFDSYNC|FNONBLOCK|FEXEC)
 /* bits settable by fcntl(F_SETFL, ...) */
 #define FCNTLFLAGS      (FAPPEND|FASYNC|FFSYNC|FFDSYNC|FNONBLOCK)
 #endif
