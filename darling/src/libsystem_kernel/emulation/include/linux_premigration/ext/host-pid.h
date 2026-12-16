@@ -44,6 +44,13 @@ int __darling_host_pid(pid_t* host_pid);
 VISIBLE
 int __darling_pid_for_host_pid(pid_t host_pid, pid_t* pid);
 
+// Darling-private process attribution. Both functions return a BSD errno or zero.
+VISIBLE
+int __darling_get_process_responsibility(pid_t pid, pid_t* responsible_pid);
+
+VISIBLE
+int __darling_set_process_responsibility(pid_t pid, pid_t responsible_pid);
+
 CPP_EXTERN_END
 
 #endif // _DARLING_EMULATION_HOST_PID_H_
