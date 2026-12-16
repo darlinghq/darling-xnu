@@ -115,13 +115,43 @@ static long add_file_signatures(int fd, int cmd, fsignatures_t* signatures)
 		// the signed range ends at the code limit, rounded up to a hash page
 		uint64_t page_mask = (page_size_log2 > 0 && page_size_log2 < 32) ? (1ull << page_size_log2) - 1 : 0;
 		end = (off_t)((code_limit + page_mask) & ~page_mask);
-	} else if (cs_own_policy() == dserver_code_signing_policy_enforce) {
-		return -EBADEXEC;
+	} else {
+		// A dyld cache is a signed file but has no Mach-O load commands.
+		if (status == dserver_cs_status_invalid && signatures->fs_file_start == 0 &&
+				signatures->fs_blob_start != NULL && signatures->fs_blob_size != 0) {
+			uint64_t offset = (uintptr_t)signatures->fs_blob_start;
+			ret = errno_linux_to_bsd(dserver_rpc_cs_verify_dyld_cache(fd, offset, signatures->fs_blob_size));
+			if (ret == 0)
+				end = (off_t)offset;
+			else if (ret != -ENOEXEC)
+				return ret;
+		}
+		if (end == 0 && cs_own_policy() == dserver_code_signing_policy_enforce)
+			return -EBADEXEC;
 	}
 
 	if (cmd == F_ADDFILESIGS_RETURN)
 		signatures->fs_file_start = end;
 
+	return 0;
+}
+
+static long add_simulator_loader_signature(int fd, fsignatures_t* signatures)
+{
+	uint64_t signed_end = 0;
+	int ret;
+
+	if (signatures == NULL)
+		return -EFAULT;
+	if (signatures->fs_file_start < 0)
+		return -EINVAL;
+
+	ret = dserver_rpc_cs_verify_simulator_loader(fd, (uint64_t)signatures->fs_file_start,
+		(uintptr_t)signatures->fs_blob_start, signatures->fs_blob_size, &signed_end);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+
+	signatures->fs_file_start = (off_t)signed_end;
 	return 0;
 }
 
@@ -371,6 +401,8 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 		case F_ADDFILESIGS:
 		case F_ADDFILESIGS_RETURN:
 			return add_file_signatures(fd, cmd, (fsignatures_t*)arg);
+		case F_ADDFILESIGS_FOR_DYLD_SIM:
+			return add_simulator_loader_signature(fd, (fsignatures_t*)arg);
 		case F_CHECK_LV:
 			return check_library_validation(fd, (fchecklv_t*)arg);
 		case DC_F_SNAPSHOT_IMAGE:

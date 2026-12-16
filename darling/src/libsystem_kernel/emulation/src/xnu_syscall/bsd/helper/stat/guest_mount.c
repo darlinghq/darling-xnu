@@ -101,7 +101,7 @@ static int guest_mount_kind(const char* mnton, char* fstype, size_t fstype_size)
 // The mount flags macOS gives a volume and Linux has no counterpart for:
 // - MNT_LOCAL for every volume that is not a network file system;
 // - MNT_ROOTFS for the root volume;
-// - MNT_DONTBROWSE for a volume the user is not meant to see, i.e. one that is neither "/" nor in /Volumes;
+// - MNT_DONTBROWSE for volumes outside /Volumes and FUSE images with the no-browse marker;
 // - MNT_REMOVABLE for a disk image, which is a volume whose kind comes from its marker (as in diskarbitrationd).
 static unsigned int guest_mount_flags(const struct guest_root* root, const char* mnton, const char* guest_name,
 	const char* linux_fstype, int has_kind)
@@ -127,7 +127,10 @@ static unsigned int guest_mount_flags(const struct guest_root* root, const char*
 			if (*p == '/')
 				in_volumes = 0;
 		}
-		if (!in_volumes)
+		char no_browse = 0;
+		if (in_volumes && has_kind)
+			LINUX_SYSCALL(__NR_lgetxattr, mnton, "darling.volume.nobrowse", &no_browse, sizeof(no_browse));
+		if (!in_volumes || no_browse)
 			flags |= BSD_MNT_DONTBROWSE;
 	}
 	if (has_kind)

@@ -34,6 +34,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent64.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_id.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/abort_with_payload.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/mremap_encrypted.h>
@@ -43,6 +44,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csrctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makefd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makeport.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getentropy.h>
@@ -470,6 +472,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[369] = sys_kevent64,
 	[372] = sys_thread_selfid,
 	[374] = sys_kevent_qos,
+	[375] = sys_kevent_id,
 	[381] = sys___mac_syscall,
 	[480] = sys_recvmsg_x,
 	[481] = sys_sendmsg_x,
@@ -536,6 +539,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[478] = sys_bsdthread_ctl,
 	[482] = sys_thread_selfusage,
 	[483] = sys_csrctl,
+	[499] = sys_work_interval_ctl,
 	[500] = sys_getentropy,
 	[501] = sys_necp_open,
 	[502] = sys_necp_client_action,

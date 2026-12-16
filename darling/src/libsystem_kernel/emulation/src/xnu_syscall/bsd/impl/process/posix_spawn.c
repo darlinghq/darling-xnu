@@ -4,8 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/spawn.h>
+#include <darlingserver/launch-requirement.h>
+#include <mach/mach_param.h>
+#include <mach/task_special_ports.h>
 #include <sys/fcntl.h>
 #include <sys/errno.h>
+#include <sys/resource.h>
 #include <sys/signal.h>
 #include <_libkernel_init.h>
 
@@ -129,12 +133,102 @@ static long wait_for_stop_at_start(int pid)
 	return ret;
 }
 
+enum {
+#if defined(__arm64__) || defined(__aarch64__)
+	spawn_port_actions_max_size = 16384,
+#else
+	spawn_port_actions_max_size = 4096,
+#endif
+};
+
+static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64_t* ticket)
+{
+	if (!desc || !desc->port_actions_size)
+		return 0;
+
+	const struct _posix_spawn_port_actions* actions = desc->port_actions;
+	// XNU's kern_exec.c requires exactly one header plus the listed actions, up to one page.
+	if (!actions || desc->port_actions_size < PS_PORT_ACTIONS_SIZE(1) ||
+		desc->port_actions_size > spawn_port_actions_max_size)
+		return -EINVAL;
+	size_t payload_size = desc->port_actions_size - sizeof(*actions);
+	if (actions->pspa_count < 1 || payload_size % sizeof(_ps_port_action_t) ||
+		(size_t)actions->pspa_count != payload_size / sizeof(_ps_port_action_t))
+		return -EINVAL;
+
+		uint32_t names[(spawn_port_actions_max_size - sizeof(*actions)) / sizeof(_ps_port_action_t)];
+		uint32_t registered[TASK_PORT_REGISTER_MAX];
+		uint32_t bootstrap_count = 0;
+		uint32_t registered_count = 0;
+		for (int i = 0; i < actions->pspa_count; ++i) {
+			const _ps_port_action_t* action = &actions->pspa_actions[i];
+			if (action->port_type == PSPA_SPECIAL && action->which == TASK_BOOTSTRAP_PORT) {
+				names[bootstrap_count++] = action->new_port;
+			} else if (action->port_type == PSPA_REGISTERED_PORTS) {
+				if (registered_count == TASK_PORT_REGISTER_MAX) {
+					return -EINVAL;
+				}
+				registered[registered_count++] = action->new_port;
+			}
+		}
+
+		if (bootstrap_count == 0 && registered_count == 0) {
+			return 0;
+		}
+		// Keep the relative order of both the bootstrap assignments and the registered slots.
+		for (uint32_t i = 0; i < registered_count; ++i) {
+			names[bootstrap_count + i] = registered[i];
+		}
+		return errno_linux_to_bsd(dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket));
+}
+
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
 		char** argvp, char** envp)
 {
 	int ret, my_pid;
 	int pipe[2] = { -1, -1 };
-	size_t act_count = (desc && desc->factp) ? desc->factp->psfa_act_count : 0;
+	uint64_t ports_ticket = 0;
+	int32_t spawning_tid = 0;
+	bool replace = desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC);
+	bool materialize_dataless;
+	const bool* dataless_policy = NULL;
+	if (desc && desc->attrp &&
+			desc->attr_size >= offsetof(struct _posix_spawnattr, psa_options) + sizeof(desc->attrp->psa_options) &&
+			(desc->attrp->psa_options & PSA_OPTION_DATALESS_IOPOLICY)) {
+		if (desc->attr_size < offsetof(struct _posix_spawnattr, psa_dataless_iopolicy) + sizeof(desc->attrp->psa_dataless_iopolicy))
+			return -EINVAL;
+		int policy = desc->attrp->psa_dataless_iopolicy;
+		if (policy != IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT &&
+				policy != IOPOL_MATERIALIZE_DATALESS_FILES_OFF &&
+				policy != IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+			return -EINVAL;
+		materialize_dataless = policy == IOPOL_MATERIALIZE_DATALESS_FILES_ON;
+		dataless_policy = &materialize_dataless;
+	}
+
+	const void* requirement = NULL;
+	size_t requirement_size = 0;
+	if (desc && desc->mac_extensions) {
+		const char name[] = DSERVER_LAUNCH_REQUIREMENT_POLICY;
+		const size_t header_size = offsetof(struct _posix_spawn_mac_policy_extensions, psmx_extensions);
+		if (desc->mac_extensions_size < header_size)
+			return -EINVAL;
+		int count = desc->mac_extensions->psmx_count;
+		if (count < 0 || (size_t)count > (desc->mac_extensions_size - header_size) / sizeof(_ps_mac_policy_extension_t))
+			return -EINVAL;
+		for (int i = 0; i < count; ++i) {
+			const _ps_mac_policy_extension_t* extension = &desc->mac_extensions->psmx_extensions[i];
+			if (__builtin_memcmp(extension->policyname, name, sizeof(name)) != 0)
+				continue;
+			if (requirement || !extension->datap || extension->datalen < 2 ||
+					extension->datalen > DSERVER_LAUNCH_REQUIREMENT_MAX)
+				return -EINVAL;
+			requirement = extension->datap;
+			requirement_size = (size_t)extension->datalen;
+		}
+	}
+
+	size_t act_count = (desc && desc->file_actions) ? desc->file_actions->psfa_act_count : 0;
 	int* fileport_fds = __builtin_alloca((act_count + 1) * sizeof(int));
 
 	// As in XNU (bsd/kern/kern_exec.c, PSFA_FILEPORT_DUP2), a fileport is looked up in the spawning task's port
@@ -142,10 +236,10 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 	// dup2 action becomes a descriptor here; the child moves it into place and the parent closes it afterwards
 	for (size_t i = 0; i < act_count; i++)
 	{
-		const struct xnu__psfa_action* act = &desc->factp->psfa_act_acts[i];
+		const _psfa_action_t* act = &desc->file_actions->psfa_act_acts[i];
 
 		fileport_fds[i] = -1;
-		if (act->psfaa_type != XNU_PSFA_FILEPORT_DUP2)
+		if (act->psfaa_type != PSFA_FILEPORT_DUP2)
 			continue;
 		ret = sys_fileport_makefd(act->psfaa_fileport);
 		if (ret < 0)
@@ -156,15 +250,18 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 		fileport_fds[i] = ret;
 	}
 
-	if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+	ret = prepare_spawn_ports(desc, &ports_ticket);
+	if (ret < 0)
+		goto out;
+	if (ports_ticket && !replace)
+		spawning_tid = LINUX_SYSCALL0(__NR_gettid);
+
+	if (replace)
 		goto no_fork;
 
 	ret = LINUX_SYSCALL(__NR_pipe2, pipe, LINUX_O_CLOEXEC);
 	if (ret < 0)
-	{
-		close_fileport_fds(fileport_fds, act_count);
-		return ret;
-	}
+		goto out;
 
 	// we don't want to call user atfork callbacks, but we *do* want to call most
 	// libsystem atfork callbacks to set up the environment for some of the calls we need
@@ -182,6 +279,12 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 
 		if (_darling_libkernel_functions && _darling_libkernel_functions->posix_spawn_child)
 			_darling_libkernel_functions->posix_spawn_child();
+
+		if (ports_ticket) {
+			ret = errno_linux_to_bsd(dserver_rpc_spawn_ports_apply(spawning_tid, ports_ticket));
+			if (ret < 0)
+				goto fail;
+		}
 
 no_fork:
 		if (desc && desc->attrp)
@@ -284,20 +387,20 @@ no_fork:
 							continue;
 						}
 
-						if (desc && desc->factp) {
+						if (desc && desc->file_actions) {
 							// if this FD is one that we're creating, don't set O_CLOEXEC on it
-							for (size_t j = 0; j < desc->factp->psfa_act_count; j++) {
-								const struct xnu__psfa_action* act = &desc->factp->psfa_act_acts[j];
+							for (size_t j = 0; j < desc->file_actions->psfa_act_count; j++) {
+								const _psfa_action_t* act = &desc->file_actions->psfa_act_acts[j];
 								int maybe_fd = act->psfaa_filedes;
 
 								switch (act->psfaa_type) {
-									case XNU_PSFA_DUP2:
-									case XNU_PSFA_FILEPORT_DUP2:
+									case PSFA_DUP2:
+									case PSFA_FILEPORT_DUP2:
 										maybe_fd = act->psfaa_dup2args.psfad_newfiledes;
 										// fall through
 
-									case XNU_PSFA_OPEN:
-									case XNU_PSFA_INHERIT:
+									case PSFA_OPEN:
+									case PSFA_INHERIT:
 										if (fd == maybe_fd) {
 											maybe_fd = -1;
 										}
@@ -346,21 +449,21 @@ no_fork:
 
 			// TODO: other attributes (the CPU monitor, the apptype, the persona and the like)
 		}
-		if (desc && desc->factp)
+		if (desc && desc->file_actions)
 		{
 			int i;
 
-			//__simple_kprintf("act count: %d\n", desc->factp->psfa_act_count);
+			//__simple_kprintf("act count: %d\n", desc->file_actions->psfa_act_count);
 
 			//sys_kill(sys_getpid(), SIGSTOP, 0);
 
-			for (i = 0; i < desc->factp->psfa_act_count; i++)
+			for (i = 0; i < desc->file_actions->psfa_act_count; i++)
 			{
-				const struct xnu__psfa_action* act;
+				const _psfa_action_t* act;
 
-				act = &desc->factp->psfa_act_acts[i];
+				act = &desc->file_actions->psfa_act_acts[i];
 
-				if (act->psfaa_filedes == pipe[1] || ((act->psfaa_type == XNU_PSFA_DUP2 || act->psfaa_type == XNU_PSFA_FILEPORT_DUP2) && act->psfaa_dup2args.psfad_newfiledes == pipe[1]))
+				if (act->psfaa_filedes == pipe[1] || ((act->psfaa_type == PSFA_DUP2 || act->psfaa_type == PSFA_FILEPORT_DUP2) && act->psfaa_dup2args.psfad_newfiledes == pipe[1]))
 				{
 					ret = sys_dup(pipe[1]);
 					if (ret < 0)
@@ -372,9 +475,9 @@ no_fork:
 
 				// a descriptor from a later fileport action must survive the actions before it
 				int target = -1;
-				if (act->psfaa_type == XNU_PSFA_DUP2 || act->psfaa_type == XNU_PSFA_FILEPORT_DUP2)
+				if (act->psfaa_type == PSFA_DUP2 || act->psfaa_type == PSFA_FILEPORT_DUP2)
 					target = act->psfaa_dup2args.psfad_newfiledes;
-				else if (act->psfaa_type == XNU_PSFA_OPEN || act->psfaa_type == XNU_PSFA_CLOSE)
+				else if (act->psfaa_type == PSFA_OPEN || act->psfaa_type == PSFA_CLOSE)
 					target = act->psfaa_filedes;
 				for (size_t j = 0; target >= 0 && j < act_count; j++)
 				{
@@ -389,21 +492,21 @@ no_fork:
 
 				switch (act->psfaa_type)
 				{
-					case XNU_PSFA_CLOSE:
+					case PSFA_CLOSE:
 						//__simple_kprintf("closing %d\n", act->psfaa_filedes);
 						ret = close_internal(act->psfaa_filedes);
 						if (ret != 0)
 							goto fail;
 						break;
 
-					case XNU_PSFA_DUP2:
+					case PSFA_DUP2:
 						//__simple_kprintf("duping %d to %d\n", act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
 						ret = sys_dup2(act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
 						if (ret < 0)
 							goto fail;
 						break;
 
-					case XNU_PSFA_OPEN:
+					case PSFA_OPEN:
 					{
 						//__simple_kprintf("opening %s to %d\n", act->psfaa_openargs.psfao_path, act->psfaa_filedes);
 						ret = sys_open_nocancel(act->psfaa_openargs.psfao_path,
@@ -424,7 +527,7 @@ no_fork:
 						break;
 					}
 
-					case XNU_PSFA_CHDIR: {
+					case PSFA_CHDIR: {
 						//__simple_kprintf("chdiring to %s\n", act->psfaa_chdirargs.psfac_path);
 						ret = sys_chdir(act->psfaa_chdirargs.psfac_path);
 						if (ret < 0) {
@@ -432,7 +535,7 @@ no_fork:
 						}
 					} break;
 
-					case XNU_PSFA_FCHDIR: {
+					case PSFA_FCHDIR: {
 						//__simple_kprintf("fchdiring to %d\n", act->psfaa_filedes);
 						ret = sys_fchdir(act->psfaa_filedes);
 						if (ret < 0) {
@@ -441,7 +544,7 @@ no_fork:
 					} break;
 
 					// unset CLOEXEC on this fd
-					case XNU_PSFA_INHERIT: {
+					case PSFA_INHERIT: {
 						//__simple_kprintf("inheriting %d\n", act->psfaa_filedes);
 						ret = sys_fcntl_nocancel(act->psfaa_filedes, F_GETFD, 0);
 						if (ret < 0) {
@@ -453,7 +556,7 @@ no_fork:
 						}
 					} break;
 
-					case XNU_PSFA_FILEPORT_DUP2:
+					case PSFA_FILEPORT_DUP2:
 					{
 						// the fileport became a descriptor in the parent; move it to the requested number
 						int fd = fileport_fds[i];
@@ -482,7 +585,7 @@ no_fork:
 				}
 			}
 
-			//__simple_kprintf("act count (on finish): %d\n", desc->factp->psfa_act_count);
+			//__simple_kprintf("act count (on finish): %d\n", desc->file_actions->psfa_act_count);
 		}
 
 		// The architectures the caller wants (posix_spawnattr_setbinpref_np), or else the exec affinity of this
@@ -528,13 +631,13 @@ no_fork:
 			envp = new_envp;
 		}
 
-		ret = sys_execve((char*) path, argvp, envp);
+		ret = sys_execve_with_spawn_options(path, (const char**)argvp, (const char**)envp,
+			dataless_policy, replace ? ports_ticket : 0, requirement, requirement_size);
 fail:
-		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+		if (replace)
 		{
 			// no_fork case: ret is already a BSD errno from sys_execve or local setup.
-			close_fileport_fds(fileport_fds, act_count);
-			return ret;
+			goto out;
 		}
 		else
 		{
@@ -557,15 +660,27 @@ fail:
 		if (my_pid < 0)
 		{
 			ret = my_pid;
+			close_internal(pipe[0]);
 			goto out;
 		}
 
 		if (pid != NULL)
 			*pid = my_pid;
 
-		if (sys_read_nocancel(pipe[0], &ret, sizeof(ret)) != sizeof(ret))
-			ret = 0;
+		long bytes;
+		do {
+			bytes = sys_read_nocancel(pipe[0], &ret, sizeof(ret));
+		} while (bytes == -EINTR);
+		if (bytes != sizeof(ret))
+			ret = bytes < 0 ? (int)bytes : 0;
 		close_internal(pipe[0]);
+
+		if (ports_ticket && ret != 0) {
+			while (sys_wait4_nocancel(my_pid, NULL, 0, NULL) == -EINTR)
+				;
+			if (pid)
+				*pid = 0;
+		}
 
 		if (ret == 0 && desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_START_SUSPENDED))
 		{
@@ -577,6 +692,8 @@ fail:
 	}
 
 out:
+	if (ports_ticket)
+		dserver_rpc_spawn_ports_cancel(ports_ticket);
 	close_fileport_fds(fileport_fds, act_count);
 	return ret;
 }

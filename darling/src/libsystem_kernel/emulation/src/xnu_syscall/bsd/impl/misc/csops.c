@@ -6,6 +6,7 @@
 #include <sys/errno.h>
 #include <sys/signal.h>
 
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
@@ -127,12 +128,25 @@ static int copy_identity(const char* identity, size_t capacity, void* useraddr, 
 	return 0;
 }
 
-static int copy_entitlements(int pid, const dserver_cs_state_t* state, void* useraddr, size_t usersize) {
+static int copy_entitlements(int pid, const dserver_cs_state_t* state, void* useraddr, size_t usersize, uint32_t audit_pidversion) {
 	uint64_t length = 0;
 	int ret;
 
 	if (usersize < CS_BLOB_HEADER_SIZE)
 		return -ERANGE;
+
+	if (audit_pidversion != 0) {
+		// Resolve the length and the blob against the same audited image.
+		ret = dserver_rpc_cs_copy_entitlements_by_audit(pid, audit_pidversion, false,
+			useraddr, useraddr ? usersize : 0, &length);
+		if (ret == -LINUX_ERANGE) {
+			if (useraddr == NULL)
+				return -EFAULT;
+			put_header(useraddr, (uint32_t)length);
+			return -ERANGE;
+		}
+		return ret < 0 ? errno_linux_to_bsd(ret) : 0;
+	}
 
 	// QUIRK: without entitlements the call succeeds and leaves the buffer
 	// as it is; no empty blob header is written, whatever the buffer size.
@@ -156,7 +170,7 @@ static int copy_entitlements(int pid, const dserver_cs_state_t* state, void* use
 	return 0;
 }
 
-static long csops_common(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+static long csops_common(int pid, unsigned int ops, void* useraddr, size_t usersize, uint32_t audit_pidversion) {
 	dserver_cs_state_t state;
 	int ret;
 
@@ -167,6 +181,8 @@ static long csops_common(int pid, unsigned int ops, void* useraddr, size_t users
 	ret = cs_get_state(pid, &state);
 	if (ret != 0)
 		return ret;
+	if (audit_pidversion != 0 && state.audit_pidversion != audit_pidversion)
+		return -ESRCH;
 
 	switch (ops) {
 		case CS_OPS_STATUS: {
@@ -222,7 +238,7 @@ static long csops_common(int pid, unsigned int ops, void* useraddr, size_t users
 		case CS_OPS_ENTITLEMENTS_BLOB:
 			if (!valid_or_debugged(&state))
 				return -EINVAL;
-			return copy_entitlements(pid, &state, useraddr, usersize);
+			return copy_entitlements(pid, &state, useraddr, usersize, audit_pidversion);
 
 		case CS_OPS_SET_STATUS: {
 			uint32_t flags;
@@ -277,7 +293,7 @@ static long csops_common(int pid, unsigned int ops, void* useraddr, size_t users
 }
 
 long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
-	return csops_common(pid, ops, useraddr, usersize);
+	return csops_common(pid, ops, useraddr, usersize, 0);
 }
 
 long sys_csops_audittoken(int pid, unsigned int ops, void* useraddr, size_t usersize, audit_token_t* audit_token) {
@@ -287,10 +303,8 @@ long sys_csops_audittoken(int pid, unsigned int ops, void* useraddr, size_t user
 	if (pid == 0)
 		pid = sys_getpid();
 
-	// The token must name the process. Its PID version (val[7]) is not
-	// checked, because darlingserver does not track PID versions.
-	if (audit_token->val[5] != (unsigned int)pid)
+	if (audit_token->val[5] != (unsigned int)pid || audit_token->val[7] == 0)
 		return -ESRCH;
 
-	return csops_common(pid, ops, useraddr, usersize);
+	return csops_common(pid, ops, useraddr, usersize, audit_token->val[7]);
 }
