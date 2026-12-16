@@ -108,6 +108,7 @@ set(linux_premigration_sources
 	src/linux_premigration/ext/uname.c
 	src/linux_premigration/misc/ioctl.c
 	src/linux_premigration/resources/dserver-rpc-defs.c
+	src/linux_premigration/resources/dserver-rpc-ring.c
 	src/linux_premigration/signal/arm64_insn_emu.c
 	src/linux_premigration/signal/arm64_insn_table.c
 	src/linux_premigration/signal/arm64_insn_table_crypto.c
