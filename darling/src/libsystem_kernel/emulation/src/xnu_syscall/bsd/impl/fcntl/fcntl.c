@@ -115,8 +115,19 @@ static long add_file_signatures(int fd, int cmd, fsignatures_t* signatures)
 		// the signed range ends at the code limit, rounded up to a hash page
 		uint64_t page_mask = (page_size_log2 > 0 && page_size_log2 < 32) ? (1ull << page_size_log2) - 1 : 0;
 		end = (off_t)((code_limit + page_mask) & ~page_mask);
-	} else if (cs_own_policy() == dserver_code_signing_policy_enforce) {
-		return -EBADEXEC;
+	} else {
+		// A dyld cache is a signed file but has no Mach-O load commands.
+		if (status == dserver_cs_status_invalid && signatures->fs_file_start == 0 &&
+				signatures->fs_blob_start != NULL && signatures->fs_blob_size != 0) {
+			uint64_t offset = (uintptr_t)signatures->fs_blob_start;
+			ret = errno_linux_to_bsd(dserver_rpc_cs_verify_dyld_cache(fd, offset, signatures->fs_blob_size));
+			if (ret == 0)
+				end = (off_t)offset;
+			else if (ret != -ENOEXEC)
+				return ret;
+		}
+		if (end == 0 && cs_own_policy() == dserver_code_signing_policy_enforce)
+			return -EBADEXEC;
 	}
 
 	if (cmd == F_ADDFILESIGS_RETURN)
