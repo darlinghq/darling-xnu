@@ -57,6 +57,7 @@ static sysctl_handler(handle_osrelease);
 static sysctl_handler(handle_version);
 static sysctl_handler(handle_osversion);
 static sysctl_handler(handle_maxproc);
+static sysctl_handler(handle_maxprocperuid);
 static sysctl_handler(handle_memorystatus_level);
 static sysctl_handler(handle_max_task_pmem);
 static sysctl_handler(handle_maxfiles);
@@ -94,6 +95,7 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = KERN_PROCARGS2, .type = CTLTYPE_STRUCT, .exttype = "", .name = "procargs2", .handler = handle_procargs32 },
 	{ .oid = KERN_ARGMAX, .type = CTLTYPE_INT, .exttype = "I", .name = "argmax", .handler = handle_argmax },
 	{ .oid = KERN_MAXPROC, .type = CTLTYPE_INT, .exttype = "I", .name = "maxproc", .handler = handle_maxproc },
+	{ .oid = KERN_MAXPROCPERUID, .type = CTLTYPE_INT, .exttype = "I", .name = "maxprocperuid", .handler = handle_maxprocperuid },
 	{ .oid = KERN_MAXFILES, .type = CTLTYPE_INT, .exttype = "I", .name = "maxfiles", .handler = handle_maxfiles },
 	{ .oid = KERN_MAXFILESPERPROC, .type = CTLTYPE_INT, .exttype = "I", .name = "maxfilesperproc", .handler = handle_maxfilesperproc },
 	{ .oid = _KERN_NUM_FILES, .type = CTLTYPE_INT, .exttype = "I", .name = "num_files", .handler = handle_num_files },
@@ -379,32 +381,66 @@ sysctl_handler(handle_domainname)
 	return rv;
 }
 
-sysctl_handler(handle_maxproc)
+static int read_process_ceiling(const char* path, int fallback)
 {
 	char buf[16];
-	int fd = sys_open_nocancel("/proc/sys/kernel/pid_max", BSD_O_RDONLY, 0);
-	int value = 1024;
-	int* ovalue = (int*) old;
-	
+	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
+	if (fd < 0)
+		return fallback;
+
+	int length = sys_read_nocancel(fd, buf, sizeof(buf) - 1);
+	close_internal(fd);
+	if (length <= 0)
+		return fallback;
+
+	buf[length] = '\0';
+	int value = __simple_atoi(buf, NULL);
+	return value > 0 ? value : fallback;
+}
+
+sysctl_handler(handle_maxproc)
+{
 	if (!oldlen)
 		return -EINVAL;
-	
-	if (fd >= 0)
-	{
-		int rd = sys_read_nocancel(fd, buf, sizeof(buf) - 1);
-		close_internal(fd);
-		
-		if (rd > 0)
-		{
-			buf[rd] = '\0';
-			value = __simple_atoi(buf, NULL);
-		}
-	}
-	
-	if (ovalue != NULL)
-		*ovalue = value;
+	if (old != NULL)
+		*(int*)old = read_process_ceiling("/proc/sys/kernel/pid_max", 1024);
 	*oldlen = sizeof(int);
-	
+	return 0;
+}
+
+sysctl_handler(handle_maxprocperuid)
+{
+	if (_new != NULL)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	if (old == NULL)
+	{
+		*oldlen = sizeof(int);
+		return 0;
+	}
+	if (*oldlen < sizeof(int))
+	{
+		*oldlen = 0;
+		return -ENOMEM;
+	}
+
+	struct xnu_rlimit limit;
+	long result = sys_getrlimit(BSD_RLIMIT_NPROC, &limit);
+	if (result < 0)
+		return result;
+
+	// Report the available host ceiling independently of the caller's
+	// configurable soft limit, as a kernel-wide query does on macOS.
+	int ceiling = read_process_ceiling("/proc/sys/kernel/pid_max", __INT_MAX__);
+	int threads = read_process_ceiling("/proc/sys/kernel/threads-max", ceiling);
+	if (threads < ceiling)
+		ceiling = threads;
+	if (limit.rlim_max < (unsigned long long)ceiling)
+		ceiling = (int)limit.rlim_max;
+
+	*(int*)old = ceiling;
+	*oldlen = sizeof(int);
 	return 0;
 }
 
