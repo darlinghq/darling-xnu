@@ -20,6 +20,7 @@
 #include <darling/emulation/linux_premigration/ext/host-pid.h>
 
 #include <darling/emulation/conversion/errno.h>
+#include <sys/errno.h>
 
 #include <darlingserver/rpc.h>
 
@@ -44,4 +45,19 @@ int __darling_pid_for_host_pid(pid_t host_pid, pid_t* pid) {
 	if (result == 0)
 		*pid = value;
 	return result;
+};
+
+int __darling_get_process_responsibility(pid_t pid, pid_t* responsible_pid) {
+	if (!responsible_pid)
+		return EFAULT;
+
+	int32_t value = 0;
+	int result = to_bsd_error(dserver_rpc_get_process_responsibility(pid, &value));
+	if (result == 0)
+		*responsible_pid = value;
+	return result;
+};
+
+int __darling_set_process_responsibility(pid_t pid, pid_t responsible_pid) {
+	return to_bsd_error(dserver_rpc_set_process_responsibility(pid, responsible_pid));
 };

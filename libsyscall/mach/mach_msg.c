@@ -57,8 +57,10 @@
 #include <mach/kern_return.h>
 #include <mach/message.h>
 #include <mach/mig_errors.h>
+#include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 #include <TargetConditionals.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
 
 extern int proc_importance_assertion_begin_with_msg(mach_msg_header_t * msg, mach_msg_trailer_t * trailer, uint64_t * assertion_handlep);
 extern int proc_importance_assertion_complete(uint64_t assertion_handle);
@@ -212,6 +214,33 @@ mach_msg_size_t rcv_scatter_size;
 #define MSG2_STACK_SIZE 1024
 /* XNU's IPC_KMSG_MAX_BODY_SPACE (osfmk/ipc/ipc_policy.h): the largest message body it accepts */
 #define MSG2_MAX_BODY_SPACE ((64 * 1024 * 1024 * 3) / 4 - MAX_TRAILER_SIZE)
+#define MSG2_AUX_HEADER_SIZE 8
+#define MSG2_MAX_AUX_SIZE 1024
+
+static mach_msg_return_t
+mach_msg2_overwrite(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size,
+	mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout,
+	mach_port_name_t notify, mach_msg_header_t *rcv_msg, struct darling_mach_msg_auxiliary auxiliary)
+{
+	if (!auxiliary.send_size && !auxiliary.receive_vector) {
+		return mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg, 0);
+	}
+
+	mach_msg_return_t mr;
+	do {
+		mr = mach_msg_overwrite_aux_trap_impl(msg, option & ~LIBMACH_OPTIONS, send_size,
+		    rcv_size, rcv_name, timeout, notify, rcv_msg, &auxiliary);
+	} while ((option & MACH_SEND_INTERRUPT) == 0 && mr == MACH_SEND_INTERRUPTED);
+
+	while ((option & MACH_RCV_INTERRUPT) == 0 && mr == MACH_RCV_INTERRUPTED) {
+		auxiliary.send = NULL;
+		auxiliary.send_size = 0;
+		mr = mach_msg_overwrite_aux_trap_impl(msg, option & ~(LIBMACH_OPTIONS | MACH_SEND_MSG),
+		    0, rcv_size, rcv_name, timeout, notify, rcv_msg, &auxiliary);
+	}
+	return mr;
+}
+
 
 mach_msg_return_t
 mach_msg2_internal(
@@ -240,13 +269,13 @@ mach_msg2_internal(
 	void *rcv_buf = data;
 	mach_msg_return_t rcv_err = MACH_MSG_SUCCESS;
 	mach_msg_return_t mr;
+	struct darling_mach_msg_auxiliary auxiliary = {0};
 
 	if (option64 & MACH64_MSG_VECTOR) {
 		/*
 		 * data is an array of MAX(send count, receive count) vectors, at most two (message, auxiliary data).
 		 * The send count is the high half of the first word and the receive count the low half of the
-		 * last. Auxiliary data is not supported: a send or receive that needs it fails loudly instead of
-		 * dropping the data or leaving the receive buffer stale.
+		 * last.
 		 */
 		mach_msg_size_t snd_count = send_size;
 		mach_msg_size_t rcv_count = rcv_size;
@@ -268,21 +297,40 @@ mach_msg2_internal(
 			if (snd_count == 0) {
 				return MACH_SEND_MSG_TOO_SMALL;
 			}
+			if (msg == NULL) {
+				return MACH_SEND_INVALID_DATA;
+			}
 			send_size = vec[0].msgv_send_size;
 			if (snd_count == 2 && vec[1].msgv_send_size != 0) {
-				/* data we cannot deliver: the message would arrive without it */
-				return MACH_SEND_INVALID_DATA;
+				auxiliary.send = (void *)(uintptr_t)vec[1].msgv_data;
+				auxiliary.send_size = vec[1].msgv_send_size;
+				if (auxiliary.send == NULL) {
+					return MACH_SEND_INVALID_DATA;
+				}
+				if (auxiliary.send_size < MSG2_AUX_HEADER_SIZE) {
+					return MACH_SEND_AUX_TOO_SMALL;
+				}
+				if (auxiliary.send_size > MSG2_MAX_AUX_SIZE) {
+					return MACH_SEND_AUX_TOO_LARGE;
+				}
 			}
 		}
 		if (receiving) {
 			/*
 			 * XNU validates only the send arguments before sending and the receive vector after the send, so
-			 * these errors are returned once the message has gone out. A receive count of two is an auxiliary
-			 * receive vector asking for data we cannot provide (XNU treats a missing or too small one as
-			 * MACH_RCV_INVALID_ARGUMENTS, so does this).
+			 * these errors are returned once the message has gone out. A supplied receive buffer for
+			 * auxiliary data must fit at least the empty header.
 			 */
-			if (rcv_count == 0 || rcv_count == 2) {
+			auxiliary.receive_vector = TRUE;
+			if (rcv_count == 0) {
 				rcv_err = MACH_RCV_INVALID_ARGUMENTS;
+			} else if (rcv_count == 2) {
+				auxiliary.receive = (void *)(uintptr_t)(vec[1].msgv_rcv_addr ?
+				    vec[1].msgv_rcv_addr : vec[1].msgv_data);
+				auxiliary.receive_size = vec[1].msgv_rcv_size;
+				if (!auxiliary.receive || auxiliary.receive_size < MSG2_AUX_HEADER_SIZE) {
+					rcv_err = MACH_RCV_INVALID_ARGUMENTS;
+				}
 			}
 			rcv_buf = vec[0].msgv_rcv_addr != 0 ? (void *)(uintptr_t)vec[0].msgv_rcv_addr : msg;
 			rcv_size = vec[0].msgv_rcv_size;
@@ -347,8 +395,13 @@ mach_msg2_internal(
 		}
 
 		/* a bad receive vector does not stop the send: send alone, then report the receive error */
-		mr = mach_msg_overwrite(hdr, rcv_err ? (option & ~MACH_RCV_MSG) : option, send_size, rcv_size,
-		    rcv_name, timeout32, priority, rcv_buf, 0);
+		if (rcv_err) {
+			auxiliary.receive_vector = FALSE;
+			auxiliary.receive = NULL;
+			auxiliary.receive_size = 0;
+		}
+		mr = mach_msg2_overwrite(hdr, rcv_err ? (option & ~MACH_RCV_MSG) : option, send_size, rcv_size,
+		    rcv_name, timeout32, priority, rcv_buf, auxiliary);
 		if (mr == MACH_MSG_SUCCESS) {
 			mr = rcv_err;
 		}
@@ -364,8 +417,8 @@ mach_msg2_internal(
 	}
 
 	/* receive only: the notify argument of mach_msg is the sync-send port, which mach_msg2 takes from msgh_remote_port */
-	return mach_msg_overwrite(rcv_buf, option, 0, rcv_size, rcv_name, timeout32,
-	           (option & MACH_RCV_SYNC_WAIT) ? remote : MACH_PORT_NULL, rcv_buf, 0);
+	return mach_msg2_overwrite(rcv_buf, option, 0, rcv_size, rcv_name, timeout32,
+	           (option & MACH_RCV_SYNC_WAIT) ? remote : MACH_PORT_NULL, rcv_buf, auxiliary);
 }
 
 mach_msg_return_t

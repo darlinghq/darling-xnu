@@ -274,45 +274,81 @@ work_interval_copy_port(work_interval_t interval_handle, mach_port_t *port)
 }
 
 #ifdef DARLING
-#include <stdio.h>
+#include <darling/emulation/conversion/errno.h>
+#include <darlingserver/rpc.h>
+#include <darlingserver/rpc-supplement.h>
 
-work_interval_instance_t work_interval_instance_alloc(work_interval_t wi) {
-    puts("STUB: work_interval_instance_alloc called");
-    return (work_interval_instance_t)0;
+struct work_interval_instance {
+	uint64_t interval_id;
+	uint64_t start;
+	uint64_t deadline;
+	uint64_t finish;
+	uint64_t complexity;
+};
+
+work_interval_instance_t work_interval_instance_alloc(work_interval_t interval) {
+	if (!interval) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	work_interval_instance_t instance = calloc(1, sizeof(*instance));
+	if (instance) {
+		instance->interval_id = interval->work_interval_id;
+	}
+	return instance;
 }
 
-void work_interval_instance_clear(work_interval_instance_t wii) {
-    puts("STUB: work_interval_instance_clear called");
+void work_interval_instance_clear(work_interval_instance_t instance) {
+	instance->start = 0;
+	instance->deadline = 0;
+	instance->finish = 0;
+	instance->complexity = 0;
 }
 
-int work_interval_instance_finish(work_interval_instance_t wii) {
-    puts("STUB: work_interval_instance_finish called");
-    return 0;
+static int report_instance(work_interval_instance_t instance, dserver_work_interval_phase_t phase) {
+	int32_t darwin_errno = 0;
+	int result = dserver_rpc_work_interval_instance(phase, instance->interval_id, instance->start,
+	    instance->deadline, instance->finish, instance->complexity, &darwin_errno);
+	if (result < 0) {
+		darwin_errno = -errno_linux_to_bsd(result);
+	}
+	if (darwin_errno) {
+		errno = darwin_errno;
+		return -1;
+	}
+	return 0;
 }
 
-void work_interval_instance_free(work_interval_instance_t wii) {
-    puts("STUB: work_interval_instance_free called");
+int work_interval_instance_finish(work_interval_instance_t instance) {
+	return report_instance(instance, dserver_work_interval_finish);
 }
 
-void work_interval_instance_set_deadline(work_interval_instance_t wii, uint64_t deadline) {
-    puts("STUB: work_interval_instance_set_deadline called");
+void work_interval_instance_free(work_interval_instance_t instance) {
+	free(instance);
 }
 
-void work_interval_instance_set_finish(work_interval_instance_t wii, uint64_t current_finish) {
-    puts("STUB: work_interval_instance_set_finish called");
+void work_interval_instance_set_deadline(work_interval_instance_t instance, uint64_t deadline) {
+	instance->deadline = deadline;
 }
 
-void work_interval_instance_set_start(work_interval_instance_t wii, uint64_t start) {
-    puts("STUB: work_interval_instance_set_start called");
+void work_interval_instance_set_finish(work_interval_instance_t instance, uint64_t finish) {
+	instance->finish = finish;
 }
 
-int work_interval_instance_start(work_interval_instance_t wii) {
-    puts("STUB: work_interval_instance_start called");
-    return 0;
+void work_interval_instance_set_start(work_interval_instance_t instance, uint64_t start) {
+	instance->start = start;
 }
 
-int work_interval_instance_update(work_interval_instance_t wii) {
-    puts("STUB: work_interval_instance_update called");
-    return 0;
+void work_interval_instance_set_complexity(work_interval_instance_t instance, uint64_t complexity) {
+	instance->complexity = complexity;
+}
+
+int work_interval_instance_start(work_interval_instance_t instance) {
+	return report_instance(instance, dserver_work_interval_start);
+}
+
+int work_interval_instance_update(work_interval_instance_t instance) {
+	return report_instance(instance, dserver_work_interval_update);
 }
 #endif

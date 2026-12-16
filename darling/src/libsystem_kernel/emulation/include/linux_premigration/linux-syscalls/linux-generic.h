@@ -851,6 +851,7 @@ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
 __SYSCALL(__NR_clone3, sys_clone3)
 #endif
 #define __NR_openat2 437
+#define __NR_faccessat2 439
 #define __NR_mseal 462
 
 #undef __NR_syscalls

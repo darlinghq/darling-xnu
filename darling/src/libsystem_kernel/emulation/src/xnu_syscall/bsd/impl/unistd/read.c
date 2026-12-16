@@ -11,7 +11,7 @@
 
 #define LINUX_TCGETA 0x5405
 
-static long sys_read_common(int fd, void* mem, int len, bool cancelable);
+static long sys_read_common(int fd, void* mem, size_t len, bool cancelable);
 
 // Linux reports the closed other side of a pseudo-terminal with EIO where macOS reads an EOF:
 // on the master once the slave is closed, and on the slave once the master is closed. A read
@@ -32,20 +32,20 @@ static bool eio_means_eof(int fd)
 	return __real_ioctl(fd, LINUX_TCGETA, termio) == 0; // any other terminal
 }
 
-long sys_read(int fd, void* mem, int len)
+long sys_read(int fd, void* mem, size_t len)
 {
 	CANCELATION_POINT();
 	return sys_read_common(fd, mem, len, true);
 }
 
-long sys_read_nocancel(int fd, void* mem, int len)
+long sys_read_nocancel(int fd, void* mem, size_t len)
 {
 	return sys_read_common(fd, mem, len, false);
 }
 
-static long sys_read_common(int fd, void* mem, int len, bool cancelable)
+static long sys_read_common(int fd, void* mem, size_t len, bool cancelable)
 {
-	int ret;
+	long ret;
 	long bpf_ret;
 
 	if (bpf_device_fd_count && bpf_device_read(fd, mem, len, &bpf_ret))

@@ -17,11 +17,10 @@ int pthread_obj_size;
 bsdthread_entry_t pthread_entry_point;
 bsdwqthread_entry_t wqueue_entry_point;
 
-#define PTHREAD_FEATURE_DISPATCHFUNC 1
+// libpthread's published registration feature bits (kern/kern_internal.h).
 #define PTHREAD_FEATURE_QOS_MAINTENANCE 0x10
-#define PTHREAD_FEATURE_QOS_DEFAULT 0x40000000
-#define WORKQ_FEATURE_FINEPRIO 0x02
-#define WORKQ_FEATURE_KEVENT 0x40
+#define PTHREAD_FEATURE_KEVENT 0x40
+#define PTHREAD_FEATURE_WORKLOOP 0x80
 
 struct _pthread_registration_data {
 	uint64_t version;
@@ -78,8 +77,11 @@ long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
 	// libpthread has set up the TSD of this thread, and it does so for every thread it creates later
 	g_registered = true;
 
-	return /* WORKQ_FEATURE_KEVENT | WORKQ_FEATURE_FINEPRIO | PTHREAD_FEATURE_QOS_MAINTENANCE 
-		| PTHREAD_FEATURE_DISPATCHFUNC | PTHREAD_FEATURE_QOS_DEFAULT */ 0;
+#if defined(VARIANT_DYLD) || (!defined(__x86_64__) && !defined(__i386__))
+	return 0;
+#else
+	return PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_KEVENT | PTHREAD_FEATURE_WORKLOOP;
+#endif
 }
 
 // Before you make any changes to the assembly code, I strongly recommend looking at the `_thread_start`

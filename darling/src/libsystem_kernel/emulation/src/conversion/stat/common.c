@@ -7,10 +7,76 @@
 // NOTE: in this case, platform-include/sys/stat.h is used
 #include <sys/stat.h>
 
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/conversion/stat/dev.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
+
+static unsigned int mapped_namespace_root(const char* path)
+{
+	char map[64];
+	long fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, path, LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return 0;
+	long length = LINUX_SYSCALL(__NR_read, fd, map, sizeof(map) - 1);
+	LINUX_SYSCALL(__NR_close, fd);
+	if (length <= 0 || map[length - 1] != '\n')
+		return 0;
+	map[length] = '\0';
+
+	const char* field = map;
+	while (*field == ' ')
+		field++;
+	const char* end;
+	unsigned long long inside = __simple_atoi(field, &end);
+	if (end == field || inside != 0)
+		return 0;
+	while (*end == ' ')
+		end++;
+	field = end;
+	unsigned long long outside = __simple_atoi(field, &end);
+	if (end == field || outside >= (unsigned int)-1)
+		return 0;
+	while (*end == ' ')
+		end++;
+	field = end;
+	unsigned long long count = __simple_atoi(field, &end);
+	if (count != 1 || *end != '\n' || end[1] != '\0')
+		return 0;
+	return (unsigned int)outside;
+}
+
+static unsigned int stat_id_linux_to_bsd(unsigned int id, const char* mapping, unsigned int* cached)
+{
+	if (id != 0)
+		return id;
+
+	// Rootless Darling maps the invoking user to Linux namespace ID 0.
+	// Use the namespace's mapping, independent of the guest caller's UID.
+	unsigned int outside = __atomic_load_n(cached, __ATOMIC_RELAXED);
+	if (outside == (unsigned int)-1) {
+		outside = mapped_namespace_root(mapping);
+		__atomic_store_n(cached, outside, __ATOMIC_RELAXED);
+	}
+	return outside;
+}
+
+unsigned int stat_uid_linux_to_bsd(unsigned int uid)
+{
+	static unsigned int cached = (unsigned int)-1;
+	return stat_id_linux_to_bsd(uid, "/proc/self/uid_map", &cached);
+}
+
+unsigned int stat_gid_linux_to_bsd(unsigned int gid)
+{
+	static unsigned int cached = (unsigned int)-1;
+	return stat_id_linux_to_bsd(gid, "/proc/self/gid_map", &cached);
+}
 
 void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat)
 {

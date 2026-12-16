@@ -28,6 +28,8 @@
 
 #include <darling-config.h>
 
+#define _KERN_BOOTSESSIONUUID 1100
+
 enum {
 	_KERN_MSGBUF = 1000,
 	_KERN_OSPRODUCTVERSION,
@@ -38,6 +40,7 @@ enum {
 	_KERN_OSVARIANT_STATUS,
 	_KERN_OSRELEASETYPE,
 	_KERN_BOOTARGS,
+	_KERN_MAX_TASK_PMEM,
 
 	_KERN_SEMMNS = 1000,
 };
@@ -54,7 +57,9 @@ static sysctl_handler(handle_osrelease);
 static sysctl_handler(handle_version);
 static sysctl_handler(handle_osversion);
 static sysctl_handler(handle_maxproc);
+static sysctl_handler(handle_maxprocperuid);
 static sysctl_handler(handle_memorystatus_level);
+static sysctl_handler(handle_max_task_pmem);
 static sysctl_handler(handle_maxfiles);
 static sysctl_handler(handle_maxfilesperproc);
 static sysctl_handler(handle_num_files);
@@ -69,6 +74,7 @@ static sysctl_handler(handle_hv_vmm_present);
 static sysctl_handler(handle_osvariant_status);
 static sysctl_handler(handle_osreleasetype);
 static sysctl_handler(handle_bootargs);
+static sysctl_handler(handle_bootsessionuuid);
 static sysctl_handler(handle_secure_kernel);
 
 extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
@@ -83,11 +89,13 @@ const struct known_sysctl sysctls_kern_sysv[] = {
 
 const struct known_sysctl sysctls_kern[] = {
 	{ .oid = _KERN_MEMORYSTATUS_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_level", .handler = handle_memorystatus_level },
+	{ .oid = _KERN_MAX_TASK_PMEM, .type = CTLTYPE_INT, .exttype = "I", .name = "max_task_pmem", .handler = handle_max_task_pmem },
 	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
 	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
 	{ .oid = KERN_PROCARGS2, .type = CTLTYPE_STRUCT, .exttype = "", .name = "procargs2", .handler = handle_procargs32 },
 	{ .oid = KERN_ARGMAX, .type = CTLTYPE_INT, .exttype = "I", .name = "argmax", .handler = handle_argmax },
 	{ .oid = KERN_MAXPROC, .type = CTLTYPE_INT, .exttype = "I", .name = "maxproc", .handler = handle_maxproc },
+	{ .oid = KERN_MAXPROCPERUID, .type = CTLTYPE_INT, .exttype = "I", .name = "maxprocperuid", .handler = handle_maxprocperuid },
 	{ .oid = KERN_MAXFILES, .type = CTLTYPE_INT, .exttype = "I", .name = "maxfiles", .handler = handle_maxfiles },
 	{ .oid = KERN_MAXFILESPERPROC, .type = CTLTYPE_INT, .exttype = "I", .name = "maxfilesperproc", .handler = handle_maxfilesperproc },
 	{ .oid = _KERN_NUM_FILES, .type = CTLTYPE_INT, .exttype = "I", .name = "num_files", .handler = handle_num_files },
@@ -108,6 +116,7 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = _KERN_OSVARIANT_STATUS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "osvariant_status", .handler = handle_osvariant_status },
 	{ .oid = _KERN_OSRELEASETYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osreleasetype", .handler = handle_osreleasetype },
 	{ .oid = _KERN_BOOTARGS, .type = CTLTYPE_STRING, .exttype = "S", .name = "bootargs", .handler = handle_bootargs },
+	{ .oid = _KERN_BOOTSESSIONUUID, .type = CTLTYPE_STRING, .exttype = "S", .name = "bootsessionuuid", .handler = handle_bootsessionuuid },
 	{ .oid = _KERN_SECURE_KERNEL, .type = CTLTYPE_INT, .exttype = "I", .name = "secure_kernel", .handler = handle_secure_kernel },
 	{ .oid = KERN_SYSV, .type = CTLTYPE_NODE, .exttype = "", .name = "sysv", .subctls = sysctls_kern_sysv },
 	{ .oid = -1 }
@@ -372,32 +381,66 @@ sysctl_handler(handle_domainname)
 	return rv;
 }
 
-sysctl_handler(handle_maxproc)
+static int read_process_ceiling(const char* path, int fallback)
 {
 	char buf[16];
-	int fd = sys_open_nocancel("/proc/sys/kernel/pid_max", BSD_O_RDONLY, 0);
-	int value = 1024;
-	int* ovalue = (int*) old;
-	
+	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
+	if (fd < 0)
+		return fallback;
+
+	int length = sys_read_nocancel(fd, buf, sizeof(buf) - 1);
+	close_internal(fd);
+	if (length <= 0)
+		return fallback;
+
+	buf[length] = '\0';
+	int value = __simple_atoi(buf, NULL);
+	return value > 0 ? value : fallback;
+}
+
+sysctl_handler(handle_maxproc)
+{
 	if (!oldlen)
 		return -EINVAL;
-	
-	if (fd >= 0)
-	{
-		int rd = sys_read_nocancel(fd, buf, sizeof(buf) - 1);
-		close_internal(fd);
-		
-		if (rd > 0)
-		{
-			buf[rd] = '\0';
-			value = __simple_atoi(buf, NULL);
-		}
-	}
-	
-	if (ovalue != NULL)
-		*ovalue = value;
+	if (old != NULL)
+		*(int*)old = read_process_ceiling("/proc/sys/kernel/pid_max", 1024);
 	*oldlen = sizeof(int);
-	
+	return 0;
+}
+
+sysctl_handler(handle_maxprocperuid)
+{
+	if (_new != NULL)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	if (old == NULL)
+	{
+		*oldlen = sizeof(int);
+		return 0;
+	}
+	if (*oldlen < sizeof(int))
+	{
+		*oldlen = 0;
+		return -ENOMEM;
+	}
+
+	struct xnu_rlimit limit;
+	long result = sys_getrlimit(BSD_RLIMIT_NPROC, &limit);
+	if (result < 0)
+		return result;
+
+	// Report the available host ceiling independently of the caller's
+	// configurable soft limit, as a kernel-wide query does on macOS.
+	int ceiling = read_process_ceiling("/proc/sys/kernel/pid_max", __INT_MAX__);
+	int threads = read_process_ceiling("/proc/sys/kernel/threads-max", ceiling);
+	if (threads < ceiling)
+		ceiling = threads;
+	if (limit.rlim_max < (unsigned long long)ceiling)
+		ceiling = (int)limit.rlim_max;
+
+	*(int*)old = ceiling;
+	*oldlen = sizeof(int);
 	return 0;
 }
 
@@ -538,6 +581,27 @@ static sysctl_handler(handle_memorystatus_level) {
 	sysctl_handle_size(sizeof(int));
 	return _sysctl_memorystatus_level((int*)old);
 }
+// Darling has no XNU per-task physical footprint limit. XNU reports zero
+// when that limit is disabled.
+static sysctl_handler(handle_max_task_pmem)
+{
+	const int limit_mb = 0;
+
+	if (_new != NULL || newlen != 0)
+		return -EPERM;
+	if (oldlen == NULL)
+		return old == NULL ? 0 : -ENOMEM;
+	if (old != NULL) {
+		if (*oldlen < sizeof(limit_mb)) {
+			*oldlen = 0;
+			return -ENOMEM;
+		}
+		memcpy(old, &limit_mb, sizeof(limit_mb));
+	}
+	*oldlen = sizeof(limit_mb);
+	return 0;
+}
+
 // Linux's fs.file-max does not fit in an int and is no useful limit for
 // a guest; report macOS's value for a machine with little memory.
 static sysctl_handler(handle_maxfiles) {
@@ -591,4 +655,34 @@ static sysctl_handler(handle_bootargs)
 {
 	copyout_string("", (char*) old, oldlen);
 	return 0;
+}
+
+// The Darwin boot UUID identifies the running kernel, like kern.boottime.
+// Ported from x86sim/darling-xnu e3f6bab52aa31878aa9e883ff37b8813dbcbc435.
+static sysctl_handler(handle_bootsessionuuid)
+{
+	char uuid[38];
+
+	if (_new != NULL || newlen != 0)
+		return -EPERM;
+	if (!read_string("/proc/sys/kernel/random/boot_id", uuid, sizeof(uuid)))
+		return -ENOENT;
+
+	size_t length = strlen(uuid);
+	if (length > 0 && uuid[length - 1] == '\n')
+		uuid[--length] = '\0';
+	if (length != 36)
+		return -EINVAL;
+
+	if (old != NULL && (oldlen == NULL || *oldlen < length + 1)) {
+		if (oldlen != NULL)
+			*oldlen = 0;
+		return -ENOMEM;
+	}
+
+	for (size_t i = 0; i < length; i++) {
+		if (uuid[i] >= 'a' && uuid[i] <= 'f')
+			uuid[i] += 'A' - 'a';
+	}
+	return copyout_string(uuid, (char*)old, oldlen);
 }

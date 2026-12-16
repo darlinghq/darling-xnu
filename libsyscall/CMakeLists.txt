@@ -251,6 +251,8 @@ set(syscall_sources
 	wrappers/sfi.c
 	# wrappers/sigsuspend-base.c
 	wrappers/skywalk/channel_attributes.c
+	wrappers/skywalk/channel_ring.c
+	wrappers/skywalk/os_channel.c
 	wrappers/stackshot.c
 	wrappers/statfs_ext.c
 	wrappers/system-version-compat.c
@@ -261,6 +263,7 @@ set(syscall_sources
 	wrappers/unlink.c
 	wrappers/utimensat.c
 	wrappers/varargs_wrappers.S
+	wrappers/voucher_mach_msg.c
 	wrappers/work_interval.c
 
 	# wrappers/cancelable/fcntl-base.c
@@ -775,7 +778,7 @@ set(syscall_sources
 # ppc version yet), and is compiled with GCC, so the flags are handed up as options.
 if (DARLING_PPC)
 	set(libsyscall_ppc_sources ${syscall_sources})
-	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/legacy/select\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
 	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
 	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
 	list(REMOVE_ITEM libsyscall_ppc_sources

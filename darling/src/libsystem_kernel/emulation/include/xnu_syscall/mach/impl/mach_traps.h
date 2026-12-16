@@ -16,6 +16,17 @@ mach_port_name_t thread_self_trap_impl(void);
 
 kern_return_t mach_generate_activity_id_impl(mach_port_name_t task, int i, uint64_t* id);
 mach_msg_return_t mach_msg_overwrite_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout, mach_port_name_t notify, mach_msg_header_t *rcv_msg, mach_msg_size_t rcv_limit);
+struct darling_mach_msg_auxiliary {
+	void *send;
+	void *receive;
+	mach_msg_size_t send_size;
+	mach_msg_size_t receive_size;
+	boolean_t receive_vector;
+};
+mach_msg_return_t mach_msg_overwrite_aux_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option,
+	mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name,
+	mach_msg_timeout_t timeout, mach_port_name_t notify, mach_msg_header_t *rcv_msg,
+	const struct darling_mach_msg_auxiliary *auxiliary);
 mach_msg_return_t mach_msg_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout, mach_port_name_t notify);
 mach_port_name_t mach_reply_port_impl(void);
 

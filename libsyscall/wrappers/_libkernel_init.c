@@ -95,6 +95,8 @@ extern void psynch_inproc_init(const char* envp[]);
 extern void mach_sq_init(const char* envp[]);
 // how long a thread looks for darlingserver's reply before it sleeps (emulation/.../resources/dserver-rpc-defs.c)
 extern void dserver_rpc_spin_init(const char* envp[]);
+// reads the switch of the arm64 instruction emulation (emulation/.../signal/arm64_insn_emu.c)
+extern void arm64_insn_emu_init(const char* envp[]);
 #endif
 
 void
@@ -114,6 +116,7 @@ __libkernel_init(_libkernel_functions_t fns,
 	psynch_inproc_init(envp);
 	mach_sq_init(envp);
 	dserver_rpc_spin_init(envp);
+	arm64_insn_emu_init(envp);
 #else
 	mach_init();
 #endif

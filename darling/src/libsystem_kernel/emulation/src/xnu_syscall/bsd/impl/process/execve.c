@@ -12,6 +12,8 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
@@ -156,7 +158,27 @@ static int android_ld_library_path(char* out, size_t size, const char* mldr_path
 	return 1;
 }
 
-long sys_execve(const char* fname, const char** argvp, const char** envp)
+// Only for owned native descriptors. Leave the original available for cleanup
+// if duplication fails, and preserve the checkout pipe's close-on-exec flag.
+static int relocate_exec_pipe_descriptor(int* descriptor)
+{
+	if (*descriptor >= 3)
+		return 0;
+
+	int replacement;
+	do {
+		replacement = LINUX_SYSCALL(__NR_fcntl, *descriptor, LINUX_F_DUPFD_CLOEXEC, 3);
+	} while (replacement == -LINUX_EINTR);
+	if (replacement < 0)
+		return replacement;
+
+	close_internal(*descriptor);
+	*descriptor = replacement;
+	return 0;
+}
+
+long sys_execve_with_spawn_options(const char* fname, const char** argvp, const char** envp,
+		const bool* materialize, uint64_t ports_ticket)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -176,6 +198,7 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	char mldr_nofile_env[48] = { '\0' };
 	char android_ld_env[3 * 4096] = { '\0' };
 	char mldr_bprefs_env[64] = { '\0' };
+	char classic_process_path_env[4096 + 16] = { '\0' };
 
 	ret = dserver_rpc_mldr_path(mldr_path, sizeof(mldr_path), &mldr_path_length);
 	if (ret < 0) {
@@ -240,6 +263,12 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 		classic_argvp[1] = fname;
 		classic_argvp[2] = NULL;
 		argvp = classic_argvp;
+
+		// LaunchServices tells the process of a classic application where the application is in the environment variable
+		// CFProcessPath (Core Foundation takes the process path, and so the main bundle, from it when it is set), because the process's
+		// own executable is the launcher. A caller that set it keeps its value. Only an absolute path is passed on.
+		if (fname[0] == '/' && strlen(fname) < 4096 && env_value(envp, "CFProcessPath") == NULL)
+			__simple_snprintf(classic_process_path_env, sizeof(classic_process_path_env) - 1, "CFProcessPath=%s", fname);
 
 		// from here on it is a Mach-O program, the launcher
 		strcpy(vc.path, launcher.path);
@@ -383,7 +412,8 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			while (envp[len]) len++;
 		}
 
-		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs;
+		const int add_process_path = classic_process_path_env[0] != '\0';
+		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs + add_process_path;
 
 		// allocate a new envp and env0, env1 (+1 for trailing NULL)
 		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count + 1));
@@ -401,6 +431,8 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 			modenvp[env_idx++] = mldr_nofile_env;
 		if (add_bprefs)
 			modenvp[env_idx++] = mldr_bprefs_env;
+		if (add_process_path)
+			modenvp[env_idx++] = classic_process_path_env;
 
 		// append original env vars
 		if (envp) {
@@ -437,10 +469,36 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	// A closed standard stream can be reused by pipe2. Restore those slots
+	// before checkout and keep both private endpoints above stdin/out/err.
+	for (int endpoint = 0; endpoint < 2; ++endpoint) {
+		ret = relocate_exec_pipe_descriptor(&dserver_execve_pipe[endpoint]);
+		if (ret < 0) {
+			close_internal(dserver_execve_pipe[0]);
+			close_internal(dserver_execve_pipe[1]);
+			return errno_linux_to_bsd(ret);
+		}
+	}
+
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
-	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
-	if (ret < 0)
+	bool managed = is_script || is_macho;
+	if (ports_ticket && !managed) {
+		close_internal(dserver_execve_pipe[0]);
+		close_internal(dserver_execve_pipe[1]);
+		return -ENOTSUP;
+	}
+	bool checkout_with_options = managed && (materialize || ports_ticket);
+	uint64_t exec_generation = 0;
+	if (checkout_with_options)
+		ret = dserver_rpc_spawn_exec_checkout(dserver_execve_pipe[0],
+			materialize ? *materialize : -1, ports_ticket, &exec_generation);
+	else
+		ret = dserver_rpc_checkout(dserver_execve_pipe[0], managed);
+	if (ret < 0) {
+		close_internal(dserver_execve_pipe[0]);
+		close_internal(dserver_execve_pipe[1]);
 		return errno_linux_to_bsd(ret);
+	}
 
 	// close the read end for ourselves
 	close_internal(dserver_execve_pipe[0]);
@@ -496,5 +554,12 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 1 /* LINUX_SIG_UNBLOCK */,
 			&set, NULL, sizeof(linux_sigset_t));
 
+	if (checkout_with_options)
+		dserver_rpc_spawn_exec_cancel(exec_generation);
 	return ret;
+}
+
+long sys_execve(const char* fname, const char** argvp, const char** envp)
+{
+	return sys_execve_with_spawn_options(fname, argvp, envp, NULL, 0);
 }
