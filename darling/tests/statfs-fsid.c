@@ -5,13 +5,19 @@
 // x86_64) for paths on APFS, HFS+ and devfs. The root directory itself on macOS 10.15+ is the exception (a firmlink
 // gives it the data volume's st_dev), so the runs there leave it out.
 //
-// For each path: statfs().f_fsid.val[0] equals stat().st_dev, fstatfs() gives the same f_fsid as statfs(), and the
-// getfsstat() entry of the same mount point, if the list has one, has that f_fsid. For each pair of paths whose st_dev
-// differ, the f_fsid differ too. Prints PASS/FAIL lines; exits 0 when everything passed.
+// For each path (a file or directory; on a Linux host a btrfs subvolume or an overlay gives files below one mount
+// point several st_dev): statfs().f_fsid.val[0] equals stat().st_dev of the path itself, fstatfs() gives the same
+// f_fsid as statfs(), and getattrlist() ATTR_CMN_FSID gives the same two values as statfs() (both come from the
+// volume's mnt_vfsstat.f_fsid in XNU). fstatfs() of an unlinked file works too. Each getfsstat() entry has the st_dev
+// of its mount point in f_fsid.val[0]. For each pair of paths whose st_dev differ, the f_fsid differ too. Mounts
+// stacked on one mount point are skipped, and so is the fstatfs check of a path that can't be opened (SKIP, with the
+// errno). Prints PASS/FAIL lines; exits 0 when everything passed.
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -53,19 +59,39 @@ int main(int argc, char** argv)
 		snprintf(what, sizeof(what), "f_fsid.val[0] %#x is st_dev %#x", volumes[i].f_fsid.val[0], files[i].st_dev);
 		check(volumes[i].f_fsid.val[0] == (int32_t) files[i].st_dev, what, path);
 
+		struct
+		{
+			uint32_t length;
+			fsid_t fsid;
+		} __attribute__((packed)) attrs;
+		struct attrlist request = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_FSID };
+
+		check(getattrlist(path, &request, &attrs, sizeof(attrs), 0) == 0
+			&& attrs.fsid.val[0] == (int32_t) files[i].st_dev && attrs.fsid.val[0] == volumes[i].f_fsid.val[0]
+			&& attrs.fsid.val[1] == volumes[i].f_fsid.val[1], "ATTR_CMN_FSID is the f_fsid of statfs", path);
+
 		fd = open(path, O_RDONLY);
-		check(fd >= 0 && fstatfs(fd, &viaFd) == 0
-			&& memcmp(&viaFd.f_fsid, &volumes[i].f_fsid, sizeof(fsid_t)) == 0, "fstatfs gives the same f_fsid", path);
+		if (fd < 0)
+			printf("SKIP: fstatfs gives the same f_fsid (%s): open failed: %s\n", path, strerror(errno));
+		else
+			check(fstatfs(fd, &viaFd) == 0
+				&& memcmp(&viaFd.f_fsid, &volumes[i].f_fsid, sizeof(fsid_t)) == 0, "fstatfs gives the same f_fsid", path);
 		if (fd >= 0)
 			close(fd);
+	}
 
-		int found = 0;
-		for (int j = 0; j < listed; j++)
-		{
-			if (strcmp(list[j].f_mntonname, volumes[i].f_mntonname) == 0)
-				found = memcmp(&list[j].f_fsid, &volumes[i].f_fsid, sizeof(fsid_t)) == 0 ? 1 : -1;
-		}
-		check(found != -1, "the mount list has no other f_fsid for the mount point", path);
+	for (int j = 0; j < listed; j++)
+	{
+		struct stat mount;
+		int stacked = 0;
+
+		// mounts stacked on one mount point can't be told apart by that path
+		for (int k = 0; k < listed; k++)
+			stacked += strcmp(list[j].f_mntonname, list[k].f_mntonname) == 0;
+		if (stacked > 1)
+			continue;
+		check(stat(list[j].f_mntonname, &mount) == 0 && list[j].f_fsid.val[0] == (int32_t) mount.st_dev,
+			"the mount list entry has the st_dev of its mount point", list[j].f_mntonname);
 	}
 
 	for (int i = 0; i < count; i++)
@@ -80,6 +106,27 @@ int main(int argc, char** argv)
 			check(memcmp(&volumes[i].f_fsid, &volumes[j].f_fsid, sizeof(fsid_t)) != 0,
 				"different devices have different f_fsid", pair);
 		}
+	}
+
+	// an unlinked file is still an open object: fstatfs works on it and gives the f_fsid of its st_dev
+	{
+		char name[] = "/tmp/statfs-fsid-XXXXXX";
+		int fd = mkstemp(name);
+		struct statfs unlinked;
+		struct stat unlinkedStat;
+
+		if (fd < 0 || unlink(name) != 0)
+		{
+			perror(name);
+			failures++;
+		}
+		else
+		{
+			check(fstatfs(fd, &unlinked) == 0 && fstat(fd, &unlinkedStat) == 0
+				&& unlinked.f_fsid.val[0] == (int32_t) unlinkedStat.st_dev, "fstatfs of an unlinked file has its st_dev", name);
+		}
+		if (fd >= 0)
+			close(fd);
 	}
 
 	free(list);

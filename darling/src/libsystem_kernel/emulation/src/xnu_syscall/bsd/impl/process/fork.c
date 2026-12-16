@@ -16,6 +16,7 @@
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/aio/aio.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/os_fault_with_payload.h>
 #include <darling/emulation/common/tsd.h>
@@ -42,6 +43,7 @@ long sys_fork(void)
 	// The child may check in after this process has died, when the kernel already reports the container's
 	// reaper as its parent, so it names the process that forked it itself.
 	int forker_pid = (int)LINUX_SYSCALL0(__NR_getpid);
+	int forker_tid = (int)LINUX_SYSCALL0(__NR_gettid);
 
 	psynch_inproc_prefork(&psynch_sigmask);
 
@@ -78,7 +80,7 @@ long sys_fork(void)
 		guard_table_postfork_child();
 		nofile_limit_postfork_child();
 		bpf_device_postfork_child();
-		workq_postfork_child();
+		workq_postfork_child(forker_tid);
 #if defined(TEST) || !defined(VARIANT_DYLD)
 		extern void vchroot_icase_postfork_child(void);
 		vchroot_icase_postfork_child();
@@ -112,6 +114,12 @@ long sys_fork(void)
 		}
 		if (bsdthread_registered())
 			set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
+
+		// Darling libSystem performs kqueue cleanup in its child hook.
+		// When another libSystem calls fork, libkernel owns this step.
+		if (_darling_libkernel_functions == NULL)
+			kqueue_atfork();
+
 		if (wdfd >= 0)
 			sys_fchdir(wdfd);
 

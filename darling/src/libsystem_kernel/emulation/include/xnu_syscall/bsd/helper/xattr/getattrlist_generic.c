@@ -967,8 +967,9 @@ int bulk)
 		} else if (width->bit == 0x00000002) {
 			*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
 		} else if (width->bit == 0x00000004) {
-			((uint32_t*)next)[0] = (uint32_t)fileStat.st_dev;
-			((uint32_t*)next)[1] = (uint32_t)(fileStat.st_dev >> 32);
+			unsigned long long fsid = guest_mount_fsid(fileStat.st_dev);
+			((uint32_t*)next)[0] = (uint32_t)fsid;
+			((uint32_t*)next)[1] = (uint32_t)(fsid >> 32);
 		} else if (width->bit == 0x00000008) {
 			if (!alist->volattr)
 				*((uint32_t*)next) = linux_mode_to_vtype(fileStat.st_mode);
@@ -1010,9 +1011,9 @@ int bulk)
 				continue;
 			}
 		} else if (width->bit == 0x00008000) {
-			*((uint32_t*)next) = fileStat.st_uid;
+			*((uint32_t*)next) = stat_uid_linux_to_bsd(fileStat.st_uid);
 		} else if (width->bit == 0x00010000) {
-			*((uint32_t*)next) = fileStat.st_gid;
+			*((uint32_t*)next) = stat_gid_linux_to_bsd(fileStat.st_gid);
 		} else if (width->bit == 0x00020000) {
 			*((uint32_t*)next) = fileStat.st_mode;
 		} else if (width->bit == 0x00040000) {

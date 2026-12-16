@@ -28,6 +28,13 @@
 #define BSD_AT_SYMLINK_NOFOLLOW 0x0020
 // _IOWR('A', 21, uint32_t) of bsd/sys/fsctl.h
 #define FSIOC_FD_ONLY_OPEN_ONCE 0xC0044115UL
+// _IOW('A', 1, uint32_t) of bsd/sys/fsctl.h: write out the buffered data of the volume that holds the object (what
+// sync_volume_np() asks for), with the flags FSCTL_SYNC_FULLSYNC (1) and FSCTL_SYNC_WAIT (2) as its value
+#define FSIOC_SYNC_VOLUME 0x80044101UL
+// Linux open flags for the descriptor syncfs() is given: a plain read-only open, which also works for a directory
+#define FSCTL_LINUX_O_RDONLY 00
+#define FSCTL_LINUX_O_NONBLOCK 04000
+#define FSCTL_LINUX_O_CLOEXEC 02000000
 
 // _IOWR('A', 20, struct fsioc_cas_bsdflags) of bsd/sys/fsctl.h: replace the file's chflags flags with new_flags if
 // they are expected_flags now; the flags found are returned in actual_flags either way, and a mismatch is not an
@@ -174,10 +181,36 @@ static long fsctl_apfs_request(unsigned long cmd, void* data, int dfd, const cha
 	}
 }
 
+// FSIOC_SYNC_VOLUME on a descriptor of the volume: the file system's buffered data is written out, and only that of this
+// volume (not the whole machine's, as sync() does). The writes are always waited for, which is what both values of the
+// option allow; a full sync (to the platter) is as far as the Linux file system goes. A NULL value is EFAULT, as the
+// request's data is read before anything is done.
+static long fsctl_sync_volume_fd(int fd, void* data)
+{
+	if (data == NULL)
+		return -EFAULT;
+	long rv = LINUX_SYSCALL(__NR_syncfs, fd);
+	return rv < 0 ? errno_linux_to_bsd(rv) : 0;
+}
+
+// The same for the object at the (Linux) path
+static long fsctl_sync_volume_path(int dfd, const char* lpath, void* data)
+{
+	if (data == NULL)
+		return -EFAULT;
+	long fd = LINUX_SYSCALL(__NR_openat, dfd, lpath, FSCTL_LINUX_O_RDONLY | FSCTL_LINUX_O_NONBLOCK | FSCTL_LINUX_O_CLOEXEC);
+	if (fd < 0)
+		return errno_linux_to_bsd(fd);
+	long rv = fsctl_sync_volume_fd((int) fd, data);
+	LINUX_SYSCALL(__NR_close, fd);
+	return rv;
+}
+
 static int fsctl_is_answered(unsigned long cmd)
 {
 	switch (cmd & 0xffffffffUL)
 	{
+		case FSIOC_SYNC_VOLUME:
 		case FSIOC_CAS_BSDFLAGS:
 		case APFSIOC_GET_PARENT_SYNCROOT:
 		case APFSIOC_MAINTAIN_DIR_STATS:
@@ -224,6 +257,8 @@ long sys_fsctl(const char* path, unsigned long cmd, void* data, unsigned int opt
 		}
 		return fsctl_cas_bsdflags(lpath, data);
 	}
+	if ((cmd & 0xffffffffUL) == FSIOC_SYNC_VOLUME)
+		return fsctl_sync_volume_path(vc.dfd, vc.path, data);
 	return fsctl_apfs_request(cmd, data, vc.dfd, vc.path, (options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
 }
 
@@ -239,5 +274,7 @@ long sys_ffsctl(int fd, unsigned long cmd, void* data, unsigned int options)
 		char buf[32];
 		return fsctl_cas_bsdflags(darling_bsdflags_fd_path(fd, buf), data);
 	}
+	if ((cmd & 0xffffffffUL) == FSIOC_SYNC_VOLUME)
+		return fsctl_sync_volume_fd(fd, data);
 	return fsctl_apfs_request(cmd, data, fd, "", FSCTL_AT_EMPTY_PATH);
 }

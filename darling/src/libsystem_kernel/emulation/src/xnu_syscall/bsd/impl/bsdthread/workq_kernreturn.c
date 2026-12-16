@@ -75,7 +75,6 @@
  * right one even with several deliveries in flight).
  */
 #define WQ_MAX_CONSTRAINED	64
-#define WQ_MAX_THREADS		512
 
 // Idle workers exit after this many seconds without work.
 #define WQ_PARK_TIMEOUT		15
@@ -320,7 +319,7 @@ static void service_requests_locked(void)
 // Resets the workqueue in the child of fork(): only the forking thread exists
 // there, so nobody is parked and nothing else runs. Pending requests belonged
 // to the parent.
-void workq_postfork_child(void)
+void workq_postfork_child(int forker_tid)
 {
 	int flags = (int) (uintptr_t) _pthread_getspecific_direct(__PTK_DARLING_WORKQ_FLAGS);
 
@@ -330,6 +329,11 @@ void workq_postfork_child(void)
 	memset(wq_running_cooperative, 0, sizeof(wq_running_cooperative));
 	wq_kevent_head = NULL;
 	wq_kevent_tail = &wq_kevent_head;
+#ifndef __ppc__
+	struct wq_kevent_data* current_delivery = workq_current_delivery();
+	workloop_postfork_child(current_delivery, forker_tid);
+	workq_event_postfork_child(current_delivery);
+#endif
 
 	// A worker that forked keeps running its request in the child and will
 	// return it there.
@@ -377,6 +381,18 @@ static long queue_requests(int flags, int count, struct wq_kevent_data* ev)
 	return 0;
 }
 
+#ifndef __ppc__
+void workq_enqueue_workloop(struct wq_kevent_data* delivery, int priority)
+{
+	queue_requests(extract_wq_flags(priority) | WQ_FLAG_THREAD_WORKLOOP, 1, delivery);
+}
+
+struct wq_kevent_data* workq_current_delivery(void)
+{
+	return (struct wq_kevent_data*)_pthread_getspecific_direct(__PTK_DARLING_WORKQ_KEVENT);
+}
+#endif
+
 // Completes the kevent delivery the calling worker was servicing, if any.
 static void complete_kevent(struct kevent_qos_s* keventlist, int nkevents)
 {
@@ -393,6 +409,11 @@ static void complete_kevent(struct kevent_qos_s* keventlist, int nkevents)
 	if (nkevents > 0 && keventlist != ev->events)
 		memmove(ev->events, keventlist, nkevents * sizeof(struct kevent_qos_s));
 	ev->nevents = nkevents;
+
+	if (ev->completed) {
+		ev->completed(ev);
+		return;
+	}
 
 	// The requester returns (and `ev` goes away with its stack) once this
 	// is posted; nothing may touch `ev` afterwards.
@@ -490,7 +511,7 @@ static void __attribute__((noreturn)) worker_return(void)
 
 #else // VARIANT_DYLD
 
-void workq_postfork_child(void)
+void workq_postfork_child(int forker_tid)
 {
 }
 
@@ -499,11 +520,13 @@ void workq_postfork_child(void)
 long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 {
 #ifndef VARIANT_DYLD
-	struct wq_kevent_data* wq_event = NULL;
-
 	// item is only used with WQOPS_QUEUE_ADD
 	switch (options)
 	{
+		case WQOPS_THREAD_WORKLOOP_RETURN:
+			if (!((uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_WORKQ_FLAGS) & WQ_FLAG_THREAD_WORKLOOP))
+				return -EINVAL;
+			// fall through
 		case WQOPS_THREAD_KEVENT_RETURN:
 			complete_kevent((struct kevent_qos_s*) item, affinity);
 			// fall through
@@ -528,8 +551,10 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 		}
 		case WQOPS_QUEUE_REQTHREAD_FOR_KEVENT:
 		{
-			wq_event = (struct wq_kevent_data*) item;
-			affinity = 1;
+			int flags = extract_wq_flags(prio);
+			if (prio & _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG)
+				flags |= WQ_FLAG_THREAD_EVENT_MANAGER;
+			return queue_requests(flags, 1, (struct wq_kevent_data*)item);
 		}
 		case WQOPS_QUEUE_REQTHREADS:
 		{
@@ -538,7 +563,7 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 				return 0;
 
 			// Never waits for a worker: what cannot run now stays pending.
-			return queue_requests(extract_wq_flags(prio), affinity, wq_event);
+			return queue_requests(extract_wq_flags(prio), affinity, NULL);
 		}
 		case WQOPS_SETUP_DISPATCH: {
 			// TODO: actually do something with the info passed in

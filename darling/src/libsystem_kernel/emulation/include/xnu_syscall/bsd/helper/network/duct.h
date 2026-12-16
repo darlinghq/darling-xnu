@@ -1,6 +1,7 @@
 #ifndef NETWORK_DUCT_H
 #define NETWORK_DUCT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 /* Linux's struct sockaddr_un is { sa_family_t sun_family; char
@@ -49,6 +50,9 @@ _Static_assert(sizeof(((struct sockaddr_fixup*) 0)->sun_path) == SOCKADDR_FIXUP_
 	"Linux sun_path is 108 bytes");
 _Static_assert(sizeof(struct sockaddr_fixup) == SOCKADDR_FIXUP_LINUX_PATH_MAX + 2,
 	"sockaddr_fixup must be exactly as large as the host's struct sockaddr_un");
+
+// Local datagram sends fail on queue overflow on Darwin.
+bool socket_is_local_datagram(int fd);
 
 unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len);
 int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len);
