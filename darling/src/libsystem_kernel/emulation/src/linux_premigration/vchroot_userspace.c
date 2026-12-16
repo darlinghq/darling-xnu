@@ -1399,7 +1399,8 @@ static bool vch_top_linked(const char* top, size_t len)
 
 int vchroot_unexpand(struct vchroot_unexpand_args* args)
 {
-	if (memcmp(args->path, prefix_path, prefix_path_len) == 0)
+	if (strncmp(args->path, prefix_path, prefix_path_len) == 0 &&
+		(args->path[prefix_path_len] == '\0' || args->path[prefix_path_len] == '/'))
 	{
 		int bytes = strlen(args->path + prefix_path_len) + 1;
 		memmove(args->path, args->path + prefix_path_len, bytes);
