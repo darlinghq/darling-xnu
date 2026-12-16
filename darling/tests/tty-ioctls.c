@@ -22,6 +22,23 @@ static int failures;
 
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s (errno %d)\n", msg, errno); failures++; } } while (0)
 
+static void check_noncanonical_values(int fd, struct termios settings)
+{
+	// termios(4) defines MIN and TIME as numeric values in noncanonical mode.
+	const cc_t cases[][2] = { {1, 0}, {0, 0}, {0, 1}, {1, 1}, {255, 0}, {0, 255} };
+	settings.c_lflag &= ~(tcflag_t)ICANON;
+	settings.c_cc[VEOL] = _POSIX_VDISABLE;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		struct termios observed;
+		settings.c_cc[VMIN] = cases[i][0];
+		settings.c_cc[VTIME] = cases[i][1];
+		CHECK(tcsetattr(fd, TCSANOW, &settings) == 0 && tcgetattr(fd, &observed) == 0 &&
+			!(observed.c_lflag & ICANON) && observed.c_cc[VMIN] == cases[i][0] &&
+			observed.c_cc[VTIME] == cases[i][1] && observed.c_cc[VEOL] == _POSIX_VDISABLE,
+			"noncanonical MIN and TIME retain numeric values alongside disabled VEOL");
+	}
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -77,6 +94,7 @@ int main(void)
 	t.c_lflag &= ~(tcflag_t)ECHO;
 	CHECK(tcsetattr(slave, TCSAFLUSH, &t) == 0, "tcsetattr(TCSAFLUSH)");
 	CHECK(tcgetattr(slave, &u) == 0 && !(u.c_lflag & ECHO), "ECHO is off after TCSAFLUSH");
+	check_noncanonical_values(slave, orig);
 	CHECK(tcsetattr(slave, TCSANOW, &orig) == 0, "tcsetattr restores the original settings");
 
 	// TIOCGETA on a non-terminal fails and leaves the caller's buffer alone
