@@ -30,6 +30,8 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include <darlingserver/rpc-ring.h>
 #include <unistd.h>
+#include <poll.h>
+#include <darling/emulation/linux_premigration/ext/futex.h>
 
 static bool pthread_cleanup_available;
 
@@ -41,6 +43,7 @@ void dserver_ring_enable(void)
 struct ring_state {
 	struct dserver_rpc_ring_pair* pair;
 	int doorbell;
+	bool futex_replies;
 	uint32_t requests;
 	uint32_t replies;
 };
@@ -115,7 +118,7 @@ static long ring_recvmsg(int fd, struct linux_msghdr* message)
 #endif
 }
 
-static void adopt_ring(const int fds[2])
+static void adopt_ring(const int fds[2], uint32_t version)
 {
 	const int seals = LINUX_F_SEAL_SHRINK | LINUX_F_SEAL_GROW | LINUX_F_SEAL_SEAL;
 	long actual_seals = LINUX_SYSCALL(__NR_fcntl, fds[0], LINUX_F_GET_SEALS, 0);
@@ -142,6 +145,7 @@ static void adopt_ring(const int fds[2])
 	}
 
 	state->doorbell = fds[1];
+	state->futex_replies = version == DSERVER_RPC_RING_FUTEX_VERSION;
 	_pthread_setspecific_direct(__PTK_DARLING_RPC_RING, state);
 }
 
@@ -157,7 +161,7 @@ static int negotiate_ring(int socket, uint32_t* port)
 			.tid = dserver_rpc_hooks_get_tid(),
 			.architecture = dserver_rpc_hooks_get_architecture(),
 		},
-		.offer = { DSERVER_RPC_RING_MAGIC, DSERVER_RPC_RING_VERSION },
+		.offer = { DSERVER_RPC_RING_MAGIC, DSERVER_RPC_RING_FUTEX_VERSION },
 	};
 	const struct linux_sockaddr_un* server = dserver_rpc_hooks_get_server_address();
 	struct iovec iov = { (void*)&request, sizeof(request) };
@@ -206,12 +210,13 @@ static int negotiate_ring(int socket, uint32_t* port)
 		!memcmp(sender.sun_path, server->sun_path, sizeof(sender.sun_path))) {
 		*port = result.reply.body.port_name;
 		if (length == sizeof(result) && !(message.msg_flags & LINUX_MSG_CTRUNC) &&
-			result.agreement.magic == DSERVER_RPC_RING_MAGIC && result.agreement.version == DSERVER_RPC_RING_VERSION &&
+			result.agreement.magic == DSERVER_RPC_RING_MAGIC &&
+			(result.agreement.version == DSERVER_RPC_RING_VERSION || result.agreement.version == DSERVER_RPC_RING_FUTEX_VERSION) &&
 			cmsg && cmsg->cmsg_level == LINUX_SOL_SOCKET && cmsg->cmsg_type == DSERVER_RPC_HOOKS_SCM_RIGHTS &&
 			cmsg->cmsg_len == LINUX_CMSG_LEN(2 * sizeof(int))) {
 			int fds[2];
 			memcpy(fds, DSERVER_RPC_HOOKS_CMSG_DATA(cmsg), sizeof(fds));
-			adopt_ring(fds);
+			adopt_ring(fds, result.agreement.version);
 			dserver_rpc_hooks_close_fd(fds[0]);
 			if (_pthread_getspecific_direct(__PTK_DARLING_RPC_RING) == RING_UNAVAILABLE) {
 				dserver_rpc_hooks_close_fd(fds[1]);
@@ -232,6 +237,35 @@ static int negotiate_ring(int socket, uint32_t* port)
 		}
 	}
 	return 1;
+}
+
+static bool wait_for_futex_reply(const struct ring_state* state)
+{
+	uint32_t* completion = &state->pair->completion;
+	// Shared futex waits do not notice daemon exit. Keep the existing
+	// doorbell as a liveness handle and check it periodically while parked.
+	const struct { long seconds, nanoseconds; } timeout = {0, 20 * 1000 * 1000};
+	for (;;) {
+		uint32_t phase = __atomic_load_n(completion, __ATOMIC_ACQUIRE);
+		if (phase != DSERVER_RPC_RING_WAITING) {
+			return phase == DSERVER_RPC_RING_READY;
+		}
+		long status = LINUX_SYSCALL(__NR_futex, completion, FUTEX_WAIT,
+			DSERVER_RPC_RING_WAITING, &timeout, NULL, 0);
+		if (status == -LINUX_EAGAIN || status == -LINUX_EINTR) {
+			continue;
+		}
+		if (status != 0 && status != -LINUX_ETIMEDOUT) {
+			return false;
+		}
+		if (__atomic_load_n(completion, __ATOMIC_ACQUIRE) == DSERVER_RPC_RING_READY) {
+			return true;
+		}
+		struct pollfd doorbell = { .fd = state->doorbell };
+		if (LINUX_SYSCALL(__NR_poll, &doorbell, 1, 0) != 0) {
+			return false;
+		}
+	}
 }
 
 static int ring_get_port(struct ring_state* state, dserver_callnum_t number, uint32_t* port)
@@ -267,17 +301,23 @@ static int ring_get_port(struct ring_state* state, dserver_callnum_t number, uin
 		}
 		__asm__ volatile("pause");
 	}
+	bool completed = true;
 	if (dserver_rpc_ring_arm_wait(state->pair)) {
-		do {
-			result = LINUX_SYSCALL(__NR_read, state->doorbell, &wake, sizeof(wake));
-		} while (result == -LINUX_EINTR);
+		if (state->futex_replies) {
+			completed = wait_for_futex_reply(state);
+		} else {
+			do {
+				result = LINUX_SYSCALL(__NR_read, state->doorbell, &wake, sizeof(wake));
+			} while (result == -LINUX_EINTR);
+			completed = result == sizeof(wake) && wake == DSERVER_RPC_RING_WAKE;
+		}
 	}
 
 	// A successfully rung doorbell might have reached dispatch. Only fall
 	// back before it was sent, so a call cannot acquire the same right twice.
 	dserver_rpc_reply_host_self_trap_t reply;
 	uint32_t length;
-	if (result == sizeof(wake) && wake == DSERVER_RPC_RING_WAKE &&
+	if (completed &&
 		dserver_rpc_ring_pop(&state->pair->replies, &state->replies, &reply, sizeof(reply), &length) == DSERVER_RPC_RING_OK &&
 		length == sizeof(reply) && reply.header.number == number) {
 		*port = reply.header.code == 0 ? reply.body.port_name : 0;
