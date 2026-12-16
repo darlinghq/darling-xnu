@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/spawn.h>
+#include <mach/mach_param.h>
 #include <mach/task_special_ports.h>
 #include <sys/fcntl.h>
 #include <sys/errno.h>
@@ -139,7 +140,7 @@ enum {
 #endif
 };
 
-static int prepare_spawn_bootstrap(const struct _posix_spawn_args_desc* desc, uint64_t* ticket)
+static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64_t* ticket)
 {
 	if (!desc || !desc->port_actions_size)
 		return 0;
@@ -154,18 +155,30 @@ static int prepare_spawn_bootstrap(const struct _posix_spawn_args_desc* desc, ui
 		(size_t)actions->pspa_count != payload_size / sizeof(_ps_port_action_t))
 		return -EINVAL;
 
-	uint32_t ports[(spawn_port_actions_max_size - sizeof(*actions)) / sizeof(_ps_port_action_t)];
-	uint32_t count = 0;
-	for (int i = 0; i < actions->pspa_count; ++i) {
-		const _ps_port_action_t* action = &actions->pspa_actions[i];
-		if (action->port_type != PSPA_SPECIAL || action->which != TASK_BOOTSTRAP_PORT)
-			continue;
-		ports[count++] = action->new_port;
-	}
+		uint32_t names[(spawn_port_actions_max_size - sizeof(*actions)) / sizeof(_ps_port_action_t)];
+		uint32_t registered[TASK_PORT_REGISTER_MAX];
+		uint32_t bootstrap_count = 0;
+		uint32_t registered_count = 0;
+		for (int i = 0; i < actions->pspa_count; ++i) {
+			const _ps_port_action_t* action = &actions->pspa_actions[i];
+			if (action->port_type == PSPA_SPECIAL && action->which == TASK_BOOTSTRAP_PORT) {
+				names[bootstrap_count++] = action->new_port;
+			} else if (action->port_type == PSPA_REGISTERED_PORTS) {
+				if (registered_count == TASK_PORT_REGISTER_MAX) {
+					return -EINVAL;
+				}
+				registered[registered_count++] = action->new_port;
+			}
+		}
 
-	if (!count)
-		return 0;
-	return errno_linux_to_bsd(dserver_rpc_spawn_bootstrap_prepare(ports, count, ticket));
+		if (bootstrap_count == 0 && registered_count == 0) {
+			return 0;
+		}
+		// Keep the relative order of both the bootstrap assignments and the registered slots.
+		for (uint32_t i = 0; i < registered_count; ++i) {
+			names[bootstrap_count + i] = registered[i];
+		}
+		return errno_linux_to_bsd(dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket));
 }
 
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
@@ -173,7 +186,7 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 {
 	int ret, my_pid;
 	int pipe[2] = { -1, -1 };
-	uint64_t bootstrap_ticket = 0;
+	uint64_t ports_ticket = 0;
 	int32_t spawning_tid = 0;
 	bool replace = desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC);
 	bool materialize_dataless;
@@ -214,10 +227,10 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 		fileport_fds[i] = ret;
 	}
 
-	ret = prepare_spawn_bootstrap(desc, &bootstrap_ticket);
+	ret = prepare_spawn_ports(desc, &ports_ticket);
 	if (ret < 0)
 		goto out;
-	if (bootstrap_ticket && !replace)
+	if (ports_ticket && !replace)
 		spawning_tid = LINUX_SYSCALL0(__NR_gettid);
 
 	if (replace)
@@ -244,8 +257,8 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 		if (_darling_libkernel_functions && _darling_libkernel_functions->posix_spawn_child)
 			_darling_libkernel_functions->posix_spawn_child();
 
-		if (bootstrap_ticket) {
-			ret = errno_linux_to_bsd(dserver_rpc_spawn_bootstrap_apply(spawning_tid, bootstrap_ticket));
+		if (ports_ticket) {
+			ret = errno_linux_to_bsd(dserver_rpc_spawn_ports_apply(spawning_tid, ports_ticket));
 			if (ret < 0)
 				goto fail;
 		}
@@ -596,7 +609,7 @@ no_fork:
 		}
 
 		ret = sys_execve_with_spawn_options(path, (const char**)argvp, (const char**)envp,
-			dataless_policy, replace ? bootstrap_ticket : 0);
+			dataless_policy, replace ? ports_ticket : 0);
 fail:
 		if (replace)
 		{
@@ -639,7 +652,7 @@ fail:
 			ret = bytes < 0 ? (int)bytes : 0;
 		close_internal(pipe[0]);
 
-		if (bootstrap_ticket && ret != 0) {
+		if (ports_ticket && ret != 0) {
 			while (sys_wait4_nocancel(my_pid, NULL, 0, NULL) == -EINTR)
 				;
 			if (pid)
@@ -656,8 +669,8 @@ fail:
 	}
 
 out:
-	if (bootstrap_ticket)
-		dserver_rpc_spawn_bootstrap_cancel(bootstrap_ticket);
+	if (ports_ticket)
+		dserver_rpc_spawn_ports_cancel(ports_ticket);
 	close_fileport_fds(fileport_fds, act_count);
 	return ret;
 }
