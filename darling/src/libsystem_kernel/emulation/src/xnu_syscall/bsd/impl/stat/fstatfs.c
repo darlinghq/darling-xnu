@@ -39,6 +39,7 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
 	struct linux_statfs64 lbuf;
 	char proc[32];
 	char path[1024];
+	struct linux_stat lstat;
 
 	ret = linux_statfs_fd(fd, &lbuf);
 
@@ -47,6 +48,16 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
 
 	statfs_linux_to_bsd64(&lbuf, buf);
 
+	// the st_dev comes from the descriptor, not from the path below: that path no longer names the object once it
+	// is unlinked or renamed ("... (deleted)"), and an anonymous file has none
+#ifdef __NR_fstat64
+	ret = LINUX_SYSCALL(__NR_fstat64, fd, &lstat);
+#else
+	ret = LINUX_SYSCALL(__NR_fstat, fd, &lstat);
+#endif
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+
 	// the mount table holds host paths, so look the descriptor up by its host path
 	__simple_sprintf(proc, "/proc/self/fd/%d", fd);
 	ret = LINUX_SYSCALL4(__NR_readlinkat, -100, proc, path, sizeof(path) - 1);
@@ -54,5 +65,5 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
 		return errno_linux_to_bsd(ret);
 	path[ret] = '\0';
 
-	return guest_mount_describe(path, buf);
+	return guest_mount_describe(path, guest_mount_fsid(lstat.st_dev), buf);
 }

@@ -211,23 +211,3 @@ uint64_t mach_absolute_time(void)
 {
 	return darling_ns_to_mach(darling_monotonic_ns());
 }
-
-VISIBLE
-boolean_t voucher_mach_msg_set(mach_msg_header_t *msg)
-{
-	// UNIMPLEMENTED_TRAP();
-	return 0;
-}
-
-VISIBLE
-void voucher_mach_msg_revert(voucher_mach_msg_state_t state)
-{
-	// UNIMPLEMENTED_TRAP();
-}
-
-VISIBLE
-voucher_mach_msg_state_t voucher_mach_msg_adopt(mach_msg_header_t *msg)
-{
-	// UNIMPLEMENTED_TRAP();
-	return NULL;
-}

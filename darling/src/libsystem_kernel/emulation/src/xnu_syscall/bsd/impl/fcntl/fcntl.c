@@ -4,6 +4,7 @@
 #include <sys/errno.h>
 #include <sys/fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -12,8 +13,11 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
+#include <darling/emulation/linux_premigration/ext/darling-nanosleep.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
@@ -76,6 +80,12 @@ static int cmd_bsd_to_linux(int bsd) {
 		case F_SETLK:  return LINUX_F_SETLK;
 		case F_SETLKW: return LINUX_F_SETLKW;
 		case F_GETLK:  return LINUX_F_GETLK;
+		case F_OFD_SETLK:  return LINUX_F_OFD_SETLK;
+		case F_OFD_SETLKW: return LINUX_F_OFD_SETLKW;
+		// Linux reports no owner pid for an OFD lock that conflicts, so the owner pid that
+		// F_OFD_GETLKPID matches on is not available: it reports like F_OFD_GETLK.
+		case F_OFD_GETLK:
+		case F_OFD_GETLKPID: return LINUX_F_OFD_GETLK;
 		case F_DUPFD_CLOEXEC: return LINUX_F_DUPFD_CLOEXEC;
 		default:       return -1;
 	};
@@ -105,13 +115,43 @@ static long add_file_signatures(int fd, int cmd, fsignatures_t* signatures)
 		// the signed range ends at the code limit, rounded up to a hash page
 		uint64_t page_mask = (page_size_log2 > 0 && page_size_log2 < 32) ? (1ull << page_size_log2) - 1 : 0;
 		end = (off_t)((code_limit + page_mask) & ~page_mask);
-	} else if (cs_own_policy() == dserver_code_signing_policy_enforce) {
-		return -EBADEXEC;
+	} else {
+		// A dyld cache is a signed file but has no Mach-O load commands.
+		if (status == dserver_cs_status_invalid && signatures->fs_file_start == 0 &&
+				signatures->fs_blob_start != NULL && signatures->fs_blob_size != 0) {
+			uint64_t offset = (uintptr_t)signatures->fs_blob_start;
+			ret = errno_linux_to_bsd(dserver_rpc_cs_verify_dyld_cache(fd, offset, signatures->fs_blob_size));
+			if (ret == 0)
+				end = (off_t)offset;
+			else if (ret != -ENOEXEC)
+				return ret;
+		}
+		if (end == 0 && cs_own_policy() == dserver_code_signing_policy_enforce)
+			return -EBADEXEC;
 	}
 
 	if (cmd == F_ADDFILESIGS_RETURN)
 		signatures->fs_file_start = end;
 
+	return 0;
+}
+
+static long add_simulator_loader_signature(int fd, fsignatures_t* signatures)
+{
+	uint64_t signed_end = 0;
+	int ret;
+
+	if (signatures == NULL)
+		return -EFAULT;
+	if (signatures->fs_file_start < 0)
+		return -EINVAL;
+
+	ret = dserver_rpc_cs_verify_simulator_loader(fd, (uint64_t)signatures->fs_file_start,
+		(uintptr_t)signatures->fs_blob_start, signatures->fs_blob_size, &signed_end);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+
+	signatures->fs_file_start = (off_t)signed_end;
 	return 0;
 }
 
@@ -261,6 +301,85 @@ fail:
 
 static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable);
 
+_Static_assert(sizeof(struct linux_flock64) == (sizeof(long) == 8 ? 32 : 24), "struct flock64 layout");
+
+static void flock_bsd_to_linux(struct linux_flock* linux_struct, const struct bsd_flock* bsd_struct) {
+	linux_struct->l_type = flock_type_bsd_to_linux(bsd_struct->l_type);
+	linux_struct->l_whence = bsd_struct->l_whence;
+	linux_struct->l_start = bsd_struct->l_start;
+	linux_struct->l_len = bsd_struct->l_len;
+	linux_struct->l_pid = bsd_struct->l_pid;
+}
+
+// Linux requires l_pid to be 0 on input for the OFD commands (fcntl(2)).
+static void flock_bsd_to_linux64(struct linux_flock64* linux_struct, const struct bsd_flock* bsd_struct) {
+	linux_struct->l_type = flock_type_bsd_to_linux(bsd_struct->l_type);
+	linux_struct->l_whence = bsd_struct->l_whence;
+	linux_struct->l_start = bsd_struct->l_start;
+	linux_struct->l_len = bsd_struct->l_len;
+	linux_struct->l_pid = 0;
+}
+
+static void flock_linux64_to_bsd(struct bsd_flock* bsd_struct, const struct linux_flock64* linux_struct) {
+	bsd_struct->l_type = flock_type_linux_to_bsd(linux_struct->l_type);
+	bsd_struct->l_whence = linux_struct->l_whence;
+	bsd_struct->l_start = linux_struct->l_start;
+	bsd_struct->l_len = linux_struct->l_len;
+	bsd_struct->l_pid = linux_struct->l_pid;
+}
+
+// F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT: Linux has no timed lock, so poll the non-waiting
+// form every millisecond until the timeout runs out. xnu waits with msleep() and
+// lf_setlock() turns its EWOULDBLOCK into ETIMEDOUT (kern_lockf.c:818-821). msleep() computes
+// the timeout as tv_sec * NSEC_PER_SEC + tv_nsec in uint64 with no range check, and a
+// total of 0 means no deadline (kern_synch.c:362-363). A zero total, or one too large to add to
+// the clock, waits like F_SETLKW.
+static long sys_fcntl_lock_timeout(int fd, int cmd, struct bsd_flocktimeout* bsd_struct, bool cancelable)
+{
+	bool ofd = cmd == F_OFD_SETLKWTIMEOUT;
+	long ret;
+	uint64_t timeout_ns = (uint64_t)bsd_struct->tv_sec * 1000000000ull + (uint64_t)bsd_struct->tv_nsec;
+
+	if (timeout_ns == 0 || timeout_ns > UINT64_MAX / 2)
+		return sys_fcntl_common(fd, ofd ? F_OFD_SETLKW : F_SETLKW, (long) &bsd_struct->fl, cancelable);
+
+	struct linux_flock posix_lock;
+	struct linux_flock64 ofd_lock;
+	void* lock;
+	if (ofd) {
+		flock_bsd_to_linux64(&ofd_lock, &bsd_struct->fl);
+		lock = &ofd_lock;
+	} else {
+		flock_bsd_to_linux(&posix_lock, &bsd_struct->fl);
+		lock = &posix_lock;
+	}
+
+	uint64_t deadline_ns = darling_monotonic_ns() + timeout_ns;
+
+	for (;;)
+	{
+#ifdef __NR_fcntl64
+		ret = LINUX_SYSCALL(__NR_fcntl64, fd, ofd ? LINUX_F_OFD_SETLK : LINUX_F_SETLK, lock);
+#else
+		ret = LINUX_SYSCALL(__NR_fcntl, fd, ofd ? LINUX_F_OFD_SETLK : LINUX_F_SETLK, lock);
+#endif
+		if (ret != -LINUX_EAGAIN && ret != -LINUX_EACCES)
+			return errno_linux_to_bsd(ret);
+
+		uint64_t now_ns = darling_monotonic_ns();
+		if (now_ns >= deadline_ns)
+			return -ETIMEDOUT;
+
+		uint64_t step_ns = deadline_ns - now_ns;
+		if (step_ns > 1000000)
+			step_ns = 1000000;
+		// EINTR only when a guest signal handler ran or a cancel is pending
+		ret = __darling_nanosleep(cancelable, 0, (int32_t)step_ns);
+		if (ret != 0)
+			return -ret;
+	}
+}
+
 long sys_fcntl(int fd, int cmd, long arg)
 {
 	CANCELATION_POINT();
@@ -282,6 +401,8 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 		case F_ADDFILESIGS:
 		case F_ADDFILESIGS_RETURN:
 			return add_file_signatures(fd, cmd, (fsignatures_t*)arg);
+		case F_ADDFILESIGS_FOR_DYLD_SIM:
+			return add_simulator_loader_signature(fd, (fsignatures_t*)arg);
 		case F_CHECK_LV:
 			return check_library_validation(fd, (fchecklv_t*)arg);
 		case DC_F_SNAPSHOT_IMAGE:
@@ -307,16 +428,23 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 
 			return 0;
 		}
+		case F_SETLKWTIMEOUT:
+		case F_OFD_SETLKWTIMEOUT:
+			return sys_fcntl_lock_timeout(fd, cmd, (struct bsd_flocktimeout*)arg, cancelable);
 		case F_SETLK:
 		case F_SETLKW:
 		case F_GETLK: {
 			struct bsd_flock* bsd_struct = arg;
 			struct linux_flock* linux_struct = __builtin_alloca(sizeof(struct linux_flock));
-			linux_struct->l_type = flock_type_bsd_to_linux(bsd_struct->l_type);
-			linux_struct->l_whence = bsd_struct->l_whence;
-			linux_struct->l_start = bsd_struct->l_start;
-			linux_struct->l_len = bsd_struct->l_len;
-			linux_struct->l_pid = bsd_struct->l_pid;
+			flock_bsd_to_linux(linux_struct, bsd_struct);
+			arg = linux_struct;
+		} break;
+		case F_OFD_SETLK:
+		case F_OFD_SETLKW:
+		case F_OFD_GETLK:
+		case F_OFD_GETLKPID: {
+			struct linux_flock64* linux_struct = __builtin_alloca(sizeof(struct linux_flock64));
+			flock_bsd_to_linux64(linux_struct, (struct bsd_flock*)arg);
 			arg = linux_struct;
 		} break;
 		case F_PREALLOCATE:
@@ -366,9 +494,9 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 	}
 
 #ifdef __NR_fcntl64
-	ret = LINUX_SYSCALL_C(cancelable && cmd == F_SETLKW, __NR_fcntl64, fd, linux_cmd, arg);
+	ret = LINUX_SYSCALL_C(cancelable && (cmd == F_SETLKW || cmd == F_OFD_SETLKW), __NR_fcntl64, fd, linux_cmd, arg);
 #else
-	ret = LINUX_SYSCALL_C(cancelable && cmd == F_SETLKW, __NR_fcntl, fd, linux_cmd, arg);
+	ret = LINUX_SYSCALL_C(cancelable && (cmd == F_SETLKW || cmd == F_OFD_SETLKW), __NR_fcntl, fd, linux_cmd, arg);
 #endif
 	if (ret < 0)
 	{
@@ -392,6 +520,12 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 			bsd_struct->l_len = linux_struct->l_len;
 			bsd_struct->l_pid = linux_struct->l_pid;
 		} break;
+		case F_OFD_SETLK:
+		case F_OFD_SETLKW:
+		case F_OFD_GETLK:
+		case F_OFD_GETLKPID:
+			flock_linux64_to_bsd((struct bsd_flock*)original_arg, (struct linux_flock64*)arg);
+			break;
 		case F_DUPFD:
 		case F_DUPFD_CLOEXEC:
 			ret = nofile_limit_check_new(ret);

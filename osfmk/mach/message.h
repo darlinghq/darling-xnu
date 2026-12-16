@@ -1079,6 +1079,8 @@ typedef kern_return_t mach_msg_return_t;
 #define MACH_SEND_NO_GRANT_DEST         0x10000016
 /* The destination port doesn't accept ports in body */
 #define MACH_SEND_MSG_FILTERED          0x10000017
+#define MACH_SEND_AUX_TOO_SMALL         0x10000018
+#define MACH_SEND_AUX_TOO_LARGE         0x10000019
 /* Message send was rejected by message filter */
 
 #define MACH_RCV_IN_PROGRESS            0x10004001

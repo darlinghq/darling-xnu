@@ -251,6 +251,8 @@ set(syscall_sources
 	wrappers/sfi.c
 	# wrappers/sigsuspend-base.c
 	wrappers/skywalk/channel_attributes.c
+	wrappers/skywalk/channel_ring.c
+	wrappers/skywalk/os_channel.c
 	wrappers/stackshot.c
 	wrappers/statfs_ext.c
 	wrappers/system-version-compat.c
@@ -261,6 +263,7 @@ set(syscall_sources
 	wrappers/unlink.c
 	wrappers/utimensat.c
 	wrappers/varargs_wrappers.S
+	wrappers/voucher_mach_msg.c
 	wrappers/work_interval.c
 
 	# wrappers/cancelable/fcntl-base.c
