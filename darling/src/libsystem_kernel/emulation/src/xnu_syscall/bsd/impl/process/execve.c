@@ -177,7 +177,8 @@ static int relocate_exec_pipe_descriptor(int* descriptor)
 	return 0;
 }
 
-long sys_execve(const char* fname, const char** argvp, const char** envp)
+long sys_execve_with_dataless_policy(const char* fname, const char** argvp, const char** envp,
+		const bool* materialize)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -480,7 +481,13 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	}
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
-	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
+	bool managed = is_script || is_macho;
+	bool checkout_with_policy = materialize && managed;
+	uint64_t exec_generation = 0;
+	if (checkout_with_policy)
+		ret = dserver_rpc_dataless_exec_checkout(dserver_execve_pipe[0], *materialize, &exec_generation);
+	else
+		ret = dserver_rpc_checkout(dserver_execve_pipe[0], managed);
 	if (ret < 0) {
 		close_internal(dserver_execve_pipe[0]);
 		close_internal(dserver_execve_pipe[1]);
@@ -541,5 +548,12 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 1 /* LINUX_SIG_UNBLOCK */,
 			&set, NULL, sizeof(linux_sigset_t));
 
+	if (checkout_with_policy)
+		dserver_rpc_dataless_exec_cancel(exec_generation);
 	return ret;
+}
+
+long sys_execve(const char* fname, const char** argvp, const char** envp)
+{
+	return sys_execve_with_dataless_policy(fname, argvp, envp, NULL);
 }
