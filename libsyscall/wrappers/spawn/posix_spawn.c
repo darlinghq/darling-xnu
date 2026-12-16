@@ -1149,21 +1149,6 @@ posix_spawn_appendportaction_np(posix_spawnattr_t *attr, _ps_port_action_t *act)
 }
 
 /*
- * posix_spawnattr_setspecialport_np
- *
- * Description:	Set a new value for a mach special port in the spawned task.
- *
- * Parameters:	attr			The spawn attributes object for the
- *                                      new process
- *              new_port		The new value for the special port
- *              which			The particular port to be set
- *                                      (see task_set_special_port for details)
- *
- * Returns:	0			Success
- *              ENOMEM			Couldn't allocate memory
- */
-int
-/*
  * posix_spawnattr_set_use_sec_transition_shims_np
  * Description: Set flag to enable security shims on the spawned process.
  */
@@ -1209,6 +1194,20 @@ posix_spawnattr_set_use_sec_transition_shims_np(posix_spawnattr_t *attr, uint32_
 	return 0;
 }
 
+/*
+ * posix_spawnattr_setspecialport_np
+ *
+ * Description:	Set a new value for a mach special port in the spawned task.
+ *
+ * Parameters:	attr			The spawn attributes object for the
+ *                                      new process
+ *              new_port		The new value for the special port
+ *              which			The particular port to be set
+ *                                      (see task_set_special_port for details)
+ *
+ * Returns:	0			Success
+ *              ENOMEM			Couldn't allocate memory
+ */
 int
 posix_spawnattr_setspecialport_np(
 	posix_spawnattr_t *attr,
