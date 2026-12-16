@@ -9,6 +9,14 @@
 #include <mach-o/loader.h>
 #include <mach-o/fat.h>
 
+// Older Mach-O headers do not define the 64-bit universal file magics.
+#ifndef FAT_MAGIC_64
+#define FAT_MAGIC_64 0xcafebabfu
+#endif
+#ifndef FAT_CIGAM_64
+#define FAT_CIGAM_64 0xbfbafecau
+#endif
+
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
@@ -232,7 +240,8 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 
 	if (ret >= 4) {
 		uint32_t head_magic = *(uint32_t*)shebang;
-		is_macho = head_magic == MH_MAGIC || head_magic == MH_CIGAM || head_magic == MH_MAGIC_64 || head_magic == MH_CIGAM_64 || head_magic == FAT_MAGIC || head_magic == FAT_CIGAM;
+		is_macho = head_magic == MH_MAGIC || head_magic == MH_CIGAM || head_magic == MH_MAGIC_64 || head_magic == MH_CIGAM_64 || head_magic == FAT_MAGIC || head_magic == FAT_CIGAM ||
+			head_magic == FAT_MAGIC_64 || head_magic == FAT_CIGAM_64;
 	}
 
 	// DARLING EXTENSION (not macOS behaviour): a classic Mac OS application (a PEF container, or a file whose
