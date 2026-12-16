@@ -43,11 +43,9 @@
  * cannot be serviced yet stays pending until a worker returns.
  *
  * Limits: constrained (non-overcommit) requests are serviced by at most
- * WQ_MAX_CONSTRAINED workers at a time. Overcommit requests and kevent
- * deliveries are not held back by that limit (a serial queue or an event must
- * get a thread even if every constrained worker is blocked), only by
- * WQ_MAX_THREADS running workers overall, the value macOS reports as
- * kern.wq_max_threads.
+ * WQ_MAX_CONSTRAINED workers at a time, including constrained workloops.
+ * Overcommit requests and default workqueue event deliveries only count
+ * toward the overall WQ_MAX_THREADS limit (kern.wq_max_threads on macOS).
  * The cooperative pool tracks active workers per QoS. It admits a worker
  * when that QoS has no worker, or when the count at and above that QoS is
  * below the process's available CPU count.
@@ -75,7 +73,6 @@
  * right one even with several deliveries in flight).
  */
 #define WQ_MAX_CONSTRAINED	64
-#define WQ_MAX_THREADS		512
 
 // Idle workers exit after this many seconds without work.
 #define WQ_PARK_TIMEOUT		15
@@ -170,13 +167,21 @@ static enum workq_pool pool_of(int flags)
 	return WQ_POOL_CONSTRAINED;
 }
 
+static bool uses_constrained_slot(int flags)
+{
+	if (flags & (WQ_FLAG_THREAD_OVERCOMMIT | WQ_FLAG_THREAD_COOPERATIVE))
+		return false;
+	// KEVENT selects the upcall ABI for both kinds of event delivery.
+	return !(flags & WQ_FLAG_THREAD_KEVENT) || (flags & WQ_FLAG_THREAD_WORKLOOP);
+}
+
 // Update the limits when assigning, returning, or undoing an assignment.
 static void account_worker(int flags, int change)
 {
 	wq_running += change;
 	if (flags & WQ_FLAG_THREAD_COOPERATIVE)
 		wq_running_cooperative[qos_bucket(flags)] += change;
-	else if (!(flags & (WQ_FLAG_THREAD_OVERCOMMIT | WQ_FLAG_THREAD_KEVENT)))
+	else if (uses_constrained_slot(flags))
 		wq_running_constrained += change;
 }
 
@@ -196,13 +201,19 @@ static bool take_request_locked(struct wq_assignment* out)
 	if (wq_running >= WQ_MAX_THREADS)
 		return false;
 
-	if (wq_kevent_head != NULL)
+	struct wq_kevent_data** pending = &wq_kevent_head;
+	if (wq_running_constrained >= WQ_MAX_CONSTRAINED) {
+		// A constrained workloop must not delay an eligible delivery behind it.
+		while (*pending && uses_constrained_slot((*pending)->flags))
+			pending = &(*pending)->next;
+	}
+	if (*pending != NULL)
 	{
-		struct wq_kevent_data* ev = wq_kevent_head;
+		struct wq_kevent_data* ev = *pending;
 
-		wq_kevent_head = ev->next;
-		if (wq_kevent_head == NULL)
-			wq_kevent_tail = &wq_kevent_head;
+		*pending = ev->next;
+		if (*pending == NULL)
+			wq_kevent_tail = pending;
 		ev->next = NULL;
 
 		out->flags = ev->flags;
@@ -320,7 +331,7 @@ static void service_requests_locked(void)
 // Resets the workqueue in the child of fork(): only the forking thread exists
 // there, so nobody is parked and nothing else runs. Pending requests belonged
 // to the parent.
-void workq_postfork_child(void)
+void workq_postfork_child(int forker_tid)
 {
 	int flags = (int) (uintptr_t) _pthread_getspecific_direct(__PTK_DARLING_WORKQ_FLAGS);
 
@@ -330,6 +341,11 @@ void workq_postfork_child(void)
 	memset(wq_running_cooperative, 0, sizeof(wq_running_cooperative));
 	wq_kevent_head = NULL;
 	wq_kevent_tail = &wq_kevent_head;
+#ifndef __ppc__
+	struct wq_kevent_data* current_delivery = workq_current_delivery();
+	workloop_postfork_child(current_delivery, forker_tid);
+	workq_event_postfork_child(current_delivery);
+#endif
 
 	// A worker that forked keeps running its request in the child and will
 	// return it there.
@@ -377,6 +393,18 @@ static long queue_requests(int flags, int count, struct wq_kevent_data* ev)
 	return 0;
 }
 
+#ifndef __ppc__
+void workq_enqueue_workloop(struct wq_kevent_data* delivery, int priority)
+{
+	queue_requests(extract_wq_flags(priority) | WQ_FLAG_THREAD_WORKLOOP, 1, delivery);
+}
+
+struct wq_kevent_data* workq_current_delivery(void)
+{
+	return (struct wq_kevent_data*)_pthread_getspecific_direct(__PTK_DARLING_WORKQ_KEVENT);
+}
+#endif
+
 // Completes the kevent delivery the calling worker was servicing, if any.
 static void complete_kevent(struct kevent_qos_s* keventlist, int nkevents)
 {
@@ -393,6 +421,11 @@ static void complete_kevent(struct kevent_qos_s* keventlist, int nkevents)
 	if (nkevents > 0 && keventlist != ev->events)
 		memmove(ev->events, keventlist, nkevents * sizeof(struct kevent_qos_s));
 	ev->nevents = nkevents;
+
+	if (ev->completed) {
+		ev->completed(ev);
+		return;
+	}
 
 	// The requester returns (and `ev` goes away with its stack) once this
 	// is posted; nothing may touch `ev` afterwards.
@@ -490,7 +523,7 @@ static void __attribute__((noreturn)) worker_return(void)
 
 #else // VARIANT_DYLD
 
-void workq_postfork_child(void)
+void workq_postfork_child(int forker_tid)
 {
 }
 
@@ -502,6 +535,10 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 	// item is only used with WQOPS_QUEUE_ADD
 	switch (options)
 	{
+		case WQOPS_THREAD_WORKLOOP_RETURN:
+			if (!((uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_WORKQ_FLAGS) & WQ_FLAG_THREAD_WORKLOOP))
+				return -EINVAL;
+			// fall through
 		case WQOPS_THREAD_KEVENT_RETURN:
 			complete_kevent((struct kevent_qos_s*) item, affinity);
 			// fall through
