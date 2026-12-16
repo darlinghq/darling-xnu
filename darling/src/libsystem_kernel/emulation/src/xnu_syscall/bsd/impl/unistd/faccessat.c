@@ -16,13 +16,16 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 	int ret;
 
 	struct vchroot_expand_args vc;
-	int linux_flags;
+	int linux_flags = 0;
+
+	if (flag & ~(BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_EACCESS))
+		return -EINVAL;
 
 	// XNU reports a bad path pointer as EFAULT (Darwin's libsystem calls access(NULL, 0))
 	if (filename == 0)
 		return -EFAULT;
 
-	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags = (flag & BSD_AT_SYMLINK_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, filename);
@@ -31,11 +34,16 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
-	linux_flags = atflags_bsd_to_linux(flag);
-	if (linux_flags == LINUX_AT_INVALID)
-		return -EINVAL;
+	if (flag & BSD_AT_SYMLINK_NOFOLLOW)
+		linux_flags |= LINUX_AT_SYMLINK_NOFOLLOW;
+	if (flag & BSD_AT_EACCESS)
+		linux_flags |= LINUX_AT_EACCESS;
 
-	ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode, linux_flags);
+	// The original Linux faccessat accepts three arguments and ignores flags.
+	if (linux_flags)
+		ret = LINUX_SYSCALL(__NR_faccessat2, vc.dfd, vc.path, amode, linux_flags);
+	else
+		ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);

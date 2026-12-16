@@ -38,7 +38,7 @@
 #define WQOPS_THREAD_RETURN              0x004 /* parks the thread back into the kernel */
 #define WQOPS_QUEUE_NEWSPISUPP           0x010 /* this is to check for newer SPI support */
 #define WQOPS_QUEUE_REQTHREADS           0x020 /* request number of threads of a prio */
-#define WQOPS_QUEUE_REQTHREADS2          0x030 /* request a number of threads in a given priority bucket */
+#define WQOPS_QUEUE_REQTHREADS2          0x030 /* request a cooperative worker */
 #define WQOPS_THREAD_KEVENT_RETURN       0x040 /* parks the thread after delivering the passed kevent array */
 #define WQOPS_SET_EVENT_MANAGER_PRIORITY 0x080 /* max() in the provided priority in the the priority of the event manager */
 #define WQOPS_THREAD_WORKLOOP_RETURN     0x100 /* parks the thread after delivering the passed kevent array */
@@ -58,6 +58,7 @@
 #define WQ_FLAG_THREAD_TSD_BASE_SET             0x00200000  /* tsd base has already been set */
 #define WQ_FLAG_THREAD_WORKLOOP                 0x00400000  /* workloop thread */
 #define WQ_FLAG_THREAD_OUTSIDEQOS               0x00800000  /* thread qos changes should not be sent to kernel */
+#define WQ_FLAG_THREAD_COOPERATIVE              0x01000000  /* service the cooperative pool */
 
 #define WQ_KEVENT_LIST_LEN  16 // WORKQ_KEVENT_EVENT_BUFFER_LEN
 #define WQ_KEVENT_DATA_SIZE (32 * 1024)

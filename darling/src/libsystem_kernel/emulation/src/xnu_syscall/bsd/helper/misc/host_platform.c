@@ -28,39 +28,28 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
-// Values from the ELF specification and the Linux auxiliary vector (auxv(3)).
-#define AT_NULL_ 0
-#define AT_PHDR_ 3
-#define AT_PHENT_ 4
-#define AT_PHNUM_ 5
-#define PT_INTERP_ 3
-#define PT_PHDR_ 6
+enum {
+	ELFCLASS32_ = 1,
+	ELFCLASS64_ = 2,
+	ELFDATA2LSB_ = 1,
+	ELFDATA2MSB_ = 2,
+	PT_INTERP_ = 3,
+};
 
-#if defined(__LP64__)
-struct elf_phdr_min {
-	uint32_t p_type;
-	uint32_t p_flags;
-	uint64_t p_offset;
-	uint64_t p_vaddr;
-	uint64_t p_paddr;
-	uint64_t p_filesz;
-	uint64_t p_memsz;
-	uint64_t p_align;
-};
-typedef uint64_t auxv_word;
-#else
-struct elf_phdr_min {
-	uint32_t p_type;
-	uint32_t p_offset;
-	uint32_t p_vaddr;
-	uint32_t p_paddr;
-	uint32_t p_filesz;
-	uint32_t p_memsz;
-	uint32_t p_flags;
-	uint32_t p_align;
-};
-typedef uint32_t auxv_word;
-#endif
+static uint64_t elf_uint(const unsigned char* field, size_t width, bool little_endian)
+{
+	uint64_t value = 0;
+	for (size_t i = 0; i < width; ++i)
+		value = (value << 8) | field[little_endian ? width - 1 - i : i];
+	return value;
+}
+
+static bool read_elf(int fd, void* data, size_t size, uint64_t offset)
+{
+	if (offset > INT64_MAX)
+		return false;
+	return LINUX_SYSCALL(__NR_pread64, fd, data, size, LL_ARG(offset)) == (long)size;
+}
 
 // Android's dynamic loader is /system/bin/linker (32-bit) or linker64, with
 // sanitizer variants named linker_asan and so on; glibc's is ld-linux*.so*
@@ -83,57 +72,55 @@ static bool is_bionic_linker_path(const char* path, size_t max)
 	return true;
 }
 
+static bool elf_uses_bionic(int fd)
+{
+	unsigned char header[64];
+	if (!read_elf(fd, header, sizeof(header), 0) ||
+			header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' || header[3] != 'F')
+		return false;
+
+	const unsigned char elf_class = header[4];
+	const unsigned char elf_data = header[5];
+	if ((elf_class != ELFCLASS32_ && elf_class != ELFCLASS64_) ||
+			(elf_data != ELFDATA2LSB_ && elf_data != ELFDATA2MSB_))
+		return false;
+
+	const bool wide = elf_class == ELFCLASS64_;
+	const bool little_endian = elf_data == ELFDATA2LSB_;
+	const size_t word_size = wide ? 8 : 4;
+	const uint64_t phoff = elf_uint(header + (wide ? 32 : 28), word_size, little_endian);
+	const uint64_t phentsize = elf_uint(header + (wide ? 54 : 42), 2, little_endian);
+	const uint64_t phnum = elf_uint(header + (wide ? 56 : 44), 2, little_endian);
+	unsigned char entry[56];
+	if (phentsize != (wide ? 56 : 32) || phoff > INT64_MAX - phnum * phentsize)
+		return false;
+
+	for (uint64_t i = 0; i < phnum; ++i) {
+		if (!read_elf(fd, entry, phentsize, phoff + i * phentsize))
+			return false;
+		if (elf_uint(entry, 4, little_endian) != PT_INTERP_)
+			continue;
+
+		const uint64_t offset = elf_uint(entry + (wide ? 8 : 4), word_size, little_endian);
+		const uint64_t size = elf_uint(entry + (wide ? 32 : 16), word_size, little_endian);
+		char path[4096];
+		return size && size <= sizeof(path) && read_elf(fd, path, size, offset) &&
+			is_bionic_linker_path(path, size);
+	}
+	return false;
+}
+
 static bool detect_android(void)
 {
-	auxv_word phdr = 0, phent = 0, phnum = 0;
-	auxv_word pair[2];
-	bool found = false;
-
-	int fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, "/proc/self/auxv", LINUX_O_RDONLY | LINUX_O_CLOEXEC, 0);
+	// auxv's AT_PHDR points into the host loader's address space, which an
+	// emulated guest cannot read. Read the host executable's ELF metadata
+	// through the same file interface for native and emulated guests.
+	int fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, "/proc/self/exe", LINUX_O_RDONLY | LINUX_O_CLOEXEC, 0);
 	if (fd < 0)
 		return false;
 
-	while (LINUX_SYSCALL(__NR_read, fd, pair, sizeof(pair)) == (long) sizeof(pair) && pair[0] != AT_NULL_)
-	{
-		if (pair[0] == AT_PHDR_)
-			phdr = pair[1];
-		else if (pair[0] == AT_PHENT_)
-			phent = pair[1];
-		else if (pair[0] == AT_PHNUM_)
-			phnum = pair[1];
-	}
+	const bool found = elf_uses_bionic(fd);
 	LINUX_SYSCALL(__NR_close, fd);
-
-	if (phdr == 0 || phent != sizeof(struct elf_phdr_min) || phnum == 0)
-		return false;
-
-	// The kernel maps the executable's program headers at phdr and the auxv
-	// values are those of this very process, so the table and the interpreter
-	// path it names are valid memory. The load bias is the difference between
-	// where the PT_PHDR entry says the table is and where it is.
-	const struct elf_phdr_min* table = (const struct elf_phdr_min*) (uintptr_t) phdr;
-	uintptr_t bias = 0;
-	bool have_bias = false;
-	for (auxv_word i = 0; i < phnum; i++)
-	{
-		if (table[i].p_type == PT_PHDR_)
-		{
-			bias = (uintptr_t) phdr - (uintptr_t) table[i].p_vaddr;
-			have_bias = true;
-			break;
-		}
-	}
-	if (!have_bias)
-		return false;
-
-	for (auxv_word i = 0; i < phnum; i++)
-	{
-		if (table[i].p_type == PT_INTERP_ && table[i].p_filesz > 0 && table[i].p_filesz <= 4096)
-		{
-			found = is_bionic_linker_path((const char*) (bias + (uintptr_t) table[i].p_vaddr), (size_t) table[i].p_filesz);
-			break;
-		}
-	}
 	return found;
 }
 

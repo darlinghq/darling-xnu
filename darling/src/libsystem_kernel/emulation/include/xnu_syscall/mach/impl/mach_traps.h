@@ -16,6 +16,17 @@ mach_port_name_t thread_self_trap_impl(void);
 
 kern_return_t mach_generate_activity_id_impl(mach_port_name_t task, int i, uint64_t* id);
 mach_msg_return_t mach_msg_overwrite_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout, mach_port_name_t notify, mach_msg_header_t *rcv_msg, mach_msg_size_t rcv_limit);
+struct darling_mach_msg_auxiliary {
+	void *send;
+	void *receive;
+	mach_msg_size_t send_size;
+	mach_msg_size_t receive_size;
+	boolean_t receive_vector;
+};
+mach_msg_return_t mach_msg_overwrite_aux_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option,
+	mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name,
+	mach_msg_timeout_t timeout, mach_port_name_t notify, mach_msg_header_t *rcv_msg,
+	const struct darling_mach_msg_auxiliary *auxiliary);
 mach_msg_return_t mach_msg_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout, mach_port_name_t notify);
 mach_port_name_t mach_reply_port_impl(void);
 
@@ -60,6 +71,11 @@ kern_return_t pid_for_task_impl(mach_port_name_t t, int *x);
 kern_return_t task_for_pid_impl(mach_port_name_t target_tport, int pid, mach_port_name_t *t);
 kern_return_t task_name_for_pid_impl(mach_port_name_t target_tport, int pid, mach_port_name_t *tn);
 mach_port_name_t task_self_trap_impl(void);
+
+kern_return_t host_create_mach_voucher_trap_impl(mach_port_name_t host, mach_voucher_attr_raw_recipe_array_t recipes,
+	int recipes_size, mach_port_name_t *voucher);
+kern_return_t mach_voucher_extract_attr_recipe_trap_impl(mach_port_name_t voucher, mach_voucher_attr_key_t key,
+	mach_voucher_attr_raw_recipe_t recipe, mach_msg_type_number_t *recipe_size);
 
 kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time);
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time);

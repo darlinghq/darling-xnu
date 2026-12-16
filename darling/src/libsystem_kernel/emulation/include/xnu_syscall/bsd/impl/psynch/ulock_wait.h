@@ -17,6 +17,10 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 #define XNU_ULF_WAIT_CANCEL_POINT			0x00020000
 #define XNU_ULF_NO_ERRNO					0x01000000
 
+// The timeout of __ulock_wait2 is a delta in nanoseconds; with this flag it is
+// instead an absolute deadline in mach_absolute_time units (see sys/ulock.h).
+#define XNU_ULF_DEADLINE					0x02000000
+
 // Classification of the operation codes shared by wait and wake.
 // The *_SHARED operations work on memory shared between processes; the 64-bit ones
 // (COMPARE_AND_WAIT64*) compare the whole 64-bit word at the address.

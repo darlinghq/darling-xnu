@@ -77,6 +77,48 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 	return sys_openat_common(fd, filename, flags, mode, false);
 }
 
+static int host_file_stat(int fd, struct linux_stat* status)
+{
+#ifdef __NR_fstat64
+	return LINUX_SYSCALL(__NR_fstat64, fd, status);
+#else
+	return LINUX_SYSCALL(__NR_fstat, fd, status);
+#endif
+}
+
+long sys_openat_dprotected_np(int fd, const char* path, int flags, int protection_class,
+                              int dpflags, int mode, int authfd)
+{
+	if (!(dpflags & O_DP_AUTHENTICATE)) {
+		return sys_openat_nocancel(fd, path, flags, mode);
+	}
+	if ((flags & (O_CREAT | O_TRUNC)) || (flags & O_ACCMODE) != O_RDONLY) {
+		return -EINVAL;
+	}
+	struct linux_stat reference;
+	if (authfd != AUTH_OPEN_NOAUTHFD && host_file_stat(authfd, &reference) < 0) {
+		return -EBADF;
+	}
+
+	int file = sys_openat_nocancel(fd, path, flags, 0);
+	if (file < 0) {
+		return file;
+	}
+	struct linux_stat opened;
+	int result = host_file_stat(file, &opened);
+	if (result < 0) {
+		result = errno_linux_to_bsd(result);
+	} else if (authfd != AUTH_OPEN_NOAUTHFD && opened.st_dev != reference.st_dev) {
+		result = -EAUTH;
+	}
+	if (result < 0) {
+		LINUX_SYSCALL(__NR_close, file);
+		return result;
+	}
+	// Keep ordinary read-only opens working without a filesystem integrity backend.
+	return file;
+}
+
 long sys_openat_common(int fd, const char* filename, int flags, unsigned int mode, bool cancelable)
 {
 	int ret, linux_flags;

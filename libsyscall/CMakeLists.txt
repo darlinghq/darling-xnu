@@ -64,17 +64,19 @@ set(syscall_mig_sources_ppc "")
 set(syscall_mig_headers "")
 set(syscall_mig_internal_headers "")
 
+# These stubs are used by libdispatch while it initializes voucher support.
+# Like Apple's libsyscall build, generate them without voucher adoption hooks.
 add_definitions(-DLIBSYSCALL_INTERFACE=1)
 set(MIG_USER_HEADER_SUFFIX ".h")
 set(MIG_USER_SOURCE_SUFFIX "_unused_user.c")
 set(MIG_SERVER_HEADER_SUFFIX "_unused_server.h")
 set(MIG_SERVER_SOURCE_SUFFIX "_unused_server.c")
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
-	mig("${MIG_FILENAME}.defs")
+	mig("${MIG_FILENAME}.defs" -novouchers)
 	list(APPEND syscall_mig_headers "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}.h")
 endforeach()
 
-mig(mach/servers/netname.defs)
+mig(mach/servers/netname.defs -novouchers)
 list(APPEND syscall_mig_headers "${CMAKE_CURRENT_BINARY_DIR}/mach/servers/netname.h")
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/${DARLING_SDK_RELATIVE_PATH}/usr/include/servers")
@@ -95,7 +97,7 @@ set(MIG_SERVER_SOURCE_SUFFIX)
 set(MIG_XTRACE_SUFFIX "_unused_xtrace1.c")
 set(MIG_NO_XTRACE)
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
-	mig("${MIG_FILENAME}.defs")
+	mig("${MIG_FILENAME}.defs" -novouchers)
 
 	list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-i386-User.c")
 	list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-x86_64-User.c")
@@ -136,7 +138,7 @@ set(MIG_SERVER_HEADER_SUFFIX "_unused_internal_server.h")
 set(MIG_SERVER_SOURCE_SUFFIX "_unused_internal_server.c")
 set(MIG_XTRACE_SUFFIX "_unused_xtrace2.c")
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS_INTERNAL)
-	mig("${MIG_FILENAME}.defs")
+	mig("${MIG_FILENAME}.defs" -novouchers)
 	set(MIG_INTERNAL_SELECTOR "")
 	set(MIG_INTERNAL_CONDITION "if")
 	foreach(MIG_ARCH IN LISTS MIG_INTERNAL_ARCHS)
@@ -248,6 +250,9 @@ set(syscall_sources
 	wrappers/setpriority.c
 	wrappers/sfi.c
 	# wrappers/sigsuspend-base.c
+	wrappers/skywalk/channel_attributes.c
+	wrappers/skywalk/channel_ring.c
+	wrappers/skywalk/os_channel.c
 	wrappers/stackshot.c
 	wrappers/statfs_ext.c
 	wrappers/system-version-compat.c
@@ -258,6 +263,7 @@ set(syscall_sources
 	wrappers/unlink.c
 	wrappers/utimensat.c
 	wrappers/varargs_wrappers.S
+	wrappers/voucher_mach_msg.c
 	wrappers/work_interval.c
 
 	# wrappers/cancelable/fcntl-base.c
@@ -571,6 +577,7 @@ set(syscall_sources
 	bsdsyscalls/___openat.S
 	bsdsyscalls/_openbyid_np.S
 	bsdsyscalls/___open_dprotected_np.S
+	bsdsyscalls/___openat_dprotected_np.S
 	bsdsyscalls/___open_extended.S
 	bsdsyscalls/___open_nocancel.S
 	bsdsyscalls/___open.S
@@ -771,7 +778,7 @@ set(syscall_sources
 # ppc version yet), and is compiled with GCC, so the flags are handed up as options.
 if (DARLING_PPC)
 	set(libsyscall_ppc_sources ${syscall_sources})
-	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/legacy/select\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
 	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
 	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
 	list(REMOVE_ITEM libsyscall_ppc_sources

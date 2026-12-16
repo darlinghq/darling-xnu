@@ -139,6 +139,16 @@
 #define OS_ASSUME_NONNULL_END
 #endif
 
+/*
+ * OS_ASSUME_PTR_ABI_SINGLE_BEGIN and OS_ASSUME_PTR_ABI_SINGLE_END bracket a
+ * part of a header in which a pointer without a bounds annotation is __single
+ * under -fbounds-safety. Without bounds safety they expand to nothing.
+ */
+#ifndef OS_ASSUME_PTR_ABI_SINGLE_BEGIN
+#define OS_ASSUME_PTR_ABI_SINGLE_BEGIN __ptrcheck_abi_assume_single()
+#define OS_ASSUME_PTR_ABI_SINGLE_END   __ptrcheck_abi_assume_unsafe_indexable()
+#endif
+
 #if __has_builtin(__builtin_assume)
 #define OS_COMPILER_CAN_ASSUME(expr) __builtin_assume(expr)
 #else

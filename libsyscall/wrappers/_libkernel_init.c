@@ -77,12 +77,26 @@ _libkernel_functions_t _libkernel_functions;
 
 
 #ifdef DARLING
+__attribute__((visibility("hidden")))
+_darling_libkernel_functions_t _darling_libkernel_functions;
+
+void
+__darling_libkernel_init(_libkernel_functions_t fns,
+    _darling_libkernel_functions_t darling_fns, const char *envp[],
+    const char *apple[], const struct ProgramVars *vars)
+{
+	_darling_libkernel_functions = darling_fns;
+	__libkernel_init(fns, envp, apple, vars);
+}
+
 // reads the kill switch of in-process psynch (emulation/.../psynch/psynch_inproc.c)
 extern void psynch_inproc_init(const char* envp[]);
 // reads the kill switch of in-process Mach messaging (emulation/.../mach/impl/mach_sq.c)
 extern void mach_sq_init(const char* envp[]);
 // how long a thread looks for darlingserver's reply before it sleeps (emulation/.../resources/dserver-rpc-defs.c)
 extern void dserver_rpc_spin_init(const char* envp[]);
+// reads the switch of the arm64 instruction emulation (emulation/.../signal/arm64_insn_emu.c)
+extern void arm64_insn_emu_init(const char* envp[]);
 #endif
 
 void
@@ -102,6 +116,7 @@ __libkernel_init(_libkernel_functions_t fns,
 	psynch_inproc_init(envp);
 	mach_sq_init(envp);
 	dserver_rpc_spin_init(envp);
+	arm64_insn_emu_init(envp);
 #else
 	mach_init();
 #endif

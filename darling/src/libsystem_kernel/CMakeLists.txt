@@ -37,6 +37,11 @@ add_definitions(-DPRIVATE=1)
 
 add_subdirectory(libsyscall)
 
+# The ppc slice has the pre-UNIX03 select (the plain _select symbol that programs built for Mac OS X 10.2 bind), compiled
+# as the other slices do: without the extensions that name the select$DARWIN_EXTSN variant
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/wrappers/legacy/select.c PROPERTIES
+	PPC_COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")
+
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libsystem_kernel.dylib")
 add_circular(system_kernel FAT PPC PPC_STRICT
 	PPC_SIBLINGS system_c system_malloc system_pthread platform system_dyld compiler_rt
