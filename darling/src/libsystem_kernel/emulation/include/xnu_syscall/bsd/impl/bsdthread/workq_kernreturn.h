@@ -28,10 +28,10 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio);
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 void workq_enqueue_workloop(struct wq_kevent_data* delivery, int priority);
 struct wq_kevent_data* workq_current_delivery(void);
-void workloop_postfork_child(struct wq_kevent_data* current_delivery);
+void workloop_postfork_child(struct wq_kevent_data* current_delivery, int forker_tid);
 #endif
 
-void workq_postfork_child(void);
+void workq_postfork_child(int forker_tid);
 
 int sem_down(int* sem, int timeout);
 void sem_up(int* sem);
