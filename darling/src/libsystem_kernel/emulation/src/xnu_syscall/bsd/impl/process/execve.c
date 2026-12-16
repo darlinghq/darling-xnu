@@ -186,7 +186,7 @@ static int relocate_exec_pipe_descriptor(int* descriptor)
 }
 
 long sys_execve_with_spawn_options(const char* fname, const char** argvp, const char** envp,
-		const bool* materialize, uint64_t ports_ticket)
+		const bool* materialize, uint64_t ports_ticket, const void* requirement, size_t requirement_size)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -244,6 +244,13 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		uint32_t head_magic = *(uint32_t*)shebang;
 		is_macho = head_magic == MH_MAGIC || head_magic == MH_CIGAM || head_magic == MH_MAGIC_64 || head_magic == MH_CIGAM_64 || head_magic == FAT_MAGIC || head_magic == FAT_CIGAM ||
 			head_magic == FAT_MAGIC_64 || head_magic == FAT_CIGAM_64;
+	}
+
+	// A launch requirement is evaluated against the Mach-O image that is about to run, before an
+	// interpreter or a host executable is chosen. Anything else cannot satisfy it.
+	if (requirement_size != 0 && !is_macho) {
+		LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL(__NR_getpid), 9 /* Linux SIGKILL */);
+		return -EPERM;
 	}
 
 	// DARLING EXTENSION (not macOS behaviour): a classic Mac OS application (a PEF container, or a file whose
@@ -498,11 +505,11 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		close_internal(dserver_execve_pipe[1]);
 		return -ENOTSUP;
 	}
-	bool checkout_with_options = managed && (materialize || ports_ticket);
+	bool checkout_with_options = managed && (materialize || ports_ticket || requirement_size);
 	uint64_t exec_generation = 0;
 	if (checkout_with_options)
 		ret = dserver_rpc_spawn_exec_checkout(dserver_execve_pipe[0],
-			materialize ? *materialize : -1, ports_ticket, &exec_generation);
+			materialize ? *materialize : -1, ports_ticket, (void*) requirement, requirement_size, &exec_generation);
 	else
 		ret = dserver_rpc_checkout(dserver_execve_pipe[0], managed);
 	if (ret < 0) {
@@ -572,5 +579,5 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 
 long sys_execve(const char* fname, const char** argvp, const char** envp)
 {
-	return sys_execve_with_spawn_options(fname, argvp, envp, NULL, 0);
+	return sys_execve_with_spawn_options(fname, argvp, envp, NULL, 0, NULL, 0);
 }

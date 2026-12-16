@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/spawn.h>
+#include <darlingserver/launch-requirement.h>
 #include <mach/mach_param.h>
 #include <mach/task_special_ports.h>
 #include <sys/fcntl.h>
@@ -203,6 +204,28 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 			return -EINVAL;
 		materialize_dataless = policy == IOPOL_MATERIALIZE_DATALESS_FILES_ON;
 		dataless_policy = &materialize_dataless;
+	}
+
+	const void* requirement = NULL;
+	size_t requirement_size = 0;
+	if (desc && desc->mac_extensions) {
+		const char name[] = DSERVER_LAUNCH_REQUIREMENT_POLICY;
+		const size_t header_size = offsetof(struct _posix_spawn_mac_policy_extensions, psmx_extensions);
+		if (desc->mac_extensions_size < header_size)
+			return -EINVAL;
+		int count = desc->mac_extensions->psmx_count;
+		if (count < 0 || (size_t)count > (desc->mac_extensions_size - header_size) / sizeof(_ps_mac_policy_extension_t))
+			return -EINVAL;
+		for (int i = 0; i < count; ++i) {
+			const _ps_mac_policy_extension_t* extension = &desc->mac_extensions->psmx_extensions[i];
+			if (__builtin_memcmp(extension->policyname, name, sizeof(name)) != 0)
+				continue;
+			if (requirement || !extension->datap || extension->datalen < 2 ||
+					extension->datalen > DSERVER_LAUNCH_REQUIREMENT_MAX)
+				return -EINVAL;
+			requirement = extension->datap;
+			requirement_size = (size_t)extension->datalen;
+		}
 	}
 
 	size_t act_count = (desc && desc->file_actions) ? desc->file_actions->psfa_act_count : 0;
@@ -609,7 +632,7 @@ no_fork:
 		}
 
 		ret = sys_execve_with_spawn_options(path, (const char**)argvp, (const char**)envp,
-			dataless_policy, replace ? ports_ticket : 0);
+			dataless_policy, replace ? ports_ticket : 0, requirement, requirement_size);
 fail:
 		if (replace)
 		{

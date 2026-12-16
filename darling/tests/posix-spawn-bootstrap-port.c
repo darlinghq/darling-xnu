@@ -92,9 +92,11 @@ int main(int argc, char **argv)
 	alarm(15);
 	mach_port_t original = MACH_PORT_NULL;
 	mach_port_t parent = allocate_port(1);
-	mach_port_t alternate = allocate_port(1);
+	mach_port_t alternate = MACH_PORT_NULL;
+	mach_port_options_t options = { .flags = MPO_INSERT_SEND_RIGHT | MPO_IMMOVABLE_RECEIVE };
 	mach_port_t receive_only = allocate_port(0);
-	if (parent == MACH_PORT_NULL || alternate == MACH_PORT_NULL || receive_only == MACH_PORT_NULL ||
+	if (parent == MACH_PORT_NULL || receive_only == MACH_PORT_NULL ||
+		mach_port_construct(mach_task_self(), &options, 0, &alternate) != KERN_SUCCESS ||
 		task_get_bootstrap_port(mach_task_self(), &original) != KERN_SUCCESS ||
 		task_set_bootstrap_port(mach_task_self(), parent) != KERN_SUCCESS) {
 		fprintf(stderr, "Could not set up private bootstrap ports for the test\n");
