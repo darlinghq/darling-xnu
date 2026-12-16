@@ -261,7 +261,14 @@ __options_decl(stackshot_flags_t, uint64_t, {
 	STACKSHOT_ASID                             = 0x10000000,
 	STACKSHOT_PAGE_TABLES                      = 0x20000000,
 	STACKSHOT_DISABLE_LATENCY_INFO             = 0x40000000,
-});
+	STACKSHOT_SAVE_DYLD_COMPACTINFO            = 0x80000000,
+	STACKSHOT_INCLUDE_DRIVER_THREADS_IN_KERNEL = 0x100000000,
+	/* Include all Exclaves address space layouts, instead of just on-core ones (default) */
+	STACKSHOT_EXCLAVES                         = 0x200000000,
+	/* Skip Exclaves stack collection */
+	STACKSHOT_SKIP_EXCLAVES                    = 0x400000000,
+	STACKSHOT_MTEINFO                          = 0x800000000,
+}); // Note: Add any new flags to kcdata.py (stackshot_in_flags)
 
 __options_decl(microstackshot_flags_t, uint32_t, {
 	STACKSHOT_GET_MICROSTACKSHOT               = 0x10,
