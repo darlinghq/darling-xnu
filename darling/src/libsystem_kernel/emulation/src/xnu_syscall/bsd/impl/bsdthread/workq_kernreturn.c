@@ -75,7 +75,6 @@
  * right one even with several deliveries in flight).
  */
 #define WQ_MAX_CONSTRAINED	64
-#define WQ_MAX_THREADS		512
 
 // Idle workers exit after this many seconds without work.
 #define WQ_PARK_TIMEOUT		15
@@ -331,7 +330,9 @@ void workq_postfork_child(int forker_tid)
 	wq_kevent_head = NULL;
 	wq_kevent_tail = &wq_kevent_head;
 #ifndef __ppc__
-	workloop_postfork_child(workq_current_delivery(), forker_tid);
+	struct wq_kevent_data* current_delivery = workq_current_delivery();
+	workloop_postfork_child(current_delivery, forker_tid);
+	workq_event_postfork_child(current_delivery);
 #endif
 
 	// A worker that forked keeps running its request in the child and will
