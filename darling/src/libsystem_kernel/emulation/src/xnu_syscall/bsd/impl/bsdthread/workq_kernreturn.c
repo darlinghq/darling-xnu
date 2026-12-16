@@ -330,6 +330,9 @@ void workq_postfork_child(void)
 	memset(wq_running_cooperative, 0, sizeof(wq_running_cooperative));
 	wq_kevent_head = NULL;
 	wq_kevent_tail = &wq_kevent_head;
+#ifndef __ppc__
+	workloop_postfork_child(workq_current_delivery());
+#endif
 
 	// A worker that forked keeps running its request in the child and will
 	// return it there.
@@ -377,6 +380,18 @@ static long queue_requests(int flags, int count, struct wq_kevent_data* ev)
 	return 0;
 }
 
+#ifndef __ppc__
+void workq_enqueue_workloop(struct wq_kevent_data* delivery, int priority)
+{
+	queue_requests(extract_wq_flags(priority) | WQ_FLAG_THREAD_WORKLOOP, 1, delivery);
+}
+
+struct wq_kevent_data* workq_current_delivery(void)
+{
+	return (struct wq_kevent_data*)_pthread_getspecific_direct(__PTK_DARLING_WORKQ_KEVENT);
+}
+#endif
+
 // Completes the kevent delivery the calling worker was servicing, if any.
 static void complete_kevent(struct kevent_qos_s* keventlist, int nkevents)
 {
@@ -393,6 +408,11 @@ static void complete_kevent(struct kevent_qos_s* keventlist, int nkevents)
 	if (nkevents > 0 && keventlist != ev->events)
 		memmove(ev->events, keventlist, nkevents * sizeof(struct kevent_qos_s));
 	ev->nevents = nkevents;
+
+	if (ev->completed) {
+		ev->completed(ev);
+		return;
+	}
 
 	// The requester returns (and `ev` goes away with its stack) once this
 	// is posted; nothing may touch `ev` afterwards.
@@ -502,6 +522,10 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 	// item is only used with WQOPS_QUEUE_ADD
 	switch (options)
 	{
+		case WQOPS_THREAD_WORKLOOP_RETURN:
+			if (!((uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_WORKQ_FLAGS) & WQ_FLAG_THREAD_WORKLOOP))
+				return -EINVAL;
+			// fall through
 		case WQOPS_THREAD_KEVENT_RETURN:
 			complete_kevent((struct kevent_qos_s*) item, affinity);
 			// fall through
