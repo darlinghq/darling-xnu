@@ -3,12 +3,14 @@
 //  - tcdrain() (ioctl TIOCDRAIN) returns 0 on a terminal and fails with
 //    ENOTTY on a pipe
 //  - tcgetattr()/tcsetattr() round trip with TCSANOW, TCSADRAIN and TCSAFLUSH
+//  - tcflow() accepts all four actions and sends enabled flow characters unchanged
 //  - TIOCGETA on something that is not a terminal fails with ENOTTY and does not write to the caller's buffer
 //  - TIOCEXCL and TIOCNXCL succeed on a terminal
 //  - TIOCGWINSZ returns what TIOCSWINSZ stored
-// The expectations follow isatty(3), tcdrain(3), tcgetattr(3) and tty(4). No display is needed.
+// The expectations follow isatty(3), tcdrain(3), tcgetattr(3), tcflow(3) and tty(4). No display is needed.
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +106,37 @@ int main(void)
 	errno = 0;
 	CHECK(tcgetattr(pfd[0], &u) == -1 && errno == ENOTTY, "tcgetattr(pipe) fails with ENOTTY");
 	CHECK(memcmp(&u, &untouched, sizeof(u)) == 0, "a failed tcgetattr does not write to the caller's struct");
+
+	// tcflow
+	CHECK(tcflow(slave, TCOOFF) == 0, "tcflow(TCOOFF) returns 0");
+	CHECK(tcflow(slave, TCOON) == 0, "tcflow(TCOON) returns 0");
+	t = orig;
+	t.c_iflag |= IXOFF;
+	t.c_oflag |= OPOST | ONLCR;
+	t.c_cc[VSTOP] = '\n';
+	t.c_cc[VSTART] = 'R';
+	CHECK(tcsetattr(slave, TCSANOW, &t) == 0, "set flow characters with output processing enabled");
+	const int send_actions[] = { TCIOFF, TCION };
+	const char flow_chars[] = { '\n', 'R' };
+	struct pollfd readable = { .fd = master, .events = POLLIN };
+	for (size_t i = 0; i < sizeof(send_actions) / sizeof(send_actions[0]); ++i) {
+		CHECK(tcflow(slave, send_actions[i]) == 0, "sending a flow character returns 0");
+		CHECK(poll(&readable, 1, 1000) == 1 && read(master, buf, sizeof(buf)) == 1 && buf[0] == flow_chars[i],
+		      "flow characters bypass normal output processing");
+	}
+	t.c_cc[VSTART] = t.c_cc[VSTOP] = _POSIX_VDISABLE;
+	CHECK(tcsetattr(slave, TCSANOW, &t) == 0, "disable both flow characters");
+	CHECK(tcflow(slave, TCIOFF) == 0 && tcflow(slave, TCION) == 0, "disabled flow characters return 0");
+	CHECK(write(slave, "x", 1) == 1 && poll(&readable, 1, 1000) == 1 &&
+	      read(master, buf, sizeof(buf)) == 1 && buf[0] == 'x', "disabled flow characters emit no bytes");
+	CHECK(tcsetattr(slave, TCSANOW, &orig) == 0, "restore settings after tcflow");
+	const int flow_actions[] = { TCOOFF, TCOON, TCIOFF, TCION };
+	for (size_t i = 0; i < sizeof(flow_actions) / sizeof(flow_actions[0]); ++i) {
+		errno = 0;
+		CHECK(tcflow(pfd[1], flow_actions[i]) == -1 && errno == ENOTTY, "tcflow(pipe) fails with ENOTTY");
+		errno = 0;
+		CHECK(tcflow(-1, flow_actions[i]) == -1 && errno == EBADF, "tcflow(-1) fails with EBADF");
+	}
 
 	// exclusive use
 	CHECK(ioctl(slave, TIOCEXCL, 0) == 0, "ioctl(TIOCEXCL) on the terminal");
