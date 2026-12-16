@@ -10,6 +10,7 @@
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/common/xsym.h>
 #include <stdbool.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/link_copy.h>
@@ -52,6 +53,78 @@ static int copy_for_link(int dfd, const char* path, int dfdlink, const char* lin
 	return ret;
 }
 
+/*
+ * Path of `to` relative to the directory containing `from`; both are
+ * absolute and normalized (as vchroot_expand() returns them).
+ */
+static int relative_link_target(const char* from, const char* to, char* out, int outsize)
+{
+	int i = 0, common = 0, len = 0;
+
+	while (from[i] != '\0' && from[i] == to[i])
+	{
+		if (from[i] == '/')
+			common = i + 1;
+		i++;
+	}
+
+	for (i = common; from[i] != '\0'; i++)
+	{
+		if (from[i] != '/')
+			continue;
+		if (len + 3 >= outsize)
+			return -LINUX_ENAMETOOLONG;
+		out[len++] = '.';
+		out[len++] = '.';
+		out[len++] = '/';
+	}
+
+	for (i = common; to[i] != '\0'; i++)
+	{
+		if (len + 1 >= outsize)
+			return -LINUX_ENAMETOOLONG;
+		out[len++] = to[i];
+	}
+	out[len] = '\0';
+	return 0;
+}
+
+/*
+ * QUIRK: on FAT and exFAT volumes, which cannot hold hard links, link() makes
+ * a symbolic link (an XSym file, see xsym.c) to the existing file, so both
+ * names reach the same data.  This is a Darling extension, not macOS behaviour:
+ * macOS fails link() on these filesystems.  It lets archives with hard links
+ * (Xcode .xip payloads) extract onto such disks without copying data.
+ * Not a documented API behaviour; the XSym format itself is public (see the
+ * reference in xsym.c).  Affects only volumes whose statfs type is exFAT or
+ * MS-DOS, and only the path where the host refuses linkat() with EPERM or
+ * EOPNOTSUPP.  Test: tests/exfat-links.sh, the "hard link" checks ("hard link
+ * is created", "hard link reads the file", "writes through it reach the file",
+ * "hard link in another directory").
+ */
+static int link_as_xsym(const char* existing, const char* new_path)
+{
+	struct linux_stat st;
+	char target[XSYM_TARGET_MAX + 1];
+	int ret;
+
+#ifdef __NR_newfstatat
+	ret = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, existing, &st, LINUX_AT_SYMLINK_NOFOLLOW);
+#else
+	ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, existing, &st, LINUX_AT_SYMLINK_NOFOLLOW);
+#endif
+	if (ret < 0)
+		return ret;
+	if ((st.st_mode & 0170000) == 0040000)
+		return -LINUX_EPERM;
+
+	ret = relative_link_target(new_path, existing, target, sizeof(target));
+	if (ret < 0)
+		return ret;
+
+	return xsym_create(LINUX_AT_FDCWD, new_path, target);
+}
+
 long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag)
 {
 	int ret;
@@ -81,6 +154,12 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 		return -EINVAL;
 
 	ret = LINUX_SYSCALL(__NR_linkat, vc.dfd, vc.path, vc2.dfd, vc2.path, linux_flags);
+	if (ret == -LINUX_EPERM || ret == -LINUX_EOPNOTSUPP)
+	{
+		int xret = link_as_xsym(vc.path, vc2.path);
+		if (xret != -LINUX_EOPNOTSUPP)
+			ret = xret;
+	}
 	/* QUIRK: on Android a hard link the host's SELinux policy refuses
 	 * (EACCES/EPERM, for an application's own data) becomes a copy of the
 	 * regular file: both names then have the same contents, which is what

@@ -7,6 +7,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/common/xsym.h>
 
 #define LINUX_SEEK_SET 0
 #define LINUX_SEEK_CUR 1
@@ -20,6 +21,24 @@ extern int strcmp(const char* str1, const char* str2);
 #endif
 
 #define ALIGN(x, alignment) (((x) + (alignment - 1)) & ~(alignment - 1))
+
+#define LINUX_DT_UNKNOWN 0
+#define LINUX_DT_REG 8
+
+/*
+ * On FAT and exFAT a regular file may be a symbolic link stored as an XSym
+ * file (see xsym.c), so its type cannot be told from the directory entry.
+ * Report DT_UNKNOWN there; callers then lstat() it.  dir_kind caches the
+ * filesystem check: 0 unknown, 1 XSym filesystem, -1 other.
+ */
+static unsigned char entry_type(int fd, unsigned char d_type, int* dir_kind)
+{
+	if (d_type != LINUX_DT_REG)
+		return d_type;
+	if (*dir_kind == 0)
+		*dir_kind = xsym_fd_on_xsym_fs(fd) ? 1 : -1;
+	return (*dir_kind > 0) ? LINUX_DT_UNKNOWN : d_type;
+}
 
 static inline void round_to_4(unsigned short* reclen)
 {
@@ -80,7 +99,7 @@ static long getdirentries_unread(int fd, int opos, long long resume, long long s
 
 long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
 {
-	int ret, bpos = 0, opos = 0;
+	int ret, bpos = 0, opos = 0, dir_kind = 0;
 	long long start = -1, resume = 0;
 
 	// bounded, so this doesn't blow up the stack
@@ -116,7 +135,7 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
 			break;
 
 		bsd->d_ino = l64->d_ino;
-		bsd->d_type = l64->d_type;
+		bsd->d_type = entry_type(fd, l64->d_type, &dir_kind);
 		strcpy(bsd->d_name, l64->d_name);
 
 		bsd->d_reclen = sizeof(struct bsd_dirent) + slen + 1;
@@ -139,7 +158,7 @@ struct dirent64 __DARWIN_STRUCT_DIRENTRY;
 
 long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 {
-	int ret, bpos = 0, opos = 0;
+	int ret, bpos = 0, opos = 0, dir_kind = 0;
 	long long start = -1, resume = 0;
 
 	// bounded, so this doesn't blow up the stack
@@ -177,7 +196,7 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 			break;
 
 		bsd->d_ino = l64->d_ino;
-		bsd->d_type = l64->d_type;
+		bsd->d_type = entry_type(fd, l64->d_type, &dir_kind);
 		bsd->d_namlen = slen;
 		bsd->d_seekoff = 0;
 		bsd->d_reclen = reclen;
