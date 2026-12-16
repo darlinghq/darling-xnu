@@ -24,6 +24,7 @@
 
 #include <darlingserver/rpc.h>
 #include <darlingserver/rpc-supplement.h>
+#include <darling/emulation/linux_premigration/resources/dserver-rpc-ring.h>
 
 #define UNIMPLEMENTED_TRAP() { char msg[] = "Called unimplemented Mach trap: "; write(2, msg, sizeof(msg)-1); write(2, __FUNCTION__, sizeof(__FUNCTION__)-1); write(2, "\n", 1); }
 
@@ -39,7 +40,8 @@ mach_port_name_t mach_reply_port_impl(void)
 mach_port_name_t thread_self_trap_impl(void)
 {
 	unsigned int port_name;
-	if (dserver_rpc_thread_self_trap(&port_name) != 0) {
+	if (!dserver_ring_get_port(dserver_callnum_thread_self_trap, &port_name) &&
+		dserver_rpc_thread_self_trap(&port_name) != 0) {
 		port_name = MACH_PORT_NULL;
 	}
 	return port_name;
@@ -48,7 +50,8 @@ mach_port_name_t thread_self_trap_impl(void)
 mach_port_name_t host_self_trap_impl(void)
 {
 	unsigned int port_name;
-	if (dserver_rpc_host_self_trap(&port_name) != 0) {
+	if (!dserver_ring_get_port(dserver_callnum_host_self_trap, &port_name) &&
+		dserver_rpc_host_self_trap(&port_name) != 0) {
 		port_name = MACH_PORT_NULL;
 	}
 	return port_name;
@@ -491,6 +494,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 
 	ret = mprotect((void*)address, size, prot);
 	if (ret == -1) {
+		const int error = errno;
 		if (copy) {
 			/* restore each subrange's original cap, so a failed COPY leaves
 			 * the table exactly as it was */
@@ -499,7 +503,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 			else
 				__darling_maxprot_record(address, size, saved_max);
 		}
-		return KERN_FAILURE;
+		return error == EACCES ? KERN_PROTECTION_FAILURE : KERN_FAILURE;
 	}
 
 	return KERN_SUCCESS;

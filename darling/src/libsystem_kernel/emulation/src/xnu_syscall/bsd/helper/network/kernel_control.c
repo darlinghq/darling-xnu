@@ -148,6 +148,31 @@ int kernel_control_getsockopt(int fd, int option, void *value, int *length)
         return status;
     if (!unit)
         return -EINVAL;
+    if (option == UTUN_OPT_ENABLE_CHANNEL || option == UTUN_OPT_GET_CHANNEL_UUID) {
+        uint64_t id[2];
+        if (!length)
+            return -EFAULT;
+        if (option == UTUN_OPT_ENABLE_CHANNEL && *length != sizeof(int))
+            return -EMSGSIZE;
+        status = errno_linux_to_bsd(dserver_rpc_kernel_control_channel_id(fd, &id[0], &id[1]));
+        if (option == UTUN_OPT_ENABLE_CHANNEL) {
+            if (status < 0 && status != -ENXIO)
+                return status;
+            if (!value)
+                return -EFAULT;
+            int enabled = status == 0;
+            memcpy(value, &enabled, sizeof enabled);
+        } else {
+            if (status < 0)
+                return status;
+            if (*length != sizeof id)
+                return -EMSGSIZE;
+            if (!value)
+                return -EFAULT;
+            memcpy(value, id, sizeof id);
+        }
+        return 0;
+    }
     if (option != UTUN_OPT_IFNAME)
         return -ENOPROTOOPT;
     if (!value || !length)
@@ -160,4 +185,43 @@ int kernel_control_getsockopt(int fd, int option, void *value, int *length)
     memcpy(value, name, required);
     *length = required;
     return 0;
+}
+
+int kernel_control_setsockopt(int fd, int option, const void *value, int length)
+{
+    uint32_t unit;
+    int status = kernel_control_query(fd, &unit);
+    if (status < 0)
+        return status;
+    if (!unit)
+        return -EINVAL;
+    if (option != UTUN_OPT_ENABLE_CHANNEL)
+        return -ENOPROTOOPT;
+    if (length != sizeof(int))
+        return -EMSGSIZE;
+    if (!value)
+        return -EFAULT;
+    int enabled;
+    memcpy(&enabled, value, sizeof enabled);
+    return errno_linux_to_bsd(dserver_rpc_kernel_control_set_channel(fd, enabled != 0));
+}
+
+__attribute__((visibility("hidden")))
+int darling_skywalk_open(const unsigned char id[16], uint32_t port)
+{
+    uint64_t parts[2];
+    memcpy(parts, id, sizeof parts);
+    int fd = -1;
+    int status = dserver_rpc_skywalk_open_channel(parts[0], parts[1], port, &fd);
+    if (status < 0)
+        return errno_linux_to_bsd(status);
+    fd = nofile_limit_check_new(fd);
+    if (fd < 0)
+        return fd;
+    status = sys_fcntl_nocancel(fd, F_SETFD, FD_CLOEXEC);
+    if (status < 0) {
+        LINUX_SYSCALL(__NR_close, fd);
+        return status;
+    }
+    return fd;
 }
