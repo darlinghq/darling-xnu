@@ -43,11 +43,9 @@
  * cannot be serviced yet stays pending until a worker returns.
  *
  * Limits: constrained (non-overcommit) requests are serviced by at most
- * WQ_MAX_CONSTRAINED workers at a time. Overcommit requests and kevent
- * deliveries are not held back by that limit (a serial queue or an event must
- * get a thread even if every constrained worker is blocked), only by
- * WQ_MAX_THREADS running workers overall, the value macOS reports as
- * kern.wq_max_threads.
+ * WQ_MAX_CONSTRAINED workers at a time, including constrained workloops.
+ * Overcommit requests and default workqueue event deliveries only count
+ * toward the overall WQ_MAX_THREADS limit (kern.wq_max_threads on macOS).
  * The cooperative pool tracks active workers per QoS. It admits a worker
  * when that QoS has no worker, or when the count at and above that QoS is
  * below the process's available CPU count.
@@ -169,13 +167,21 @@ static enum workq_pool pool_of(int flags)
 	return WQ_POOL_CONSTRAINED;
 }
 
+static bool uses_constrained_slot(int flags)
+{
+	if (flags & (WQ_FLAG_THREAD_OVERCOMMIT | WQ_FLAG_THREAD_COOPERATIVE))
+		return false;
+	// KEVENT selects the upcall ABI for both kinds of event delivery.
+	return !(flags & WQ_FLAG_THREAD_KEVENT) || (flags & WQ_FLAG_THREAD_WORKLOOP);
+}
+
 // Update the limits when assigning, returning, or undoing an assignment.
 static void account_worker(int flags, int change)
 {
 	wq_running += change;
 	if (flags & WQ_FLAG_THREAD_COOPERATIVE)
 		wq_running_cooperative[qos_bucket(flags)] += change;
-	else if (!(flags & (WQ_FLAG_THREAD_OVERCOMMIT | WQ_FLAG_THREAD_KEVENT)))
+	else if (uses_constrained_slot(flags))
 		wq_running_constrained += change;
 }
 
@@ -195,13 +201,19 @@ static bool take_request_locked(struct wq_assignment* out)
 	if (wq_running >= WQ_MAX_THREADS)
 		return false;
 
-	if (wq_kevent_head != NULL)
+	struct wq_kevent_data** pending = &wq_kevent_head;
+	if (wq_running_constrained >= WQ_MAX_CONSTRAINED) {
+		// A constrained workloop must not delay an eligible delivery behind it.
+		while (*pending && uses_constrained_slot((*pending)->flags))
+			pending = &(*pending)->next;
+	}
+	if (*pending != NULL)
 	{
-		struct wq_kevent_data* ev = wq_kevent_head;
+		struct wq_kevent_data* ev = *pending;
 
-		wq_kevent_head = ev->next;
-		if (wq_kevent_head == NULL)
-			wq_kevent_tail = &wq_kevent_head;
+		*pending = ev->next;
+		if (*pending == NULL)
+			wq_kevent_tail = pending;
 		ev->next = NULL;
 
 		out->flags = ev->flags;
