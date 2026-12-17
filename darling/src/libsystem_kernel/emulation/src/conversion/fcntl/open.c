@@ -18,6 +18,10 @@ int oflags_bsd_to_linux(int flags)
 		linux_flags |= LINUX_O_NONBLOCK;
 	if (flags & BSD_O_APPEND)
 		linux_flags |= LINUX_O_APPEND;
+	if (flags & BSD_O_SYNC)
+		linux_flags |= LINUX_O_SYNC;
+	else if (flags & BSD_O_DSYNC)
+		linux_flags |= LINUX_O_DSYNC;
 	if (flags & BSD_O_CREAT)
 		linux_flags |= LINUX_O_CREAT;
 	if (flags & BSD_O_TRUNC)
@@ -54,6 +58,11 @@ int oflags_linux_to_bsd(int flags)
 		bsd_flags |= BSD_O_NONBLOCK;
 	if (flags & LINUX_O_APPEND)
 		bsd_flags |= BSD_O_APPEND;
+	// Linux O_SYNC includes O_DSYNC; check the complete mask first.
+	if ((flags & LINUX_O_SYNC) == LINUX_O_SYNC)
+		bsd_flags |= BSD_O_SYNC;
+	else if (flags & LINUX_O_DSYNC)
+		bsd_flags |= BSD_O_DSYNC;
 	if (flags & LINUX_O_CREAT)
 		bsd_flags |= BSD_O_CREAT;
 	if (flags & LINUX_O_TRUNC)
