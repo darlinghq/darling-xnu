@@ -12,6 +12,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -41,9 +42,6 @@
 #ifndef MAXPATHLEN
 #	define MAXPATHLEN 1024
 #endif
-
-int oflags_bsd_to_linux(int flags);
-int oflags_linux_to_bsd(int flags);
 
 extern int sprintf(char *str, const char *format, ...);
 long sys_readlink(const char* path, char* buf, unsigned long bsize);
@@ -412,7 +410,7 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 				return -EINVAL;
 			break;
 		case F_SETFL:
-			arg = oflags_bsd_to_linux(arg);
+			arg = setfl_bsd_to_linux(arg);
 			break;
 		case F_DUPFD:
 		case F_DUPFD_CLOEXEC:
