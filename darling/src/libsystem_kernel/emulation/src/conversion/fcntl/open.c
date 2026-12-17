@@ -40,6 +40,12 @@ int oflags_bsd_to_linux(int flags)
 	return linux_flags;
 }
 
+int setfl_bsd_to_linux(int flags)
+{
+	// Linux enables O_ASYNC through fcntl, not open.
+	return oflags_bsd_to_linux(flags) | ((flags & BSD_O_ASYNC) ? LINUX_O_ASYNC : 0);
+}
+
 int oflags_linux_to_bsd(int flags)
 {
 	int bsd_flags = 0;
@@ -54,6 +60,8 @@ int oflags_linux_to_bsd(int flags)
 		bsd_flags |= BSD_O_NONBLOCK;
 	if (flags & LINUX_O_APPEND)
 		bsd_flags |= BSD_O_APPEND;
+	if (flags & LINUX_O_ASYNC)
+		bsd_flags |= BSD_O_ASYNC;
 	if (flags & LINUX_O_CREAT)
 		bsd_flags |= BSD_O_CREAT;
 	if (flags & LINUX_O_TRUNC)
