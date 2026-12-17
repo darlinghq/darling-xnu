@@ -53,7 +53,11 @@
  *
  * Every change writes a complete new file next to the old one and renames it over the old one, so a reader
  * (which reads the whole file) sees either the old or the new file. Writers of one directory take turns through
- * a lock on the directory.
+ * a lock on the directory. The resource fork is the exception, as in xnu: a write into a fork the file already
+ * has goes where the fork is (it is last, so it can grow at the end of the file) and then changes its length in
+ * the header, and a read of the fork reads only the part that is asked for. A fork that is written in pieces
+ * (an extractor appending compressed data at increasing positions) then costs what is written, where a new file
+ * per piece costs the square of the fork's size.
  *
  * What macOS does that this follows (black-box observation on macOS 26.7.3 and 10.14.4, a FAT volume, tier 2):
  * the "._" files are ordinary files in directory listings (not hidden); removing the last attribute removes the
@@ -512,6 +516,207 @@ static int ad_is_rsrc(const char* name)
 	return ad_name_eq((const u8*) name, (u32) ad_strlen(name) + 1, APPLEDOUBLE_RESOURCEFORK_NAME);
 }
 
+/*
+ * The resource fork where it is in the file
+ */
+
+struct ad_fork
+{
+	u32 off;        // where the fork starts in the file
+	u32 len;        // 0 for the placeholder of an empty fork
+	u32 len_at;     // where its length is in the header
+	int last;       // nothing follows it: it ends where the file ends
+};
+
+static long ad_pread(int fd, void* buf, unsigned long size, u64 off)
+{
+	unsigned long done = 0;
+	long r;
+
+	while (done < size)
+	{
+		r = LINUX_SYSCALL(__NR_pread64, fd, (u8*) buf + done, size - done, LL_ARG((long long) (off + done)));
+		if (r == -LINUX_EINTR)
+			continue;
+		if (r < 0)
+			return r;
+		if (r == 0)
+			break;
+		done += (unsigned long) r;
+	}
+	return (long) done;
+}
+
+static long ad_pwrite(int fd, const void* buf, unsigned long size, u64 off)
+{
+	unsigned long done = 0;
+	long r;
+
+	while (done < size)
+	{
+		r = LINUX_SYSCALL(__NR_pwrite64, fd, (const u8*) buf + done, size - done, LL_ARG((long long) (off + done)));
+		if (r == -LINUX_EINTR)
+			continue;
+		if (r <= 0)
+			return r == 0 ? -LINUX_ENOSPC : r;
+		done += (unsigned long) r;
+	}
+	return 0;
+}
+
+// The resource fork of an open sidecar, from its header and with the checks of ad_parse on the entries. 0, or -1 if
+// the file is not a valid AppleDouble file or has no resource fork entry.
+static int ad_fork_find(int fd, struct ad_fork* f)
+{
+	u8 hdr[AD_HEADER_SIZE + 15 * AD_ENTRY_SIZE], tag[sizeof(kEmptyRsrcTag)];
+	struct linux_stat st;
+	u32 n, i, j, hdr_end, off[15], len[15];
+	u64 size;
+	long r;
+	int found = -1;
+
+	if (LINUX_SYSCALL(AD_FSTAT, fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+			(u64) st.st_size > 0xffffffffull)
+		return -1;
+	size = (u64) st.st_size;
+	r = ad_pread(fd, hdr, sizeof(hdr), 0);
+	if (r < AD_HEADER_SIZE || ad_be32(hdr) != AD_MAGIC || ad_be32(hdr + 4) != AD_VERSION)
+		return -1;
+	n = ad_be16(hdr + 24);
+	hdr_end = AD_HEADER_SIZE + n * AD_ENTRY_SIZE;
+	if (n < 1 || n > 15 || (u64) r < hdr_end || size < hdr_end)
+		return -1;
+
+	for (i = 0; i < n; i++)
+	{
+		const u8* e = hdr + AD_HEADER_SIZE + i * AD_ENTRY_SIZE;
+		u32 end;
+
+		off[i] = ad_be32(e + 4);
+		len[i] = ad_be32(e + 8);
+		end = off[i] + len[i];
+		if (off[i] < hdr_end || end < off[i] || end > size)
+			return -1;
+		for (j = 0; j < i; j++)
+		{
+			if (end > off[j] && off[j] + len[j] > off[i])
+				return -1;
+		}
+		if (found < 0 && ad_be32(e) == AD_ID_RESOURCE)
+			found = (int) i;
+	}
+	if (found < 0)
+		return -1;
+
+	f->off = off[found];
+	f->len = len[found];
+	f->len_at = AD_HEADER_SIZE + (u32) found * AD_ENTRY_SIZE + 8;
+	f->last = (u64) f->off + f->len == size;
+	for (i = 0; i < n; i++)
+	{
+		if ((int) i != found && off[i] >= f->off)
+			f->last = 0;
+	}
+	// the placeholder that is written when attributes exist but the resource fork does not (see ad_parse)
+	if (f->len == AD_EMPTY_RSRC_SIZE && ad_pread(fd, tag, sizeof(tag), (u64) f->off + 16) == (long) sizeof(tag) &&
+			!__builtin_memcmp(tag, kEmptyRsrcTag, sizeof(kEmptyRsrcTag)))
+		f->len = 0;
+	return 0;
+}
+
+// Opens the sidecar of `path`. The descriptor, or a negative BSD errno (-ENOATTR if there is none).
+static long ad_open_side(int dfd, const char* path, int flags)
+{
+	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	long fd;
+
+	if (ad_names(path, side, tmp, dir) < 0)
+		return -ENOATTR;
+	fd = LINUX_SYSCALL(__NR_openat, dfd, side, flags, 0);
+	// as in ad_load: nothing stored here
+	if (fd == -LINUX_ENOENT || fd == -LINUX_ELOOP || fd == -LINUX_ENOTDIR || fd == -36 /* ENAMETOOLONG */)
+		return -ENOATTR;
+	return fd < 0 ? ad_err(fd) : fd;
+}
+
+static long ad_get_rsrc(int dfd, const char* path, void* value, unsigned long size, unsigned long pos)
+{
+	struct ad_fork f;
+	unsigned long n;
+	long fd = ad_open_side(dfd, path, AD_OPEN_RDONLY), r;
+
+	if (fd < 0)
+		return fd;
+	if (ad_fork_find((int) fd, &f) < 0 || f.len == 0)
+		r = -ENOATTR;
+	else if (value == NULL)
+		r = (long) f.len;
+	else
+	{
+		// the resource fork is read from `pos` on, as far as the buffer goes (nothing past its end)
+		n = pos >= f.len ? 0 : f.len - pos;
+		if (n > size)
+			n = size;
+		r = ad_pread((int) fd, value, n, (u64) f.off + pos);
+		if (r < 0)
+			r = ad_err(r);
+	}
+	LINUX_SYSCALL(__NR_close, (int) fd);
+	return r;
+}
+
+long appledouble_write_rsrc(int dfd, const char* path, const void* value, unsigned long size, unsigned long pos)
+{
+	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	struct ad_fork f;
+	u64 end = (u64) pos + size;
+	u8 newlen[4];
+	long dirfd, fd, r;
+
+	if (ad_names(path, side, tmp, dir) < 0)
+		return APPLEDOUBLE_REWRITE;
+
+	// after the writers that replace the file (ad_update), which take the same lock, so the descriptor is of the
+	// file that stays
+	dirfd = LINUX_SYSCALL(__NR_openat, dfd, dir, LINUX_O_RDONLY | LINUX_O_CLOEXEC | LINUX_O_DIRECTORY, 0);
+	if (dirfd >= 0)
+		LINUX_SYSCALL(__NR_flock, (int) dirfd, LOCK_EX);
+
+	// whatever keeps the file from being written where it is (no sidecar, one that is not writable), the rewrite
+	// either gets around or reports
+	fd = ad_open_side(dfd, path, LINUX_O_RDWR | LINUX_O_CLOEXEC | LINUX_O_NOFOLLOW);
+	if (fd < 0)
+	{
+		r = APPLEDOUBLE_REWRITE;
+		goto out;
+	}
+
+	if (ad_fork_find((int) fd, &f) < 0 || f.len == 0 || !f.last)
+		r = APPLEDOUBLE_REWRITE;
+	// the offsets of the file are 32 bits (ad_serialize)
+	else if ((u64) f.off + end > 0xffffffffull)
+		r = -EINVAL;
+	else
+	{
+		// the data first, then the length that covers it; beyond the old end the file grows, with a hole (zeroes)
+		// between the old end and `pos`
+		r = ad_pwrite((int) fd, value, size, (u64) f.off + pos);
+		if (r == 0 && end > f.len)
+		{
+			ad_put32(newlen, (u32) end);
+			r = ad_pwrite((int) fd, newlen, sizeof(newlen), f.len_at);
+		}
+		if (r < 0)
+			r = ad_err(r);
+	}
+	LINUX_SYSCALL(__NR_close, (int) fd);
+
+out:
+	if (dirfd >= 0)
+		LINUX_SYSCALL(__NR_close, (int) dirfd);
+	return r;
+}
+
 long appledouble_get(int dfd, const char* path, const char* name, void* value, unsigned long size, unsigned long pos)
 {
 	struct ad_image im;
@@ -519,6 +724,9 @@ long appledouble_get(int dfd, const char* path, const char* name, void* value, u
 	const u8* data = NULL;
 	unsigned long len = 0;
 	long ret = 0;
+
+	if (ad_is_rsrc(name))
+		return ad_get_rsrc(dfd, path, value, size, pos);
 
 	ret = ad_open(dfd, path, &im, &v);
 	if (ret < 0)
@@ -531,11 +739,6 @@ long appledouble_get(int dfd, const char* path, const char* name, void* value, u
 			data = v.finfo;
 			len = AD_FINFO_SIZE;
 		}
-	}
-	else if (ad_is_rsrc(name))
-	{
-		data = v.rsrc;
-		len = v.rsrc_len;
 	}
 	else if (v.canonical)
 	{
@@ -558,18 +761,8 @@ long appledouble_get(int dfd, const char* path, const char* name, void* value, u
 		ret = -ENOATTR;
 	else if (value == NULL)
 		ret = (long) len;
-	else if (!ad_is_rsrc(name) && pos != 0)
+	else if (pos != 0)
 		ret = -EINVAL;
-	else if (ad_is_rsrc(name))
-	{
-		// the resource fork is read from `pos` on, as far as the buffer goes (nothing past its end)
-		unsigned long n = pos >= len ? 0 : len - pos;
-
-		if (n > size)
-			n = size;
-		__builtin_memcpy(value, data + pos, n);
-		ret = (long) n;
-	}
 	else if (size < len)
 		ret = -ERANGE;
 	else
