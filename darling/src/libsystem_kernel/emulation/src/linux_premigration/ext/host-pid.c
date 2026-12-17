@@ -61,3 +61,13 @@ int __darling_get_process_responsibility(pid_t pid, pid_t* responsible_pid) {
 int __darling_set_process_responsibility(pid_t pid, pid_t responsible_pid) {
 	return to_bsd_error(dserver_rpc_set_process_responsibility(pid, responsible_pid));
 };
+
+int __darling_container_lookup_startup_data(const char* identifier, uint32_t length, uint32_t* guest_uid) {
+	if (!identifier || !guest_uid || length == 0)
+		return EINVAL;
+	uint32_t value = 0;
+	int result = to_bsd_error(dserver_rpc_container_lookup_startup_data(identifier, length, &value));
+	if (result == 0)
+		*guest_uid = value;
+	return result;
+}

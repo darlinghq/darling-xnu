@@ -20,6 +20,7 @@
 #ifndef _DARLING_EMULATION_HOST_PID_H_
 #define _DARLING_EMULATION_HOST_PID_H_
 
+#include <stdint.h>
 #include <sys/types.h>
 
 #include <darling/emulation/common/base.h>
@@ -50,6 +51,9 @@ int __darling_get_process_responsibility(pid_t pid, pid_t* responsible_pid);
 
 VISIBLE
 int __darling_set_process_responsibility(pid_t pid, pid_t responsible_pid);
+
+VISIBLE
+int __darling_container_lookup_startup_data(const char* identifier, uint32_t length, uint32_t* guest_uid);
 
 CPP_EXTERN_END
 
