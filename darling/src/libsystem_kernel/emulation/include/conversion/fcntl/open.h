@@ -48,5 +48,7 @@
 #define BSD_O_CLOEXEC 0x1000000
 
 int oflags_bsd_to_linux(int flags);
+int setfl_bsd_to_linux(int flags);
+int oflags_linux_to_bsd(int flags);
 
 #endif // DARLING_CONVERSION_FCNTL_OPEN
