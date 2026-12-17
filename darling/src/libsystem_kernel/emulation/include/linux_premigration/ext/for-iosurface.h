@@ -87,6 +87,14 @@ int __darling_iosurface_set_usage(uint32_t surface_id, uint32_t usage);
 VISIBLE
 int __darling_iosurface_get_state(uint32_t surface_id, uint32_t* holders, uint32_t* memory_users, uint32_t* flags);
 
+/** Exports a Mach send right with a use hold on the matching registered backing. */
+VISIBLE
+int __darling_iosurface_create_mach_port(uint32_t surface_id, int memory, uint32_t* port_name);
+
+/** The number of live export ports for a surface the calling process holds. */
+VISIBLE
+int __darling_iosurface_port_use_count(uint32_t surface_id, uint32_t* count);
+
 CPP_EXTERN_END
 
 #endif // _DARLING_EMULATION_FOR_IOSURFACE_H_
