@@ -151,6 +151,16 @@ static void adopt_ring(const int fds[2], uint32_t version)
 
 static int negotiate_ring(int socket, uint32_t* port)
 {
+	const struct linux_sockaddr_un* server = dserver_rpc_hooks_get_server_address();
+	// The enrolled supervisor binds through its checked directory descriptor.
+	// Its reply carries that bind name, while mldr reaches the same socket by
+	// this path inside the guest root. Use the existing datagram RPC in this
+	// mode so the general ring handshake can keep validating its sender name.
+	static const char enrolled_socket[] = "/private/var/run/darling-container/server.sock";
+	if (memcmp(server->sun_path, enrolled_socket, sizeof(enrolled_socket)) == 0) {
+		return 0;
+	}
+
 	const struct {
 		dserver_rpc_call_host_self_trap_t call;
 		struct dserver_rpc_ring_offer offer;
@@ -163,7 +173,6 @@ static int negotiate_ring(int socket, uint32_t* port)
 		},
 		.offer = { DSERVER_RPC_RING_MAGIC, DSERVER_RPC_RING_FUTEX_VERSION },
 	};
-	const struct linux_sockaddr_un* server = dserver_rpc_hooks_get_server_address();
 	struct iovec iov = { (void*)&request, sizeof(request) };
 	struct linux_msghdr message = {
 		.msg_name = (void*)server,
