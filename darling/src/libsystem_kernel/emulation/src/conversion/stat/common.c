@@ -15,7 +15,6 @@
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/conversion/stat/dev.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
-#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
 
 static unsigned int mapped_namespace_root(const char* path)
 {
@@ -78,14 +77,22 @@ unsigned int stat_gid_linux_to_bsd(unsigned int gid)
 	return stat_id_linux_to_bsd(gid, "/proc/self/gid_map", &cached);
 }
 
+// Preserve the legacy caller ownership mapping, but read both IDs together.
+static void stat_caller_owner(unsigned int* uid, unsigned int* gid)
+{
+	int32_t caller_uid, caller_gid;
+	__getuidgid(&caller_uid, &caller_gid);
+	*uid = (uint32_t)caller_uid;
+	*gid = (uint32_t)caller_gid;
+}
+
 void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat)
 {
 	stat->st_dev = lstat->st_dev;
 	stat->st_mode = lstat->st_mode;
 	stat->st_nlink = lstat->st_nlink;
 	stat->st_ino = lstat->st_ino;
-	stat->st_uid = /*lstat->st_uid*/ sys_getuid();
-	stat->st_gid = /*lstat->st_gid*/ sys_getgid();
+	stat_caller_owner(&stat->st_uid, &stat->st_gid);
 	if (S_ISCHR(lstat->st_mode) || S_ISBLK(lstat->st_mode))
 		stat->st_rdev = dev_linux_to_bsd(lstat->st_rdev);
 	else
@@ -108,8 +115,7 @@ void stat_linux_to_bsd64(const struct linux_stat* lstat, darling_stat64_t* stat)
 	stat->st_mode = lstat->st_mode;
 	stat->st_nlink = lstat->st_nlink;
 	stat->st_ino = lstat->st_ino;
-	stat->st_uid = /*lstat->st_uid*/ sys_getuid();
-	stat->st_gid = /*lstat->st_gid*/ sys_getgid();
+	stat_caller_owner(&stat->st_uid, &stat->st_gid);
 	if (S_ISCHR(lstat->st_mode) || S_ISBLK(lstat->st_mode))
 		stat->st_rdev = dev_linux_to_bsd(lstat->st_rdev);
 	else
