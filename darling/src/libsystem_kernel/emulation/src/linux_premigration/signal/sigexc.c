@@ -664,11 +664,22 @@ void darling_sigexc_self(void)
 	am_i_ptraced = true;
 
 	__simple_kprintf("darling_sigexc_self()\n");
-	// Make sigexc_handler the handler for all signals in the process
+	// Keep kernel dispositions that must survive exec.
 	for (int i = 1; i <= 31; i++)
 	{
 		if (i == LINUX_SIGSTOP || i == LINUX_SIGKILL || i == LINUX_SIGCHLD)
 			continue;
+
+		// As in sys_sigaction, the terminal driver itself needs to see SIG_IGN
+		// for background read() and tcsetpgrp(). Keep normal exception delivery
+		// for a default disposition or if the query fails.
+		if (i == LINUX_SIGTTIN || i == LINUX_SIGTTOU)
+		{
+			struct linux_sigaction old;
+			if (LINUX_SYSCALL(__NR_rt_sigaction, i, NULL, &old, sizeof(old.sa_mask)) == 0 &&
+					(bsd_sig_handler*) old.sa_sigaction == XNU_SIG_IGN)
+				continue;
+		}
 
 		install_sigexc_handler(i, true, true);
 	}
