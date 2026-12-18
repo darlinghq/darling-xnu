@@ -2,10 +2,12 @@
 // units of f_frsize and reports the preferred transfer size as f_bsize; macOS counts them in f_bsize and reports the
 // transfer size as f_iosize. The two Linux fields are equal on most local filesystems, so a guest run cannot show a
 // difference; this test feeds the conversion filesystems where they differ.
+// Also exercise the stat owner conversions with a paired credential stub.
 #define _DEFAULT_SOURCE
 // common.c converts to struct stat64 (darling_stat64_t), which glibc only declares with the LFS64 interfaces
 #define _LARGEFILE64_SOURCE
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -20,8 +22,25 @@
 
 #include "../src/libsystem_kernel/emulation/src/conversion/stat/common.c"
 
-long sys_getuid(void) { return 0; }
-long sys_getgid(void) { return 0; }
+// The namespace-map helpers are not exercised by this host fixture.
+long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+{
+	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)nr;
+	abort();
+}
+unsigned long long __simple_atoi(const char* str, const char** endp)
+{
+	(void)str; (void)endp;
+	abort();
+}
+
+static unsigned int owner_reads;
+void __getuidgid(int32_t* uid, int32_t* gid)
+{
+	owner_reads++;
+	*uid = -2;
+	*gid = INT32_MIN;
+}
 
 static int failures;
 
@@ -47,6 +66,15 @@ static void convert(long bsize, long frsize, unsigned long long blocks, struct b
 int main(void)
 {
 	struct bsd_statfs64 b;
+	struct linux_stat native = {0};
+	struct stat narrow = {0};
+	darling_stat64_t wide = {0};
+	stat_linux_to_bsd(&native, &narrow);
+	check("narrow stat reads one unsigned owner pair", owner_reads == 1 &&
+		narrow.st_uid == UINT32_C(0xfffffffe) && narrow.st_gid == UINT32_C(0x80000000));
+	stat_linux_to_bsd64(&native, &wide);
+	check("wide stat reads one unsigned owner pair", owner_reads == 2 &&
+		wide.st_uid == UINT32_C(0xfffffffe) && wide.st_gid == UINT32_C(0x80000000));
 
 	// a network filesystem: 1 MiB transfers, counts in 4 KiB fragments (1 GiB in all)
 	convert(1048576, 4096, 262144, &b);
