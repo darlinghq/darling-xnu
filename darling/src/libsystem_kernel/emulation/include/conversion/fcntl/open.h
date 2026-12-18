@@ -10,7 +10,8 @@
 #define LINUX_O_TRUNC 01000
 #define LINUX_O_APPEND 02000
 #define LINUX_O_NONBLOCK 04000
-#define LINUX_O_SYNC 04010000
+#define LINUX_O_DSYNC 010000
+#define LINUX_O_SYNC (04000000 | LINUX_O_DSYNC)
 #define LINUX_O_ASYNC 020000
 #define LINUX_O_CLOEXEC 02000000
 // O_DIRECTORY/O_NOFOLLOW/O_LARGEFILE differ between x86_64 and aarch64 in the
@@ -35,6 +36,7 @@
 #define BSD_O_SHLOCK 0x10
 #define BSD_O_EXLOCK 0x20
 #define BSD_O_ASYNC 0x40
+#define BSD_O_SYNC 0x80
 #define BSD_O_NOFOLLOW 0x100
 #define BSD_O_CREAT 0x200
 #define BSD_O_TRUNC 0x400
@@ -42,8 +44,11 @@
 #define BSD_O_NOCTTY 0x20000
 #define BSD_O_DIRECTORY 0x100000
 #define BSD_O_SYMLINK 0x200000
+#define BSD_O_DSYNC 0x400000
 #define BSD_O_CLOEXEC 0x1000000
 
 int oflags_bsd_to_linux(int flags);
+int setfl_bsd_to_linux(int flags);
+int oflags_linux_to_bsd(int flags);
 
 #endif // DARLING_CONVERSION_FCNTL_OPEN
