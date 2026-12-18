@@ -209,6 +209,7 @@ unsigned int stat_uid_linux_to_bsd(unsigned int uid);
 unsigned int stat_gid_linux_to_bsd(unsigned int gid);
 void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat);
 void stat_linux_to_bsd64(const struct linux_stat* lstat, darling_stat64_t* stat);
+void stat_set_birthtime64(darling_stat64_t* stat, long long seconds, unsigned int nanoseconds);
 // chflags flags are held in a Linux extended attribute; stat64 is opaque here.
 void stat_set_flags64(darling_stat64_t* stat, unsigned int flags);
 void stat_set_flags(struct stat* stat, unsigned int flags);

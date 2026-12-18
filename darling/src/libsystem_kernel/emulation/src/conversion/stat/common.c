@@ -214,6 +214,12 @@ void statfs_bsd64_to_bsd(const struct bsd_statfs64* wide, struct bsd_statfs* sta
 }
 
 // See common.h.
+void stat_set_birthtime64(darling_stat64_t* stat, long long seconds, unsigned int nanoseconds)
+{
+	stat->st_birthtimespec.tv_sec = seconds;
+	stat->st_birthtimespec.tv_nsec = nanoseconds;
+}
+
 void stat_set_flags64(darling_stat64_t* stat, unsigned int flags)
 {
 	stat->st_flags = flags;
