@@ -1,3 +1,4 @@
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/mount_table.h>
 
 #include <sys/errno.h>
@@ -152,6 +153,8 @@ static long mount_table_update_locked(void)
 		int fd = sys_open_nocancel("/proc/self/mounts", BSD_O_RDONLY | BSD_O_CLOEXEC, 0);
 		if (fd < 0)
 			return fd;
+		// not one of the descriptors a program counts on
+		fd = darling_internal_fd(fd);
 
 #ifdef VARIANT_DYLD
 		// dyld's copy of this code has its own guard table, which the program's
