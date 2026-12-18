@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 
 #include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/birthtime.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
@@ -37,6 +38,11 @@ long sys_fstat(int fd, struct stat* stat)
 
 	bpf_fstat_fixup(fd, &lstat);
 	stat_linux_to_bsd(&lstat, stat);
+#if defined(__aarch64__) || defined(__arm64__)
+	struct darling_birthtime birth;
+	darling_birthtime_at(fd, "", 0x1000 /* AT_EMPTY_PATH */, &birth);
+	stat_set_birthtime64(stat, birth.seconds, birth.nanoseconds);
+#endif
 	if (darling_bsdflags_applies(lstat.st_mode))
 		stat_set_flags(stat, darling_bsdflags_get_fd(fd));
 
@@ -59,6 +65,9 @@ long sys_fstat64(int fd, darling_stat64_t* stat)
 
 	bpf_fstat_fixup(fd, &lstat);
 	stat_linux_to_bsd64(&lstat, stat);
+	struct darling_birthtime birth;
+	darling_birthtime_at(fd, "", 0x1000 /* AT_EMPTY_PATH */, &birth);
+	stat_set_birthtime64(stat, birth.seconds, birth.nanoseconds);
 	if (darling_bsdflags_applies(lstat.st_mode))
 		stat_set_flags64(stat, darling_bsdflags_get_fd(fd));
 
