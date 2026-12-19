@@ -310,6 +310,27 @@ static int workloop_debounce(struct workloop* loop, struct kevent_qos_s* change)
 	return error;
 }
 
+// NOTE_WL_SYNC_IPC hands the priority of a thread that waits for the reply of a mach message to the workloop that
+// serves the port, so that the workloop is not starved. The change is checked like the kernel checks it, but
+// there are no turnstiles to push on, so the hint never takes hold: that is what the kernel reports as ENOENT
+// when the port has no inheritance chain to extend, and callers (libdispatch's IPC handoff) take it as "nothing to
+// do". Dropping or touching a hint that never took hold reports ENOENT as well.
+static int workloop_change_sync_ipc_locked(struct workloop* loop, struct kevent_qos_s* change)
+{
+	if ((change->flags & (EV_ENABLE | EV_DELETE)) == EV_ENABLE)
+		return EINVAL;
+	if (!(change->flags & EV_ADD) || (change->flags & EV_DELETE))
+		return ENOENT;
+	if (!(change->flags & EV_DISABLE) ||
+			(change->fflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)))
+		return EINVAL;
+
+	int error = workloop_debounce(loop, change);
+	if (error == ESTALE && (change->fflags & NOTE_WL_IGNORE_ESTALE))
+		return 0;
+	return error ? error : ENOENT;
+}
+
 static int workloop_change_request_locked(struct workloop* loop, struct kevent_qos_s* change)
 {
 	if (change->ident != loop->batch.id)
@@ -439,6 +460,8 @@ static int workloop_change_locked(struct workloop* loop, struct kevent_qos_s* ch
 	case NOTE_WL_SYNC_WAIT:
 	case NOTE_WL_SYNC_WAKE:
 		return workloop_change_waiter_locked(loop, change, command, blocked);
+	case NOTE_WL_SYNC_IPC:
+		return workloop_change_sync_ipc_locked(loop, change);
 	default:
 		return ENOTSUP;
 	}
