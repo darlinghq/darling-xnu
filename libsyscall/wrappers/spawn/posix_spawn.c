@@ -1760,7 +1760,18 @@ posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t *file_actions,
 
 
 /*
- * posix_spawn_file_actions_addchdir_np
+ * Deprecated alias of posix_spawn_file_actions_addchdir
+ */
+int
+posix_spawn_file_actions_addchdir_np(
+	posix_spawn_file_actions_t * __restrict file_actions,
+	const char * __restrict path)
+{
+	return posix_spawn_file_actions_addchdir(file_actions, path);
+}
+
+/*
+ * posix_spawn_file_actions_addchdir
  *
  * Description:	Add a chdir action to the object referenced by 'file_actions'
  *		that will cause the current working directory to attempt to be changed
@@ -1778,7 +1789,7 @@ posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t *file_actions,
  *		EINVAL	The value specified by file_actions is invalid.
  */
 int
-posix_spawn_file_actions_addchdir_np(
+posix_spawn_file_actions_addchdir(
 	posix_spawn_file_actions_t * __restrict file_actions,
 	const char * __restrict path)
 {
@@ -1815,7 +1826,17 @@ posix_spawn_file_actions_addchdir_np(
 
 
 /*
- * posix_spawn_file_actions_fchdir_np
+ * Deprecated alias for posix_spawn_file_actions_addfchdir
+ */
+int
+posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *file_actions,
+    int filedes)
+{
+	return posix_spawn_file_actions_addfchdir(file_actions, filedes);
+}
+
+/*
+ * posix_spawn_file_actions_addfchdir
  *
  * Description:	Add a fchdir action to the object referenced by 'file_actions'
  *		that will cause the current working directory to attempt to be changed
@@ -1834,7 +1855,7 @@ posix_spawn_file_actions_addchdir_np(
  *		EINVAL	The value specified by file_actions is invalid.
  */
 int
-posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *file_actions,
+posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *file_actions,
     int filedes)
 {
 	_posix_spawn_file_actions_t *psactsp;
