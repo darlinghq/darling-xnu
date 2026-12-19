@@ -14,4 +14,6 @@ long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchan
 	struct kevent_qos_s* eventlist, int nevents, void* data_out, size_t* data_available,
 	unsigned int flags);
 
+long sys_kqueue_workloop_ctl(uintptr_t cmd, uint64_t options, void* addr, size_t sz);
+
 #endif

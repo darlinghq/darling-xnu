@@ -78,6 +78,7 @@ kern_return_t mach_voucher_extract_attr_recipe_trap_impl(mach_port_name_t vouche
 	mach_voucher_attr_raw_recipe_t recipe, mach_msg_type_number_t *recipe_size);
 
 kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time);
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t expire_time, uint64_t leeway, uint64_t flags);
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time);
 kern_return_t mk_timer_destroy_impl(mach_port_name_t name);
 mach_port_name_t mk_timer_create_impl(void);
