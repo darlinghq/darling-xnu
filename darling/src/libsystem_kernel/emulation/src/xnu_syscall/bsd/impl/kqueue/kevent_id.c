@@ -65,6 +65,8 @@ struct workloop {
 	bool detached;
 	bool readable;
 	bool armed;
+	// kqueue_workloop_ctl(KQ_WORKLOOP_CREATE) holds the workloop until KQ_WORKLOOP_DESTROY.
+	bool created;
 };
 
 static LIST_HEAD(workloop_list, workloop) workloops = LIST_HEAD_INITIALIZER(workloops);
@@ -112,7 +114,7 @@ static void workloop_remove_idle_locked(struct workloop* loop)
 		loop->armed = false;
 		loop->readable = false;
 	}
-	if (!loop->registered && !loop->inflight && !loop->owner &&
+	if (!loop->registered && !loop->created && !loop->inflight && !loop->owner &&
 			!loop->blocked_count && loop->kq < 0 && LIST_EMPTY(&loop->waiters)) {
 		LIST_REMOVE(loop, entry);
 		sys_munmap(loop, sizeof(*loop));
@@ -616,7 +618,74 @@ long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchan
 	return result;
 }
 
+long sys_kqueue_workloop_ctl(uintptr_t cmd, uint64_t options, void* addr, size_t sz)
+{
+	const struct kqueue_workloop_params* params = addr;
+	// The parameter block starts with its own size.
+	if (sz < sizeof(params->kqwlp_version))
+		return -EINVAL;
+	if (!addr)
+		return -EFAULT;
+	size_t available = sz < sizeof(*params) ? sz : sizeof(*params);
+	struct kqueue_workloop_params copy = { .kqwlp_id = 0 };
+	__builtin_memcpy(&copy, params, available);
+	if (copy.kqwlp_version != (int)sz)
+		return -EINVAL;
+
+	int result = 0;
+	libsimple_lock_lock(&workloop_lock);
+	struct workloop* loop = copy.kqwlp_id && copy.kqwlp_id != UINT64_MAX ?
+		workloop_find_locked(copy.kqwlp_id) : NULL;
+	switch (cmd) {
+		case KQ_WORKLOOP_CREATE:
+			if (!copy.kqwlp_flags) {
+				result = -EINVAL;
+			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_SCHED_PRI) &&
+					(copy.kqwlp_sched_pri < 1 || copy.kqwlp_sched_pri > 63)) {
+				result = -EINVAL;
+			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_SCHED_POL) &&
+					copy.kqwlp_sched_pol != 1 /* timeshare */ && copy.kqwlp_sched_pol != 2 /* round robin */ &&
+					copy.kqwlp_sched_pol != 4 /* fifo */) {
+				result = -EINVAL;
+			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_CPU_PERCENT) &&
+					(copy.kqwlp_cpu_percent <= 0 || copy.kqwlp_cpu_percent > 100 ||
+					copy.kqwlp_cpu_refillms <= 0 || copy.kqwlp_cpu_refillms > 0x00ffffff)) {
+				result = -EINVAL;
+			} else if (!copy.kqwlp_id || copy.kqwlp_id == UINT64_MAX) {
+				result = -EINVAL;
+			} else if (loop) {
+				result = -EEXIST;
+			} else if (!(loop = workloop_create_locked(copy.kqwlp_id))) {
+				result = -ENOMEM;
+			} else {
+				// Scheduling attributes of a workloop have no effect on its emulated delivery.
+				loop->created = true;
+			}
+			break;
+		case KQ_WORKLOOP_DESTROY:
+			if (!loop) {
+				result = -ENOENT;
+			} else if (!loop->created) {
+				// Not created through this call, or already destroyed.
+				result = -EINVAL;
+			} else {
+				loop->created = false;
+				workloop_remove_idle_locked(loop);
+			}
+			break;
+		default:
+			break;
+	}
+	libsimple_lock_unlock(&workloop_lock);
+	return result;
+}
+
 #else
+
+long sys_kqueue_workloop_ctl(uintptr_t cmd, uint64_t options, void* addr, size_t sz)
+{
+	return -ENOSYS;
+}
 
 long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchanges,
 	struct kevent_qos_s* eventlist, int nevents, void* data_out, size_t* data_available,

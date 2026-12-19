@@ -552,6 +552,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[524] = sys_setattrlistat,
 	[527] = sys_ntp_adjtime,
 	[528] = sys_ntp_gettime,
+	[530] = sys_kqueue_workloop_ctl,
 	[529] = sys_os_fault_with_payload,
   [538] = sys_task_inspect_for_pid,
 	[539] = sys_task_read_for_pid,
