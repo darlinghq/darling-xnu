@@ -79,6 +79,92 @@ static long ulock_wait64(void* addr, uint64_t value, uint64_t timeout_ns, uint32
 	return LINUX_SYSCALL(__NR_futex_waitv, words, 2, 0, timeout, MONOTONIC_CLOCK);
 }
 
+// The threads of this process that are waiting on each address of a process-private operation.
+//
+// ulock_wait() reports how many other threads still wait on the address after it returns; callers
+// of ULF_NO_ERRNO that wait for a single wake-up (pthread_dependency_wait_np) accept only 0 for
+// their own completed wait, while lock slow paths treat a positive value as "keep the waiters flag
+// set". A futex wait does not return that number, so it is counted here. Waits on shared memory
+// can have waiters in other processes, which this table cannot see, so they keep reporting that
+// someone may be waiting.
+#define ULOCK_WAITER_BUCKETS 64
+#define ULOCK_WAITER_ENTRIES 8
+#define ULOCK_WAITER_UNTRACKED (-1)
+
+struct ulock_waiter_entry
+{
+	uintptr_t addr;
+	uint32_t count;
+};
+
+struct ulock_waiter_bucket
+{
+	int lock;
+	struct ulock_waiter_entry entries[ULOCK_WAITER_ENTRIES];
+};
+
+static struct ulock_waiter_bucket ulock_waiter_table[ULOCK_WAITER_BUCKETS];
+
+static struct ulock_waiter_bucket* ulock_waiter_bucket_of(void* addr)
+{
+	uintptr_t key = (uintptr_t) addr;
+	return &ulock_waiter_table[((key >> 2) ^ (key >> 8)) % ULOCK_WAITER_BUCKETS];
+}
+
+static void ulock_waiter_lock(struct ulock_waiter_bucket* bucket)
+{
+	// the critical sections are a few instructions long
+	while (__atomic_exchange_n(&bucket->lock, 1, __ATOMIC_ACQUIRE))
+		LINUX_SYSCALL(__NR_sched_yield);
+}
+
+static void ulock_waiter_unlock(struct ulock_waiter_bucket* bucket)
+{
+	__atomic_store_n(&bucket->lock, 0, __ATOMIC_RELEASE);
+}
+
+// Registers the calling thread as a waiter on `addr`. Returns the index of the entry, or
+// ULOCK_WAITER_UNTRACKED when the bucket has no room (the wait then reports waiters conservatively).
+static int ulock_waiter_enter(void* addr)
+{
+	struct ulock_waiter_bucket* bucket = ulock_waiter_bucket_of(addr);
+	int free_entry = ULOCK_WAITER_UNTRACKED;
+
+	ulock_waiter_lock(bucket);
+	for (int i = 0; i < ULOCK_WAITER_ENTRIES; ++i)
+	{
+		if (bucket->entries[i].count != 0 && bucket->entries[i].addr == (uintptr_t) addr)
+		{
+			++bucket->entries[i].count;
+			ulock_waiter_unlock(bucket);
+			return i;
+		}
+		if (bucket->entries[i].count == 0 && free_entry == ULOCK_WAITER_UNTRACKED)
+			free_entry = i;
+	}
+	if (free_entry != ULOCK_WAITER_UNTRACKED)
+	{
+		bucket->entries[free_entry].addr = (uintptr_t) addr;
+		bucket->entries[free_entry].count = 1;
+	}
+	ulock_waiter_unlock(bucket);
+	return free_entry;
+}
+
+// Removes the calling thread from the waiters of `addr` and returns how many others still wait.
+static int ulock_waiter_leave(void* addr, int entry)
+{
+	struct ulock_waiter_bucket* bucket = ulock_waiter_bucket_of(addr);
+	int others;
+
+	if (entry == ULOCK_WAITER_UNTRACKED)
+		return 1;
+	ulock_waiter_lock(bucket);
+	others = (int) --bucket->entries[entry].count;
+	ulock_waiter_unlock(bucket);
+	return others;
+}
+
 // timeout_ns is in ns
 long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t timeout_ns, uint64_t value2)
 {
@@ -115,6 +201,8 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 		// operations on memory shared between processes must use the shared futex key
 		uint32_t futex_flags = xnu_ulock_op_is_shared(op) ? 0 : FUTEX_PRIVATE_FLAG;
 		bool cancel_point = (operation & XNU_ULF_WAIT_CANCEL_POINT) != 0;
+		bool counted = !xnu_ulock_op_is_shared(op);
+		int waiter_entry = counted ? ulock_waiter_enter(addr) : ULOCK_WAITER_UNTRACKED;
 
 		ret = -LINUX_ENOSYS;
 		if (xnu_ulock_op_is_64bit(op))
@@ -125,7 +213,7 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 			// (Also the fallback of 64-bit waits on hosts older than Linux 5.16, which lack
 			// futex_waitv: they wait on the low half only, after checking the high half.)
 			if (xnu_ulock_op_is_64bit(op) && *(volatile uint32_t*) ((char*) addr + 4) != (uint32_t) (value >> 32))
-				return 1;
+				return counted ? ulock_waiter_leave(addr, waiter_entry) : 1;
 
 			// like xnu's ulock_wait, a cancellation point wait acts on a pending cancel first,
 			// and is interrupted (with EINTR) when the thread is marked for cancellation while it waits
@@ -137,14 +225,14 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 					value, timeout);
 		}
 
-		// unlike ulock_wait(), futex(FUTEX_WAIT) does not return how many
-		// other threads are now (still) waiting for the lock.
-		//
-		// This hack makes userspace believe that there are other pending threads
-		// and always take the slow path, which is the safe thing to do if
-		// we are unsure.
+		// Unlike ulock_wait(), futex(FUTEX_WAIT) does not return how many other threads are
+		// now (still) waiting on the address, so the waiters of this process are counted
+		// (see ulock_waiter_enter()). Waits on shared memory cannot be counted and report
+		// that there may be other waiters, which makes lock slow paths keep their waiters
+		// flag set, the safe answer when unsure.
+		int others = counted ? ulock_waiter_leave(addr, waiter_entry) : 1;
 		if (ret >= 0 || ret == -LINUX_EAGAIN)
-			ret = 1;
+			ret = others;
 	}
 	else
 		return -EINVAL;
