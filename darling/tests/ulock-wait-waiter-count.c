@@ -124,9 +124,11 @@ int main(void)
 	CHECK(g_ret[0] >= 0);
 
 	// pthread_dependency_wait_np, which crashes the process when the wait reports other waiters
-	pthread_dependency_t dependency = { pthread_mach_thread_np(pthread_self()), 0, 0 };
+	// the owner of a dependency is the thread that fulfills it
+	pthread_dependency_t dependency = { 0, 0, 0 };
 	g_dependency = &dependency;
 	pthread_create(&t[1], NULL, fulfiller, NULL);
+	dependency.__pdep_owner = pthread_mach_thread_np(t[1]);
 	void *value = pthread_dependency_wait_np(&dependency);
 	pthread_join(t[1], NULL);
 	CHECK(value == (void *) 0x1234);
