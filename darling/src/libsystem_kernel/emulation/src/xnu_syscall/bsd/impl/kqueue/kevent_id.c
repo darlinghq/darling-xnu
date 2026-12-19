@@ -400,9 +400,10 @@ static int workloop_change_waiter_locked(struct workloop* loop, struct kevent_qo
 		LIST_INSERT_HEAD(&loop->waiters, waiter, entry);
 	}
 	if (command == NOTE_WL_SYNC_WAKE) {
-		if (waiter->woken)
-			return EALREADY;
-		workloop_wake_locked(waiter);
+		// More than one thread may add a wake for the same thread, for example to find out who owns
+		// the workloop; the thread is simply woken (or kept woken) once
+		if (!waiter->woken)
+			workloop_wake_locked(waiter);
 	} else if (!waiter->woken) {
 		if (waiter->blocked)
 			return EBUSY;
