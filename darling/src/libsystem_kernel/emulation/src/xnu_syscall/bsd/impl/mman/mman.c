@@ -533,7 +533,24 @@ long sys_mprotect(void* addr, unsigned long len, int prot)
 
 long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
 {
+	unsigned long start = (unsigned long) addr;
+	unsigned long end = start + len;
 	int ret;
+
+	// QUIRK: any address is accepted. The result covers the pages from the
+	// one holding addr to the one holding the last byte of the range, one vec
+	// entry per page, and a zero length succeeds without writing to vec;
+	// Linux fails an address that is not page aligned with EINVAL. The man
+	// page does not say either way. Evidence: black-box observation on
+	// macOS 26.7.3, x86_64 and arm64 (tier 2).
+	// Test: tests/src/mincore_unaligned.c (darling repository)
+	if (len == 0)
+		return 0;
+	if (end > start)
+	{
+		addr = (void*) (start & ~4095UL);
+		len = end - (unsigned long) addr;
+	}
 
 	ret = LINUX_SYSCALL3(__NR_mincore, addr, len, vec);
 	if (ret < 0)
