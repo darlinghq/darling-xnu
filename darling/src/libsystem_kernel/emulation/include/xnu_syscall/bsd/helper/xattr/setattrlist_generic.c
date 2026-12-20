@@ -7,6 +7,7 @@
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 
 extern char *strcpy(char *dest, const char *src);
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
@@ -18,17 +19,24 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 #define ATTR_CMN_MODTIME 0x400
 #define ATTR_CMN_CHGTIME 0x800
 #define ATTR_CMN_ACCTIME 0x1000
+#define ATTR_CMN_OWNERID 0x8000
+#define ATTR_CMN_GRPID 0x10000
 #define ATTR_CMN_ACCESSMASK 0x20000
+#define ATTR_CMN_FLAGS 0x40000
 #define ATTR_CMN_EXTENDED_SECURITY 0x400000
 #define ATTR_CMN_UUID 0x800000
 #define ATTR_CMN_GRPUUID 0x1000000
+#define ATTR_CMN_DATA_PROTECT_FLAGS 0x40000000
 
-// Only what is applied is accepted, everything else is EINVAL like an attribute that cannot be set: the access mask and
-// the modification and access times, and the file's ACL and owner/group GUIDs as far as there is nothing to set:
-// Linux files here have no ACL and no GUIDs of their own, so "no ACL" and "no GUID" are already what the file has
-// (see setattrlist_check_security()). The other attributes macOS can set (creation time, change time, backup time,
-// Finder info, owner, group, flags) are not applied.
-#define COMMON_SUPPORTED (ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_ACCESSMASK|ATTR_CMN_EXTENDED_SECURITY|ATTR_CMN_UUID|ATTR_CMN_GRPUUID)
+// Only what is applied is accepted, everything else is EINVAL like an attribute that cannot be set: the access mask,
+// the modification and access times, the owner and group (applied as chown(2) applies them here), the BSD flags (kept
+// as chflags(2) keeps them, see bsdflags.h), the data protection class (accepted
+// and not kept: Linux files have no protection class, and nothing is protected by one here), and the file's ACL and
+// owner/group GUIDs as far as there is nothing to set: Linux files here have no ACL and no GUIDs of their own, so
+// "no ACL" and "no GUID" are already what the file has (see setattrlist_check_security()). The other attributes macOS
+// can set (creation time, change time, backup time, Finder info) are not applied.
+#define COMMON_SUPPORTED (ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_OWNERID|ATTR_CMN_GRPID|ATTR_CMN_ACCESSMASK|\
+	ATTR_CMN_FLAGS|ATTR_CMN_EXTENDED_SECURITY|ATTR_CMN_UUID|ATTR_CMN_GRPUUID|ATTR_CMN_DATA_PROTECT_FLAGS)
 #define VOLUME_SUPPORTED 0
 #define DIR_SUPPORTED 0
 #define FILE_SUPPORTED 0
@@ -154,7 +162,13 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			value += sizeof(struct timespec);
 		if (alist->commonattr & ATTR_CMN_ACCTIME)
 			value += sizeof(struct timespec);
+		if (alist->commonattr & ATTR_CMN_OWNERID)
+			value += 4;
+		if (alist->commonattr & ATTR_CMN_GRPID)
+			value += 4;
 		if (alist->commonattr & ATTR_CMN_ACCESSMASK)
+			value += 4;
+		if (alist->commonattr & ATTR_CMN_FLAGS)
 			value += 4;
 		__SIZE_TYPE__ size = bufferSize;
 		if (alist->commonattr && !attributeBuffer)
@@ -186,7 +200,10 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			rv = setattrlist_check_security(value, 0, next, size);
 			if (rv < 0)
 				return rv;
+			value += 16;
 		}
+		if ((alist->commonattr & ATTR_CMN_DATA_PROTECT_FLAGS) && (__SIZE_TYPE__)(value - next) + 4 > size)
+			return -EINVAL;
 	}
 
 	if (alist->commonattr & ATTR_CMN_CRTIME)
@@ -231,6 +248,16 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			return errno_linux_to_bsd(rv);
 		next += sizeof(struct timespec);
 	}
+	if (alist->commonattr & ATTR_CMN_OWNERID)
+	{
+		// chown(2) here leaves the owner alone and succeeds (the prefix belongs to the user running it)
+		next += 4;
+	}
+	if (alist->commonattr & ATTR_CMN_GRPID)
+	{
+		// as for the owner
+		next += 4;
+	}
     if (alist->commonattr & ATTR_CMN_ACCESSMASK)
 	{
 		int perms = *((int*) next);
@@ -238,6 +265,20 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 		rv = do_linux_fchmodat(LINUX_AT_FDCWD, vc.path, perms, linux_at_flag);
 #else
 		rv = LINUX_SYSCALL(__NR_fchmod, fd, perms);
+#endif
+		if (rv < 0)
+			return errno_linux_to_bsd(rv);
+		next += 4;
+	}
+	if (alist->commonattr & ATTR_CMN_FLAGS)
+	{
+		uint32_t flags;
+		memcpy(&flags, next, 4);
+#if HAS_PATH
+		rv = darling_bsdflags_set(vc.path, flags);
+#else
+		char fdpath[32];
+		rv = darling_bsdflags_set(darling_bsdflags_fd_path(fd, fdpath), flags);
 #endif
 		if (rv < 0)
 			return errno_linux_to_bsd(rv);
