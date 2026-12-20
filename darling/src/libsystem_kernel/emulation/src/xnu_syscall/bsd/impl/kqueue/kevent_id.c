@@ -65,6 +65,8 @@ struct workloop {
 	bool detached;
 	bool readable;
 	bool armed;
+	// kqueue_workloop_ctl(KQ_WORKLOOP_CREATE) holds the workloop until KQ_WORKLOOP_DESTROY.
+	bool created;
 };
 
 static LIST_HEAD(workloop_list, workloop) workloops = LIST_HEAD_INITIALIZER(workloops);
@@ -112,7 +114,7 @@ static void workloop_remove_idle_locked(struct workloop* loop)
 		loop->armed = false;
 		loop->readable = false;
 	}
-	if (!loop->registered && !loop->inflight && !loop->owner &&
+	if (!loop->registered && !loop->created && !loop->inflight && !loop->owner &&
 			!loop->blocked_count && loop->kq < 0 && LIST_EMPTY(&loop->waiters)) {
 		LIST_REMOVE(loop, entry);
 		sys_munmap(loop, sizeof(*loop));
@@ -310,6 +312,27 @@ static int workloop_debounce(struct workloop* loop, struct kevent_qos_s* change)
 	return error;
 }
 
+// NOTE_WL_SYNC_IPC hands the priority of a thread that waits for the reply of a mach message to the workloop that
+// serves the port, so that the workloop is not starved. The change is checked like the kernel checks it, but
+// there are no turnstiles to push on, so the hint never takes hold: that is what the kernel reports as ENOENT
+// when the port has no inheritance chain to extend, and callers (libdispatch's IPC handoff) take it as "nothing to
+// do". Dropping or touching a hint that never took hold reports ENOENT as well.
+static int workloop_change_sync_ipc_locked(struct workloop* loop, struct kevent_qos_s* change)
+{
+	if ((change->flags & (EV_ENABLE | EV_DELETE)) == EV_ENABLE)
+		return EINVAL;
+	if (!(change->flags & EV_ADD) || (change->flags & EV_DELETE))
+		return ENOENT;
+	if (!(change->flags & EV_DISABLE) ||
+			(change->fflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)))
+		return EINVAL;
+
+	int error = workloop_debounce(loop, change);
+	if (error == ESTALE && (change->fflags & NOTE_WL_IGNORE_ESTALE))
+		return 0;
+	return error ? error : ENOENT;
+}
+
 static int workloop_change_request_locked(struct workloop* loop, struct kevent_qos_s* change)
 {
 	if (change->ident != loop->batch.id)
@@ -400,9 +423,10 @@ static int workloop_change_waiter_locked(struct workloop* loop, struct kevent_qo
 		LIST_INSERT_HEAD(&loop->waiters, waiter, entry);
 	}
 	if (command == NOTE_WL_SYNC_WAKE) {
-		if (waiter->woken)
-			return EALREADY;
-		workloop_wake_locked(waiter);
+		// More than one thread may add a wake for the same thread, for example to find out who owns
+		// the workloop; the thread is simply woken (or kept woken) once
+		if (!waiter->woken)
+			workloop_wake_locked(waiter);
 	} else if (!waiter->woken) {
 		if (waiter->blocked)
 			return EBUSY;
@@ -438,6 +462,8 @@ static int workloop_change_locked(struct workloop* loop, struct kevent_qos_s* ch
 	case NOTE_WL_SYNC_WAIT:
 	case NOTE_WL_SYNC_WAKE:
 		return workloop_change_waiter_locked(loop, change, command, blocked);
+	case NOTE_WL_SYNC_IPC:
+		return workloop_change_sync_ipc_locked(loop, change);
 	default:
 		return ENOTSUP;
 	}
@@ -592,7 +618,74 @@ long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchan
 	return result;
 }
 
+long sys_kqueue_workloop_ctl(uintptr_t cmd, uint64_t options, void* addr, size_t sz)
+{
+	const struct kqueue_workloop_params* params = addr;
+	// The parameter block starts with its own size.
+	if (sz < sizeof(params->kqwlp_version))
+		return -EINVAL;
+	if (!addr)
+		return -EFAULT;
+	size_t available = sz < sizeof(*params) ? sz : sizeof(*params);
+	struct kqueue_workloop_params copy = { .kqwlp_id = 0 };
+	__builtin_memcpy(&copy, params, available);
+	if (copy.kqwlp_version != (int)sz)
+		return -EINVAL;
+
+	int result = 0;
+	libsimple_lock_lock(&workloop_lock);
+	struct workloop* loop = copy.kqwlp_id && copy.kqwlp_id != UINT64_MAX ?
+		workloop_find_locked(copy.kqwlp_id) : NULL;
+	switch (cmd) {
+		case KQ_WORKLOOP_CREATE:
+			if (!copy.kqwlp_flags) {
+				result = -EINVAL;
+			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_SCHED_PRI) &&
+					(copy.kqwlp_sched_pri < 1 || copy.kqwlp_sched_pri > 63)) {
+				result = -EINVAL;
+			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_SCHED_POL) &&
+					copy.kqwlp_sched_pol != 1 /* timeshare */ && copy.kqwlp_sched_pol != 2 /* round robin */ &&
+					copy.kqwlp_sched_pol != 4 /* fifo */) {
+				result = -EINVAL;
+			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_CPU_PERCENT) &&
+					(copy.kqwlp_cpu_percent <= 0 || copy.kqwlp_cpu_percent > 100 ||
+					copy.kqwlp_cpu_refillms <= 0 || copy.kqwlp_cpu_refillms > 0x00ffffff)) {
+				result = -EINVAL;
+			} else if (!copy.kqwlp_id || copy.kqwlp_id == UINT64_MAX) {
+				result = -EINVAL;
+			} else if (loop) {
+				result = -EEXIST;
+			} else if (!(loop = workloop_create_locked(copy.kqwlp_id))) {
+				result = -ENOMEM;
+			} else {
+				// Scheduling attributes of a workloop have no effect on its emulated delivery.
+				loop->created = true;
+			}
+			break;
+		case KQ_WORKLOOP_DESTROY:
+			if (!loop) {
+				result = -ENOENT;
+			} else if (!loop->created) {
+				// Not created through this call, or already destroyed.
+				result = -EINVAL;
+			} else {
+				loop->created = false;
+				workloop_remove_idle_locked(loop);
+			}
+			break;
+		default:
+			break;
+	}
+	libsimple_lock_unlock(&workloop_lock);
+	return result;
+}
+
 #else
+
+long sys_kqueue_workloop_ctl(uintptr_t cmd, uint64_t options, void* addr, size_t sz)
+{
+	return -ENOSYS;
+}
 
 long sys_kevent_id(uint64_t id, const struct kevent_qos_s* changelist, int nchanges,
 	struct kevent_qos_s* eventlist, int nevents, void* data_out, size_t* data_available,

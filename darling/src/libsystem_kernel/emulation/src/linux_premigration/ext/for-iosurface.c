@@ -112,3 +112,21 @@ int __darling_iosurface_get_state(uint32_t surface_id, uint32_t* holders, uint32
 	}
 	return result;
 };
+
+int __darling_iosurface_create_mach_port(uint32_t surface_id, int memory, uint32_t* port_name) {
+	uint32_t port = 0;
+	int result = to_bsd_error(dserver_rpc_iosurface_create_port(surface_id, memory, &port));
+
+	if (result == 0)
+		*port_name = port;
+	return result;
+};
+
+int __darling_iosurface_port_use_count(uint32_t surface_id, uint32_t* count) {
+	uint32_t value = 0;
+	int result = to_bsd_error(dserver_rpc_iosurface_port_use_count(surface_id, &value));
+
+	if (result == 0)
+		*count = value;
+	return result;
+};

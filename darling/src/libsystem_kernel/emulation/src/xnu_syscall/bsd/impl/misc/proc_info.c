@@ -52,6 +52,9 @@
 #define LINUX_SC_CLK_TCK 2
 #define LINUX_SC_PAGESIZE 30
 
+// Linux uapi/linux/time.h
+#define LINUX_CLOCK_BOOTTIME 7
+
 static long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_vnodepathinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -1612,8 +1615,12 @@ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
 
 	ti->pti_virtual_size = vsize;
 	ti->pti_resident_size = rss;
-	ti->pti_total_user = utime;
-	ti->pti_total_system = stime;
+	// in mach absolute time units, like proc_pid_rusage()
+	long ticks_per_sec = native_sysconf(LINUX_SC_CLK_TCK);
+	if (ticks_per_sec <= 0)
+		ticks_per_sec = 100;
+	ti->pti_total_user = darling_ns_to_mach((utime * 1000000000ULL) / ticks_per_sec);
+	ti->pti_total_system = darling_ns_to_mach((stime * 1000000000ULL) / ticks_per_sec);
 	// ti->pti_threads_user
 	// ti->pti_threads_system
 	// ti->pti_policy
@@ -1722,6 +1729,27 @@ long sys_proc_info_extended_id(uint32_t callnum, int32_t pid, uint32_t flavor,
 	return sys_proc_info(callnum, pid, flavor, arg, buffer, bufsize);
 }
 
+// The mach_absolute_time() at which a process started, from its start time in
+// /proc/<pid>/stat (ticks since boot, on the boot-time clock). The time since
+// the start is measured on that clock and taken off the monotonic clock that
+// mach_absolute_time() counts, so the two clocks need not agree.
+static uint64_t start_abstime(uint64_t starttime, long ticks_per_sec)
+{
+	struct { long tv_sec; long tv_nsec; } boot;
+	uint64_t now = darling_monotonic_ns();
+	uint64_t since_boot, started, running;
+
+	if (LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_BOOTTIME, &boot) != 0)
+		return 0;
+
+	since_boot = (uint64_t) boot.tv_sec * 1000000000ULL + boot.tv_nsec;
+	started = starttime / ticks_per_sec * 1000000000ULL
+		+ (starttime % ticks_per_sec) * 1000000000ULL / ticks_per_sec;
+	running = since_boot > started ? since_boot - started : 0;
+
+	return darling_ns_to_mach(now > running ? now - running : 0);
+}
+
 static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, int32_t bufsize)
 {
 	if (!buffer)
@@ -1793,8 +1821,11 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	if (!elem) return -EINVAL;
 	uint64_t stime = __simple_atoi(elem, NULL);
 
-	// cutime, cstime, priority, nice, num_threads, itrealvalue, starttime
-	skip_stat_elems(&statptr, 7);
+	// cutime, cstime, priority, nice, num_threads, itrealvalue
+	skip_stat_elems(&statptr, 6);
+	elem = next_stat_elem(&statptr); // starttime, in ticks since boot
+	if (!elem) return -EINVAL;
+	uint64_t starttime = __simple_atoi(elem, NULL);
 	elem = next_stat_elem(&statptr); // vsize
 	elem = next_stat_elem(&statptr); // rss, in pages
 	if (!elem) return -EINVAL;
@@ -1810,6 +1841,7 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	// in mach absolute time units, like on Apple silicon: callers convert with mach_timebase_info
 	ri->ri_user_time = darling_ns_to_mach((utime * 1000000000ULL) / ticks_per_sec);
 	ri->ri_system_time = darling_ns_to_mach((stime * 1000000000ULL) / ticks_per_sec);
+	ri->ri_proc_start_abstime = start_abstime(starttime, ticks_per_sec);
 	ri->ri_pageins = majflt;
 	ri->ri_resident_size = rss * page_size;
 	ri->ri_phys_footprint = rss * page_size;

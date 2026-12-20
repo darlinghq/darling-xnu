@@ -7,6 +7,7 @@
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/fchdir.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/pthread_fchdir.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
@@ -123,8 +124,9 @@ long sys_fork(void)
 		if (_darling_libkernel_functions == NULL)
 			kqueue_atfork();
 
-		if (wdfd >= 0)
-			sys_fchdir(wdfd);
+		// A retained override would mask later chdir calls in the child.
+		if (wdfd >= 0 && sys_fchdir(wdfd) == 0)
+			sys_pthread_fchdir(-1);
 
 		__dserver_close_process_lifetime_pipe(newReadFd);
 	}

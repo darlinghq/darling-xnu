@@ -45,6 +45,7 @@
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/fork.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/chdir.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/fchdir.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
@@ -83,6 +84,48 @@ static void close_fileport_fds(const int* fds, size_t count)
 // so wait for the flag and then for Linux to show the stop (state T in /proc, which another waiter cannot consume the
 // way it can a wait event). A flag that is back to false means the child stopped and was resumed already; if that
 // happens between two polls, the "continued" event of the child shows it. Without /proc the Linux stop is not checked.
+// How long a parent waits for the new image of a spawned child to check in (milliseconds, roughly).
+#define EXEC_CHECKIN_WAIT_MS 10000
+
+// What the forked child writes into the exec pipe: the PID version of its task just before execve(), and an error
+// when the spawn fails. Nothing more arrives once execve() has closed the pipe.
+enum { spawn_record_version = 1, spawn_record_error = 2 };
+struct spawn_record { int32_t kind; int32_t value; };
+
+// XNU's posix_spawn() returns after exec_activate_image(): the parent sees the new program from then on, under its new
+// PID version, and an EVFILT_PROC watch added afterwards reports no NOTE_EXEC for it. Here the exec pipe closes at
+// execve(), before the new image checks in with darlingserver, which replaces the process' task (and its PID version)
+// at that check-in and reports NOTE_EXEC to the watchers present then. Wait until the task is no longer the one the
+// forked child had, or the child is gone. A child that never gets there (stopped or traced before its check-in) is
+// given up on after a while; the spawn still succeeded.
+static void wait_for_exec_checkin(int pid, int32_t forked_version)
+{
+	struct { long tv_sec; long tv_nsec; } pause = { 0, 50000 };
+	long waited_ns = 0;
+
+	while (waited_ns < EXEC_CHECKIN_WAIT_MS * 1000000L)
+	{
+		uint8_t uuid[16];
+		uint64_t unique_id, parent_unique_id;
+		int32_t version;
+		int exit_code;
+
+		if (dserver_rpc_get_process_unique_identifiers(pid, uuid, &unique_id, &parent_unique_id, &version) != 0)
+			return; // gone already
+		if (version != forked_version)
+			return;
+
+		char state = tracee_proc_state(pid, &exit_code);
+		if (state == 'Z' || state == 'X' || state == 0)
+			return; // the new image died before its check-in
+
+		LINUX_SYSCALL(__NR_nanosleep, &pause, NULL);
+		waited_ns += pause.tv_nsec;
+		if (pause.tv_nsec < 2000000)
+			pause.tv_nsec *= 2;
+	}
+}
+
 static long wait_for_stop_at_start(int pid)
 {
 	struct { long tv_sec; long tv_nsec; } ms = { 0, 1000000 };
@@ -631,6 +674,17 @@ no_fork:
 			envp = new_envp;
 		}
 
+		if (!replace)
+		{
+			// the parent waits until the exec has replaced the task that has this PID version
+			uint8_t uuid[16];
+			uint64_t unique_id, parent_unique_id;
+			struct spawn_record record = { spawn_record_version, 0 };
+
+			if (dserver_rpc_get_process_unique_identifiers(sys_getpid(), uuid, &unique_id, &parent_unique_id, &record.value) == 0)
+				sys_write_nocancel(pipe[1], &record, sizeof(record));
+		}
+
 		ret = sys_execve_with_spawn_options(path, (const char**)argvp, (const char**)envp,
 			dataless_policy, replace ? ports_ticket : 0, requirement, requirement_size);
 fail:
@@ -641,7 +695,8 @@ fail:
 		}
 		else
 		{
-			sys_write_nocancel(pipe[1], &ret, sizeof(ret));
+			struct spawn_record record = { spawn_record_error, ret };
+			sys_write_nocancel(pipe[1], &record, sizeof(record));
 			sys_exit(127);
 			__builtin_unreachable();
 		}
@@ -667,13 +722,39 @@ fail:
 		if (pid != NULL)
 			*pid = my_pid;
 
-		long bytes;
-		do {
-			bytes = sys_read_nocancel(pipe[0], &ret, sizeof(ret));
-		} while (bytes == -EINTR);
-		if (bytes != sizeof(ret))
-			ret = bytes < 0 ? (int)bytes : 0;
+		// records until execve() closes the pipe: the forked task's PID version, or an error
+		bool have_version = false;
+		int32_t forked_version = 0;
+		ret = 0;
+		for (;;)
+		{
+			struct spawn_record record;
+			long bytes;
+			do {
+				bytes = sys_read_nocancel(pipe[0], &record, sizeof(record));
+			} while (bytes == -EINTR);
+			if (bytes < 0)
+			{
+				ret = (int)bytes;
+				break;
+			}
+			if (bytes != sizeof(record))
+				break;
+			if (record.kind == spawn_record_error)
+			{
+				ret = record.value;
+				break;
+			}
+			if (record.kind == spawn_record_version)
+			{
+				have_version = true;
+				forked_version = record.value;
+			}
+		}
 		close_internal(pipe[0]);
+
+		if (ret == 0 && have_version)
+			wait_for_exec_checkin(my_pid, forked_version);
 
 		if (ports_ticket && ret != 0) {
 			while (sys_wait4_nocancel(my_pid, NULL, 0, NULL) == -EINTR)

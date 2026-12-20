@@ -1097,6 +1097,13 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 	return code;
 }
 
+// The leeway only says how late the timer may fire, and the flags only say how urgent it is; the
+// timer fires at its expiry time, which is within both. Everything else is as for mk_timer_arm.
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t expire_time, uint64_t leeway, uint64_t flags)
+{
+	return mk_timer_arm_impl(name, expire_time);
+}
+
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
 {
 	int code = dserver_rpc_mk_timer_cancel(name, result_time);

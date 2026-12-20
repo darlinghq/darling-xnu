@@ -100,6 +100,17 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 		if (osa != NULL)
 		{
 			osa->sa_sigaction = sig_handlers[linux_signum];
+			if (linux_signum == LINUX_SIGTTIN || linux_signum == LINUX_SIGTTOU)
+			{
+				// An ignored terminal signal can survive exec before this image
+				// has saved a guest action. Do not expose a native handler.
+				ret = LINUX_SYSCALL(__NR_rt_sigaction, linux_signum, NULL, &olsa, sizeof(olsa.sa_mask));
+				if (ret < 0)
+					return errno_linux_to_bsd(ret);
+				bsd_sig_handler* previous = (bsd_sig_handler*) olsa.sa_sigaction;
+				if (previous == XNU_SIG_DFL || previous == XNU_SIG_IGN)
+					osa->sa_sigaction = previous;
+			}
 			osa->sa_flags = sigflags_reported(linux_signum);
 			// as XNU keeps it: SIGKILL and SIGSTOP cannot be blocked
 			osa->sa_mask = sig_masks[linux_signum] & ~((1u << (SIGKILL - 1)) | (1u << (SIGSTOP - 1)));
