@@ -38,6 +38,7 @@
  */
 
 #ifndef	__ASSEMBLER__
+#include <stdint.h>
 #include <sys/commpage.h>
  
 extern int _cpu_capabilities;
