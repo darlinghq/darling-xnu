@@ -7,9 +7,11 @@
 #include <mach/vm_page_size.h>
 #include <darling/emulation/conversion/mman/duct_mman.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darlingserver/rpc.h>
 
 /* maximum protection, as XNU keeps it per map entry.
  *
@@ -443,13 +445,42 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 {
 	int linux_prot;
 	int linux_flags = 0;
+	int shared_anonymous_fd = -1;
+	unsigned long shared_anonymous_size = 0;
 	void* ret;
 
 	linux_prot = prot_bsd_to_linux(prot);
 
+	if ((flags & (MAP_ANON | MAP_SHARED)) == (MAP_ANON | MAP_SHARED)) {
+		unsigned long page_mask = dc_page_size() - 1;
+		long truncated;
+
+		if (len > ~0ul - page_mask)
+			return (void*)(long)-EINVAL;
+		shared_anonymous_size = (len + page_mask) & ~page_mask;
+
+		shared_anonymous_fd = LINUX_SYSCALL(__NR_memfd_create,
+			"darling-shared-anonymous", LINUX_MFD_CLOEXEC);
+		if (shared_anonymous_fd < 0) {
+			return (void*)(long)errno_linux_to_bsd(shared_anonymous_fd);
+		}
+#ifdef __NR_ftruncate64
+		truncated = LINUX_SYSCALL(__NR_ftruncate64, shared_anonymous_fd,
+			LL_ARG(shared_anonymous_size));
+#else
+		truncated = LINUX_SYSCALL(__NR_ftruncate, shared_anonymous_fd,
+			LL_ARG(shared_anonymous_size));
+#endif
+		if (truncated < 0) {
+			LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
+			return (void*)(long)errno_linux_to_bsd(truncated);
+		}
+		fd = shared_anonymous_fd;
+	}
+
 	// if (flags & MAP_32BIT)
 	// 	linux_flags |= LINUX_MAP_32BIT;
-	if (flags & MAP_ANON)
+	if ((flags & MAP_ANON) && shared_anonymous_fd < 0)
 		linux_flags |= LINUX_MAP_ANONYMOUS;
 	if (flags & MAP_FIXED)
 		linux_flags |= LINUX_MAP_FIXED;
@@ -492,10 +523,23 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 	}
 #endif
 
-	if ((unsigned long)ret > (unsigned long) -4096)
+	if ((unsigned long)ret > (unsigned long) -4096) {
+		if (shared_anonymous_fd >= 0)
+			LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
 		ret = (void*)(long) errno_linux_to_bsd((int) ret);
-	else
+	} else if (shared_anonymous_fd >= 0) {
+		int registered = dserver_rpc_register_shared_memory(shared_anonymous_fd,
+			(uint64_t)(uintptr_t)ret, shared_anonymous_size);
+		LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
+		if (registered < 0) {
+			LINUX_SYSCALL(__NR_munmap, ret, len);
+			ret = (void*)(long)errno_linux_to_bsd(registered);
+		} else {
+			__darling_maxprot_forget((unsigned long) ret, len);
+		}
+	} else {
 		__darling_maxprot_forget((unsigned long) ret, len); /* a new mapping has the full maximum */
+	}
 
 	return ret;
 }
