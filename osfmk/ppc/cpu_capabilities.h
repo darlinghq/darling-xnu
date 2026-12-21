@@ -38,6 +38,7 @@
  */
 
 #ifndef	__ASSEMBLER__
+#include <sys/commpage.h>
  
 extern int _cpu_capabilities;
  
@@ -146,7 +147,7 @@ static __inline__ int _NumCPUs( void ) { return (_cpu_capabilities & kNumCPUs) >
  
 #define _COMM_PAGE_SIGNATURE			(_COMM_PAGE_BASE_ADDRESS+0x000)	// first few bytes are a signature
 #define _COMM_PAGE_VERSION				(_COMM_PAGE_BASE_ADDRESS+0x01E)	// 16-bit version#
-#define	_COMM_PAGE_THIS_VERSION			3								// this is version 3 of the commarea format
+#define	_COMM_PAGE_THIS_VERSION			3								// Darling: 3 (Apple's is 2) adds KERNEL_PAGE_SHIFT; mirrored in darling src/startup/mldr/emu/ppc/emu_ppc_commpage.c
   
 #define _COMM_PAGE_CPU_CAPABILITIES		(_COMM_PAGE_BASE_ADDRESS+0x020)	// mirror of extern int _cpu_capabilities
 #define _COMM_PAGE_NCPUS				(_COMM_PAGE_BASE_ADDRESS+0x021)	// number of configured CPUs
