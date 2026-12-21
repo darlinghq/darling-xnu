@@ -3,6 +3,7 @@
 
 #include <mach/mach_traps.h>
 #include <mach/vm_statistics.h>
+#include <mach/vm_purgable.h>
 #include <mach/kern_return.h>
 
 typedef struct voucher_mach_msg_state_s *voucher_mach_msg_state_t;
@@ -56,6 +57,7 @@ kern_return_t _kernelrpc_mach_port_unguard_trap_impl(mach_port_name_t target, ma
 kern_return_t _kernelrpc_mach_vm_allocate_trap_impl(mach_port_name_t target, mach_vm_offset_t *addr, mach_vm_size_t size, int flags);
 kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(mach_port_name_t target, mach_vm_address_t address, mach_vm_size_t size);
 kern_return_t _kernelrpc_mach_vm_map_trap_impl(mach_port_name_t target, mach_vm_offset_t *address, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_prot_t cur_protection);
+kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(mach_port_name_t target, mach_vm_offset_t address, vm_purgable_t control, int* state);
 kern_return_t _kernelrpc_mach_vm_protect_trap_impl(mach_port_name_t target, mach_vm_address_t address, mach_vm_size_t size, boolean_t set_maximum, vm_prot_t new_protection);
 
 kern_return_t macx_backing_store_recovery_impl(int pid);
