@@ -437,7 +437,7 @@ kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(
 // darlingserver RPC exists) and MACH_SEND_INVALID_DEST would send libsyscall to a MIG path Darling lacks, so it gets
 // KERN_INVALID_ARGUMENT, what mach_vm_purgable_control (osfmk/vm/vm_user.c:2120-2121) returns when it has no map.
 // The address and whether the region is purgeable are not checked; what XNU returns for non-purgeable memory and
-// what SET_STATE reports as the old state are pending Mac probe P63 (cl-notes-mac-requests.md).
+// what SET_STATE reports as the old state are pending a macOS probe (P63).
 kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
 				mach_port_name_t target,
 				mach_vm_offset_t address,
