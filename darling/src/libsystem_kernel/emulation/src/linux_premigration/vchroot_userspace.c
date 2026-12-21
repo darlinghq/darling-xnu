@@ -942,9 +942,12 @@ static bool vchroot_fast(struct context* ctxt, const char* input_path, int* out_
 	if (!vch_plain(path, in_prefix))
 		return false;
 
-	int rv = vch_resolve(path, in_prefix, ctxt->follow, ctxt->current_path, sizeof(ctxt->current_path));
+	// Resolve back into `path`: for a relative input, current_path is where the walk starts, so it must stay as it is
+	// unless the fast path succeeds.
+	int rv = vch_resolve(path, in_prefix, ctxt->follow, path, sizeof(path));
 	if (rv >= 0)
 	{
+		memcpy(ctxt->current_path, path, rv + 1);
 		if (rv == 1 && ctxt->current_path[0] == '/')
 		{
 			rv = 0;
