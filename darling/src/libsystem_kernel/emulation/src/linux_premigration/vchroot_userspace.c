@@ -73,6 +73,7 @@ extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);
 extern int strncasecmp_l(const char* str1, const char* str2, __SIZE_TYPE__ n, locale_t locale);
 extern char* strcat(char* dest, const char* src);
 extern char *strchr(const char *s, int c);
+extern __SIZE_TYPE__ strcspn(const char* s, const char* reject);
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 extern void* memmove(void* dest, const void* src, __SIZE_TYPE__ n);
 extern int memcmp(const void* dest, const void* src, __SIZE_TYPE__ n);
