@@ -676,10 +676,12 @@ struct context
 	bool follow;
 
 	unsigned int strict; // VCHROOT_STRICT bits of the request
-	int depth;           // components below the starting directory, for VCHROOT_RESOLVE_BENEATH
+	int depth;           // components ".." may pop, for VCHROOT_RESOLVE_BENEATH
+	int start_len;       // see struct vchroot_expand_args
 };
 
 static int vchroot_run(const char* path, struct context* ctxt);
+static bool vch_is_mount_link(const char* guest_path, const char* target);
 
 static int vch_lstat(const char* path, stat_t* st)
 {
@@ -997,6 +999,7 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
 	ctxt.strict = args->flags & VCHROOT_STRICT;
 	ctxt.depth = 0;
+	ctxt.start_len = -1;
 
 	const char* input_path = args->path;
 
@@ -1055,6 +1058,7 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 			ctxt.current_root = "";
 			ctxt.current_root_len = 0;
 		}
+		ctxt.start_len = ctxt.current_path_len;
 	}
 
 	int rv;
@@ -1068,6 +1072,7 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 		strcpy(args->path, ctxt.current_path);
 	else
 		strcpy(args->path, "/");
+	args->start_len = ctxt.start_len;
 
 	return rv;
 }
@@ -1239,9 +1244,6 @@ after_icase:
 						// Follow symlink if follow is true or if we haven't reached the end of the input path yet
 						if (ctxt->follow || *end)
 						{
-							if (ctxt->strict & VCHROOT_NOFOLLOW_ANY)
-								return -LINUX_ELOOP;
-
 							char link[512];
 							int rv;
 
@@ -1256,7 +1258,12 @@ after_icase:
 
 							link[rv] = '\0';
 
-							if (link[0] == '/' && (ctxt->strict & VCHROOT_RESOLVE_BENEATH))
+							// Darling's own links stand for mounts of host directories: a strict lookup goes through them.
+							const bool mount = ctxt->current_root_len > 0 &&
+								vch_is_mount_link(ctxt->current_path + ctxt->current_root_len, link);
+							if (!mount && (ctxt->strict & VCHROOT_NOFOLLOW_ANY))
+								return -LINUX_ELOOP;
+							if (!mount && link[0] == '/' && (ctxt->strict & VCHROOT_RESOLVE_BENEATH))
 								return -LINUX_EXDEV;
 
 							// https://github.com/darlinghq/darling/issues/916
@@ -1309,9 +1316,18 @@ after_icase:
 								ctxt->current_root_len = prefix_path_len;
 							}
 
+							const unsigned int strict = ctxt->strict;
+							if (mount)
+								ctxt->strict = 0;
+
 							rv = vchroot_run(link, ctxt);
 
 							ctxt->follow = orig_follow;
+							if (mount)
+							{
+								ctxt->strict = strict;
+								ctxt->depth = 0; // ".." may not leave the mount again
+							}
 
 							if (rv != 0)
 								return rv;
@@ -1330,6 +1346,7 @@ ignore_symlink:
 						ctxt->current_path_len = 0;
 						ctxt->current_root = "";
 						ctxt->current_root_len = 0;
+						ctxt->start_len = -1;
 					}
 				}
 			}
@@ -1414,9 +1431,25 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 // under it is the same path in the prefix. A program whose working directory is the host's /home/me/src sees
 // /home/me/src (as the paths it was given name it), not /Volumes/SystemRoot/home/me/src, which SwiftLint's
 // excluded paths (from a /home/... config path) never matched.
+// Whether the link at `guest_path` with `target` is one Darling makes to show a host directory in the guest:
+// /private/tmp, or a top-level /NAME (/dev, /home, ...) leading to /Volumes/SystemRoot/NAME.
+static bool vch_is_mount_link(const char* guest_path, const char* target)
+{
+	if (strcmp(guest_path, "/private/tmp") == 0)
+		return strcmp(target, "../Volumes/SystemRoot/tmp") == 0;
+
+	const char* name = guest_path + 1;
+	if (strchr(name, '/'))
+		return false;
+	if (*target == '/')
+		target++;
+	return strncmp(target, EXIT_PATH + 1, sizeof(EXIT_PATH) - 2) == 0 && target[sizeof(EXIT_PATH) - 2] == '/' &&
+		strcmp(target + sizeof(EXIT_PATH) - 1, name) == 0;
+}
+
 static bool vch_top_linked(const char* top, size_t len)
 {
-	char link[4096], target[sizeof(EXIT_PATH) + 256];
+	char link[4096], target[sizeof(EXIT_PATH) + 257];
 	if (len == 0 || len > 255 || prefix_path_len + 1 + len >= sizeof(link))
 		return false;
 	memcpy(link, prefix_path, prefix_path_len);
@@ -1428,8 +1461,10 @@ static bool vch_top_linked(const char* top, size_t len)
 #else
 	int n = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, target, sizeof(target));
 #endif
-	return n == (int) (sizeof(EXIT_PATH) + len) && memcmp(target, EXIT_PATH, sizeof(EXIT_PATH) - 1) == 0
-		&& target[sizeof(EXIT_PATH) - 1] == '/' && memcmp(target + sizeof(EXIT_PATH), top, len) == 0;
+	if (n != (int) (sizeof(EXIT_PATH) + len) || target[0] != '/')
+		return false;
+	target[n] = '\0';
+	return vch_is_mount_link(link + prefix_path_len, target);
 }
 
 int vchroot_unexpand(struct vchroot_unexpand_args* args)
