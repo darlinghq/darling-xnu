@@ -25,13 +25,15 @@
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
+#ifndef _BSD_MACHINE__PARAM_H_
+#define _BSD_MACHINE__PARAM_H_
+
 #if defined (__i386__) || defined (__x86_64__)
 #include <i386/_param.h>
-/* DARLING: also accept __aarch64__, the arm64 spelling of Linux compilers */
-#elif defined (__ppc__)
-#include <ppc/_param.h>
-#elif defined (__arm__) || defined (__arm64__) || defined (__aarch64__)
+#elif defined (__arm__) || defined (__arm64__)
 #include <arm/_param.h>
 #else
 #error architecture not supported
 #endif
+
+#endif /* _BSD_MACHINE__PARAM_H_ */
