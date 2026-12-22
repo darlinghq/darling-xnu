@@ -108,7 +108,8 @@ typedef int             vm_prot_t;
  */
 
 #define VM_PROT_NO_CHANGE_LEGACY       ((vm_prot_t) 0x08)
-#define VM_PROT_NO_CHANGE              ((vm_prot_t) 0x01000000)
+/* Darling: darlingserver's 7195 VM code only knows the old value. */
+#define VM_PROT_NO_CHANGE              VM_PROT_NO_CHANGE_LEGACY
 
 /*
  *      When a caller finds that he cannot obtain write permission on a

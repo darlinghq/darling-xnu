@@ -79,6 +79,8 @@
 #define HOST_IO_MAIN_PORT                3
 #define HOST_MAX_SPECIAL_KERNEL_PORT     7 /* room to grow */
 
+/* Darling: the older name, still used by iokitd and libsyscall's port_descriptions.c. */
+#define HOST_IO_MASTER_PORT              HOST_IO_MAIN_PORT
 #define HOST_LAST_SPECIAL_KERNEL_PORT    HOST_IO_MAIN_PORT
 
 /*
@@ -113,7 +115,11 @@
 #define HOST_MANAGEDAPPDISTD_PORT       (27 + HOST_MAX_SPECIAL_KERNEL_PORT)
 #define HOST_DOUBLEAGENTD_PORT          (28 + HOST_MAX_SPECIAL_KERNEL_PORT)
 
-#define HOST_MAX_SPECIAL_PORT           HOST_DOUBLEAGENTD_PORT
+/*
+ * Darling: darlingserver serves ports up to this one, and libsyscall's
+ * port_descriptions.c asserts it, so the three ports above stay out of range.
+ */
+#define HOST_MAX_SPECIAL_PORT           HOST_IOCOMPRESSIONSTATS_PORT
 /* MAX = last since rdar://59872249 */
 
 /* obsolete name */

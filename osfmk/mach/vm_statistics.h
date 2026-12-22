@@ -750,6 +750,9 @@ typedef struct {
 #define VM_MEMORY_MALLOC_NANO 11
 #define VM_MEMORY_MALLOC_MEDIUM 12
 #define VM_MEMORY_MALLOC_PROB_GUARD 13
+/* Apple's older spelling of the same tag, still used by the tree that is vendored today
+ * (libmalloc-317's pguard_malloc.c); the newer libmalloc uses the name above. */
+#define VM_MEMORY_MALLOC_PGUARD 13
 
 #define VM_MEMORY_MACH_MSG 20
 #define VM_MEMORY_IOKIT 21

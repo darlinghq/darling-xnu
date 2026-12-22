@@ -154,6 +154,20 @@ __END_DECLS
 #define CPU_TYPE_ARM            ((cpu_type_t) 12)
 #define CPU_TYPE_ARM64          (CPU_TYPE_ARM | CPU_ARCH_ABI64)
 #define CPU_TYPE_ARM64_32       (CPU_TYPE_ARM | CPU_ARCH_ABI64_32)
+
+/*
+ * RISC-V.  Apple's SDK carries these, the open-source xnu does not, and the values are the
+ * ones Apple's own ld64 defines for its Mach-O abstraction
+ * (src/abstraction/MachOFileAbstraction.hpp: "#define CPU_TYPE_RISCV32 24" next to
+ * "#define CPU_SUBTYPE_RISCV32_ALL 0").  cctools-1035.1.102 uses CPU_TYPE_RISCV32
+ * unconditionally in libstuff/reloc.c, so a guest build of that tree needs the name.
+ */
+#ifndef CPU_TYPE_RISCV32
+#define CPU_TYPE_RISCV32        ((cpu_type_t) 24)
+#endif
+#ifndef CPU_SUBTYPE_RISCV32_ALL
+#define CPU_SUBTYPE_RISCV32_ALL ((cpu_subtype_t) 0)
+#endif
 #define CPU_TYPE_MC88000        ((cpu_type_t) 13)
 #define CPU_TYPE_SPARC          ((cpu_type_t) 14)
 #define CPU_TYPE_I860           ((cpu_type_t) 15)

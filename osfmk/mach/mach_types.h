@@ -226,6 +226,13 @@ typedef mach_port_t             exception_handler_t;
 typedef exception_handler_t     *exception_handler_array_t;
 typedef mach_port_t             vm_task_entry_t;
 typedef mach_port_t             io_main_t;
+/* Darling: mach_host.defs and task.defs stay at 7195, so their MIG headers need these. */
+typedef mach_port_t             io_master_t;
+#ifndef KERNEL
+typedef mach_port_t             suid_cred_t;
+#endif
+typedef char suid_cred_path_t[1024];
+typedef uint32_t suid_cred_uid_t;
 typedef mach_port_t             UNDServerRef;
 typedef mach_port_t             mach_eventlink_t;
 

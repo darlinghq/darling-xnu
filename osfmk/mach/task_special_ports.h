@@ -86,6 +86,8 @@ typedef int     task_special_port_t;
  */
 
 /* Was TASK_SEATBELT_PORT      7        Seatbelt compiler/DEM port for task. */
+/* Darling: launchd and libsyscall's port_descriptions.c still use the name. */
+#define TASK_SEATBELT_PORT      7
 
 /* Was TASK_GSSD_PORT          8        which transformed to a host port */
 
