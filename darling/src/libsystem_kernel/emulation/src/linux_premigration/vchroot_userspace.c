@@ -1291,6 +1291,9 @@ after_icase:
 							if (++ctxt->symlinks_followed > MAX_SYMLINKS_FOLLOWED)
 								return -LINUX_ELOOP;
 							ctxt->depth--; // the link's own name, replaced by its target
+							const unsigned int strict = ctxt->strict;
+							if (mount)
+								ctxt->strict = 0; // the host's side of the mount is taken as it is
 
 							// resolve absolute symlinks within the prefix
 							//
@@ -1315,10 +1318,6 @@ after_icase:
 								ctxt->current_root = prefix_path;
 								ctxt->current_root_len = prefix_path_len;
 							}
-
-							const unsigned int strict = ctxt->strict;
-							if (mount)
-								ctxt->strict = 0;
 
 							rv = vchroot_run(link, ctxt);
 
