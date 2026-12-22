@@ -114,6 +114,8 @@ static int check_exec_only(int pfd, int flags)
 			ret = -LINUX_ELOOP;
 		else if (fmt == 0040000) // S_IFDIR
 			ret = (flags & BSD_O_DIRECTORY) ? 0 : -LINUX_EISDIR;
+		else if (fmt == 0140000) // S_IFSOCK
+			ret = -LINUX_EOPNOTSUPP;
 		else if (fmt != 0100000) // S_IFREG
 			ret = -LINUX_EACCES;
 	}
@@ -273,7 +275,8 @@ lookup:
 	if (ret >= 0 && (flags & BSD_O_EXEC))
 		ret = check_exec_only(ret, flags);
 	if (ret < 0)
-		ret = errno_vchroot_to_bsd(ret); // EXDEV: openat2() refusing to leave dfd
+		// under O_RESOLVE_BENEATH, EXDEV is openat2() refusing to leave dfd
+		ret = (flags & BSD_O_RESOLVE_BENEATH) ? errno_vchroot_to_bsd(ret) : errno_linux_to_bsd(ret);
 	else if (linux_flags & LINUX_O_PATH)
 		ret = reopen_non_symlink(ret, linux_flags);
 

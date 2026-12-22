@@ -1425,17 +1425,20 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	return 0;
 }
 
-// whether the prefix's own /TOP (LEN bytes) is a link to /Volumes/SystemRoot/TOP, which names the host's /TOP
-// (a prefix can link each top-level host dir the macOS root lacks, /home, /srv, ...): then a host path
-// under it is the same path in the prefix. A program whose working directory is the host's /home/me/src sees
-// /home/me/src (as the paths it was given name it), not /Volumes/SystemRoot/home/me/src, which SwiftLint's
-// excluded paths (from a /home/... config path) never matched.
 // Whether the link at `guest_path` with `target` is one Darling makes to show a host directory in the guest:
-// /private/tmp, or a top-level /NAME (/dev, /home, ...) leading to /Volumes/SystemRoot/NAME.
+// /private/tmp (which in the Termux layout leads to the tmp of an installation prefix), or a top-level /NAME (/dev, /home, ...) leading to /Volumes/SystemRoot/NAME.
 static bool vch_is_mount_link(const char* guest_path, const char* target)
 {
 	if (strcmp(guest_path, "/private/tmp") == 0)
-		return strcmp(target, "../Volumes/SystemRoot/tmp") == 0;
+	{
+		// ../Volumes/SystemRoot[<prefix>]/tmp, with nothing in <prefix> that climbs back out
+		static const char host[] = "../Volumes/SystemRoot/";
+		if (strncmp(target, host, sizeof(host) - 1) != 0)
+			return false;
+		const char* rest = target + sizeof(host) - 2;
+		const size_t len = strlen(rest);
+		return len >= 4 && strcmp(rest + len - 4, "/tmp") == 0 && vch_plain(rest, false);
+	}
 
 	const char* name = guest_path + 1;
 	if (strchr(name, '/'))
@@ -1446,6 +1449,11 @@ static bool vch_is_mount_link(const char* guest_path, const char* target)
 		strcmp(target + sizeof(EXIT_PATH) - 1, name) == 0;
 }
 
+// whether the prefix's own /TOP (LEN bytes) is a link to /Volumes/SystemRoot/TOP, which names the host's /TOP
+// (a prefix can link each top-level host dir the macOS root lacks, /home, /srv, ...): then a host path
+// under it is the same path in the prefix. A program whose working directory is the host's /home/me/src sees
+// /home/me/src (as the paths it was given name it), not /Volumes/SystemRoot/home/me/src, which SwiftLint's
+// excluded paths (from a /home/... config path) never matched.
 static bool vch_top_linked(const char* top, size_t len)
 {
 	char link[4096], target[sizeof(EXIT_PATH) + 257];

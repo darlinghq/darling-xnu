@@ -17,7 +17,7 @@ enum { D_RDONLY = 0, D_WRONLY = 1, D_NONBLOCK = 4, D_NOFOLLOW = 0x100, D_CREAT =
 	D_DIRECTORY = 0x100000, D_SYMLINK = 0x200000, D_NOFOLLOW_ANY = 0x20000000, D_EXEC = 0x40000000,
 	D_SEARCH = D_EXEC | D_DIRECTORY };
 enum { D_AT_FDCWD = -2, D_AT_NOFOLLOW = 0x20, D_AT_FOLLOW = 0x40, D_AT_REMOVEDIR = 0x80, D_AT_NOFOLLOW_ANY = 0x800, D_AT_BENEATH = 0x2000 };
-enum { D_ENOENT = 2, D_EBADF = 9, D_EACCES = 13, D_EEXIST = 17, D_ENOTDIR = 20, D_EISDIR = 21, D_EINVAL = 22, D_ELOOP = 62,
+enum { D_ENOENT = 2, D_EBADF = 9, D_EACCES = 13, D_EEXIST = 17, D_EXDEV = 18, D_ENOTDIR = 20, D_EISDIR = 21, D_EINVAL = 22, D_ELOOP = 62, D_EOPNOTSUPP = 102,
 	D_ENOTCAPABLE = 107 };
 
 long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int mode);
@@ -28,10 +28,12 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 
 // what the handlers need from the rest of libsystem_kernel
 static void (*before_openat2)(void);
-static int openat2_error, faccessat2_error;
+static int openat2_error, faccessat2_error, openat_error;
 
 long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
+	if (nr == SYS_openat && openat_error)
+		return -openat_error;
 	if (nr == SYS_faccessat2 && faccessat2_error)
 		return -faccessat2_error;
 	if (nr == SYS_openat2)
@@ -334,6 +336,28 @@ int main(void)
 	close(top_fd);
 	close(private_fd);
 
+	// the Termux layout: /private/tmp leads to the tmp below an installation prefix on the host
+	char termux[1800];
+	snprintf(termux, sizeof(termux), "%s/termux", S);
+	if (mkdir(termux, 0755))
+		die(termux);
+	snprintf(termux, sizeof(termux), "%s/termux/tmp", S);
+	if (mkdir(termux, 0755))
+		die(termux);
+	const struct { const char* below; int want; } targets[] = {
+		{ "/termux/tmp", 0 },
+		{ "/termux/../termux/tmp", D_ELOOP },
+		{ "/termux", D_ELOOP },
+	};
+	for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
+	{
+		snprintf(target, sizeof(target), "../Volumes/SystemRoot%s%s", S, targets[i].below);
+		if (unlink(host("/private/tmp")))
+			die("unlink /private/tmp");
+		mkl("/private/tmp", target);
+		OPEN("/private/tmp", D_NOFOLLOW_ANY, targets[i].want);
+	}
+
 	// O_SEARCH and O_EXEC
 	long s = sys_openat_nocancel(D_AT_FDCWD, "/d/search", D_SEARCH, 0);
 	check("O_SEARCH on a directory without read permission", s >= 0, s);
@@ -381,6 +405,12 @@ int main(void)
 	OPEN("/d/made", D_EXEC | D_CREAT, 0);
 	OPEN("/d/made", D_EXEC | D_TRUNC, 0);
 	OPEN("/d/search", D_SEARCH | D_CREAT, D_EINVAL);
+	if (mknod(host("/d/socket"), S_IFSOCK | 0755, 0))
+		die("socket");
+	OPEN("/d/socket", D_EXEC, D_EOPNOTSUPP);
+	openat_error = EXDEV; // not a refusal to leave anywhere
+	OPEN("/d/file", D_RDONLY, D_EXDEV);
+	openat_error = 0;
 	// readable objects get an ordinary descriptor, so the calls O_PATH lacks keep working
 	long readable = sys_openat_nocancel(D_AT_FDCWD, "/d/sub", D_SEARCH, 0);
 	check("fsync and fchmod on an O_SEARCH descriptor",

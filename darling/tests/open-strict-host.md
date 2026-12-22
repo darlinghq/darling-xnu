@@ -13,17 +13,20 @@ Expected output: `PASS strict open`. `open-strict.c` is the guest program for Da
 `PASS open strict`).
 
 Darling's links that stand for host directories (`/private/tmp`, and a top-level `/NAME` leading to
-`/Volumes/SystemRoot/NAME`, such as `/dev`) are mounts to a strict lookup, not symbolic links. The Termux layout's
-`/private/tmp` link, which has another target, is still refused.
+`/Volumes/SystemRoot/NAME`, such as `/dev`) are mounts to a strict lookup, not symbolic links. In the Termux layout `/private/tmp` leads to
+`/Volumes/SystemRoot<prefix>/tmp`, which counts too as long as the target has no `..` after `SystemRoot`.
 
 Guarantees against a concurrent change of the path:
 
 - Opens use `openat2(RESOLVE_NO_SYMLINKS)`, and relative `RESOLVE_BENEATH` opens start from the caller's descriptor
   with `RESOLVE_BENEATH`, so neither a swapped-in link nor a renamed starting directory redirects them.
 - Without `openat2()` (Linux before 5.6, or a seccomp filter) only a link swapped in as the last component is refused.
-- A path through a mount is opened by its absolute host path.
+- A path through a mount is opened by its absolute host path, also under `RESOLVE_BENEATH`. That is safe because the
+  target of a mount link is fixed: only Darling's own targets pass, so the path cannot be pointed elsewhere, and
+  `RESOLVE_NO_SYMLINKS` still refuses a link put into it.
 - The other calls check the path and then act on it: a link swapped in between is followed.
 
 `O_EXEC` and `O_SEARCH` check the type and the execute permission, then give an ordinary read-only descriptor, so
-`fchmod`, `fsync`, extended attributes and locks work on it. Unlike macOS it stays readable. Only an object that cannot
-be opened for reading gets an `O_PATH` descriptor, on which those calls fail with `EBADF`.
+`fchmod`, `fsync`, extended attributes and locks work on it. Unlike macOS it stays readable. If reopening it for reading
+fails, for whatever reason, the descriptor stays `O_PATH`, on which those calls fail with `EBADF`. With `O_CREAT` or
+`O_TRUNC`, `O_EXEC` is ignored: neither the type nor the execute permission is checked.
