@@ -48,6 +48,7 @@
 #define BSD_O_DSYNC 0x400000
 #define BSD_O_CLOEXEC 0x1000000
 #define BSD_O_NOFOLLOW_ANY 0x20000000
+#define BSD_O_EXEC 0x40000000 // O_SEARCH is O_EXEC | O_DIRECTORY
 
 int oflags_bsd_to_linux(int flags);
 int setfl_bsd_to_linux(int flags);

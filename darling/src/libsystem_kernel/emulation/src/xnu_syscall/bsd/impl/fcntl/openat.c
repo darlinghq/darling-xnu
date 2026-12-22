@@ -70,6 +70,7 @@ static int reopen_non_symlink(int pfd, int linux_flags)
 }
 
 #define LINUX_RESOLVE_NO_SYMLINKS 0x04
+#define LINUX_X_OK 1
 
 // openat() of a path from a strict lookup. The lookup has resolved every link that may be followed, so a link the
 // kernel meets now was put there since: openat2() refuses it, closing the gap between the check and the open.
@@ -89,6 +90,28 @@ static long open_resolved(bool cancelable, int dfd, const char* path, int linux_
 	if (ret == -LINUX_ENOSYS)
 		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, dfd, path, linux_flags, mode);
 	return ret;
+}
+
+// O_EXEC and O_SEARCH need no read permission, hence O_PATH, which checks none on the object itself: check for the
+// execute (search) permission macOS asks for. Returns the descriptor, or a Linux error after closing it.
+static int check_exec_only(int pfd, int flags)
+{
+	struct linux_stat st;
+	int ret = host_file_stat(pfd, &st);
+	if (ret == 0 && (st.st_mode & 0170000) == 0120000) // S_IFLNK: only O_SYMLINK may open the link itself
+		ret = (flags & BSD_O_SYMLINK) ? 0 : -LINUX_ELOOP;
+	else if (ret == 0)
+	{
+		char path[32];
+		__simple_sprintf(path, "/proc/self/fd/%d", pfd);
+		ret = LINUX_SYSCALL(__NR_faccessat, LINUX_AT_FDCWD, path, LINUX_X_OK);
+	}
+	if (ret < 0)
+	{
+		LINUX_SYSCALL(__NR_close, pfd);
+		return ret;
+	}
+	return pfd;
 }
 
 long sys_openat(int fd, const char* filename, int flags, unsigned int mode)
@@ -142,6 +165,9 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 		return -EFAULT;
 
 	if ((flags & BSD_O_NOFOLLOW_ANY) && (flags & BSD_O_NOFOLLOW))
+		return -EINVAL;
+	// execute/search only takes no access mode; O_PATH would ignore O_CREAT and O_TRUNC, so refuse them
+	if ((flags & BSD_O_EXEC) && (flags & (BSD_O_WRONLY | BSD_O_RDWR | BSD_O_CREAT | BSD_O_TRUNC)))
 		return -EINVAL;
 
 	linux_flags = oflags_bsd_to_linux(flags);
@@ -206,9 +232,11 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 		ret = open_resolved(cancelable, vc.dfd, vc.path, linux_flags, mode);
 	else
 		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
+	if (ret >= 0 && (flags & BSD_O_EXEC))
+		ret = check_exec_only(ret, flags);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else if (linux_flags & LINUX_O_PATH)
+	else if ((linux_flags & LINUX_O_PATH) && !(flags & BSD_O_EXEC))
 		ret = reopen_non_symlink(ret, linux_flags);
 
 	return nofile_limit_check_new(ret);

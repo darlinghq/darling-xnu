@@ -38,7 +38,7 @@ int oflags_bsd_to_linux(int flags)
 		linux_flags |= LINUX_O_CLOEXEC;
 	if (flags & BSD_O_NOCTTY)
 		linux_flags |= LINUX_O_NOCTTY;
-	if (flags & BSD_O_SYMLINK)
+	if (flags & (BSD_O_SYMLINK | BSD_O_EXEC))
 		linux_flags |= LINUX_O_PATH;
 
 	return linux_flags;
