@@ -12,12 +12,14 @@
 
 #include <stddef.h>
 
+#define MADV_DONTNEED 4
 #define MADV_FREE 5
 #define MADV_FREE_REUSABLE 7
 #define MADV_FREE_REUSE 8
 #define MADV_ZERO 11
 
 #define LINUX_MADV_FREE 8
+#define LINUX_MADV_COLD 20
 #define LINUX_MADV_POPULATE_WRITE 23
 
 // MADV_POPULATE_WRITE needs Linux 5.14. Probe once with an empty range:
@@ -85,8 +87,11 @@ static int range_mapped(unsigned long start, unsigned long len)
 
 		if (chunk > len)
 			chunk = len;
-		if (LINUX_SYSCALL(__NR_mincore, start, chunk, residency) == -LINUX_ENOMEM)
-			return 0;
+		long ret = LINUX_SYSCALL(__NR_mincore, start, chunk, residency);
+		// Stop on any error: a start the host page size rejects would
+		// otherwise be retried over the whole length.
+		if (ret < 0)
+			return ret != -LINUX_ENOMEM;
 		start += chunk;
 		len -= chunk;
 	}
@@ -191,6 +196,24 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		if (ret < 0)
 			ret = errno_linux_to_bsd(ret);
 		return ret;
+	}
+
+	if (advice == MADV_DONTNEED)
+	{
+		// madvise(2): an access expectation; only MADV_FREE gives up the
+		// contents. Linux's MADV_DONTNEED discards them, MADV_COLD does not.
+		unsigned long start = (unsigned long) addr;
+		unsigned long end = start + len;
+
+		// a range that wraps, also once rounded to pages, stays EINVAL
+		if (end < start || end > -4096UL)
+			return -EINVAL;
+		ret = LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_MADV_COLD);
+		// madvise(2): EINVAL for unallocated regions. Linux's EINVAL (locked
+		// pages, before 5.4) says nothing about holes, so look for them.
+		if (ret == -LINUX_ENOMEM || (ret == -LINUX_EINVAL && !range_mapped(start, len)))
+			return -EINVAL;
+		return 0;
 	}
 
 	// advice < 0 are identical between OS X and Linux
