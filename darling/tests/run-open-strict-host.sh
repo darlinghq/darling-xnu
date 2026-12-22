@@ -39,6 +39,7 @@ flags="-std=gnu11 -O1 -g -Wall -Wno-unused-function $arch"
 objects=
 for source in xnu_syscall/bsd/impl/fcntl/openat.c xnu_syscall/bsd/impl/unistd/faccessat.c \
 	xnu_syscall/bsd/impl/unistd/fchmodat.c xnu_syscall/bsd/impl/unistd/unlinkat.c \
+	xnu_syscall/bsd/impl/unistd/linkat.c \
 	xnu_syscall/bsd/helper/misc/common_at.c conversion/fcntl/open.c conversion/errno.c; do
 	object=$work/$(basename "$source" .c).o
 	$cc $flags -D__DARWIN_UNIX03=1 -D__DARWIN_C_LEVEL=900000L -I"$work/guest" -I"$work/inc" -c "$emu/src/$source" -o "$object"

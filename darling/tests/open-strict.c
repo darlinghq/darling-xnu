@@ -8,6 +8,8 @@
 #include <string.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #ifndef O_NOFOLLOW_ANY
@@ -67,6 +69,17 @@ int main(void)
 	}
 	int d = open("d", O_RDONLY | O_DIRECTORY);
 
+	// Darling shows these host directories through links of its own, which are not links to the guest
+	OPEN(AT_FDCWD, "/dev/null", O_NOFOLLOW_ANY, 0);
+	snprintf(path, sizeof(path), "/private/tmp/%s/d/sub/file", strrchr(root, '/') + 1);
+	OPEN(AT_FDCWD, path, O_NOFOLLOW_ANY, 0);
+	// a path as F_GETPATH reports it, for a file in the home directory's file system
+	int known = open(getenv("HOME") ? getenv("HOME") : "/", O_RDONLY);
+	char reported[MAXPATHLEN];
+	CALL(fcntl(known, F_GETPATH, reported), 0);
+	OPEN(AT_FDCWD, reported, O_RDONLY | O_NOFOLLOW_ANY, 0);
+	close(known);
+
 	OPEN(d, "sub/file", O_NOFOLLOW_ANY, 0);
 	snprintf(path, sizeof(path), "%s/d/sub/file", root);
 	OPEN(AT_FDCWD, path, O_NOFOLLOW_ANY, 0);
@@ -124,9 +137,28 @@ int main(void)
 	CALL(open("d/search", O_RDONLY), EACCES);
 	CALL(open("d/file", O_SEARCH), ENOTDIR);
 	CALL(open("d/file", O_EXEC), EACCES);
+	CALL(open("d/sub", O_EXEC), EISDIR);
+	CALL(mkfifo("d/fifo", 0755), 0);
+	CALL(open("d/fifo", O_EXEC), EACCES);
+	CALL(open("d/made", O_EXEC | O_CREAT, 0644), 0);
+	CALL(open("d/made", O_EXEC | O_TRUNC), 0);
+
+	int r = open("d/sub", O_SEARCH);
+	expect(__LINE__, "O_SEARCH on a readable directory", r < 0 ? -1 : 0, 0);
+	if (r >= 0)
+	{
+		char value[16];
+		struct timeval times[2] = {{0, 0}, {0, 0}};
+		CALL(fchmod(r, 0755), 0);
+		CALL(fsync(r), 0);
+		CALL(fgetxattr(r, "org.darlinghq.absent", value, sizeof(value), 0, 0), ENOATTR);
+		CALL(futimes(r, times), 0);
+		CALL(dup(r), 0);
+		close(r);
+	}
 
 	chmod("d/search", 0755);
-	const char* files[] = {"d/search/file", "d/sub/file", "d/sub/new", "d/file", "d/last", "d/mid", "d/up", "d/dangling"};
+	const char* files[] = {"d/search/file", "d/sub/file", "d/sub/new", "d/file", "d/last", "d/mid", "d/up", "d/dangling", "d/fifo", "d/made"};
 	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++)
 		unlink(files[i]);
 	rmdir("d/search");

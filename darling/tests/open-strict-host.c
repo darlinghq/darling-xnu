@@ -1,5 +1,5 @@
 // Host test of O_NOFOLLOW_ANY, O_RESOLVE_BENEATH, O_SEARCH/O_EXEC and the matching AT_ flags: the production
-// openat, faccessat, fchmodat and unlinkat handlers over the production path lookup, on the host kernel.
+// openat, faccessat, fchmodat, unlinkat and linkat handlers over the production path lookup, on the host kernel.
 // Build and run with run-open-strict-host.sh. See open-strict-host.md.
 
 #define TEST 1
@@ -13,28 +13,31 @@
 #include <stdarg.h>
 
 // Darwin values (<sys/fcntl.h>, <sys/errno.h>)
-enum { D_RDONLY = 0, D_WRONLY = 1, D_NOFOLLOW = 0x100, D_CREAT = 0x200, D_EXCL = 0x800, D_BENEATH = 0x1000,
+enum { D_RDONLY = 0, D_WRONLY = 1, D_NONBLOCK = 4, D_NOFOLLOW = 0x100, D_CREAT = 0x200, D_TRUNC = 0x400, D_EXCL = 0x800, D_BENEATH = 0x1000,
 	D_DIRECTORY = 0x100000, D_SYMLINK = 0x200000, D_NOFOLLOW_ANY = 0x20000000, D_EXEC = 0x40000000,
 	D_SEARCH = D_EXEC | D_DIRECTORY };
-enum { D_AT_FDCWD = -2, D_AT_NOFOLLOW = 0x20, D_AT_REMOVEDIR = 0x80, D_AT_NOFOLLOW_ANY = 0x800, D_AT_BENEATH = 0x2000 };
-enum { D_ENOENT = 2, D_EBADF = 9, D_EACCES = 13, D_EEXIST = 17, D_ENOTDIR = 20, D_EINVAL = 22, D_ELOOP = 62,
+enum { D_AT_FDCWD = -2, D_AT_NOFOLLOW = 0x20, D_AT_FOLLOW = 0x40, D_AT_REMOVEDIR = 0x80, D_AT_NOFOLLOW_ANY = 0x800, D_AT_BENEATH = 0x2000 };
+enum { D_ENOENT = 2, D_EBADF = 9, D_EACCES = 13, D_EEXIST = 17, D_ENOTDIR = 20, D_EISDIR = 21, D_EINVAL = 22, D_ELOOP = 62,
 	D_ENOTCAPABLE = 107 };
 
 long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int mode);
 long sys_faccessat(int fd, const char* filename, int amode, int flag);
 long sys_fchmodat(int fd, const char* path, int mode, int flag);
 long sys_unlinkat(int fd, const char* path, int flag);
+long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag);
 
 // what the handlers need from the rest of libsystem_kernel
 static void (*before_openat2)(void);
-static bool no_openat2;
+static int openat2_error, faccessat2_error;
 
 long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
+	if (nr == SYS_faccessat2 && faccessat2_error)
+		return -faccessat2_error;
 	if (nr == SYS_openat2)
 	{
-		if (no_openat2)
-			return -ENOSYS;
+		if (openat2_error)
+			return -openat2_error;
 		if (before_openat2)
 			before_openat2();
 	}
@@ -63,6 +66,7 @@ int __simple_sprintf(char* out, const char* format, ...)
 	va_end(args);
 	return n;
 }
+bool host_platform_is_android(void) { return false; }
 int dserver_rpc_console_open(int* out) { *out = -D_EINVAL; return 0; }
 
 static int failures;
@@ -129,6 +133,28 @@ static void swap_dir_for_link(void)
 	if (rename(host("/d/sub"), host("/d/sub.moved")) || symlink(host("/outside"), host("/d/sub")))
 		die("swap");
 }
+// another directory takes the name of the one a descriptor was opened on
+static void replace_start_dir(void)
+{
+	before_openat2 = NULL;
+	if (rename(host("/r"), host("/r.moved")) || mkdir(host("/r"), 0755) || mkdir(host("/r/sub"), 0755))
+		die("rename start");
+	int fd = open(host("/r/sub/file"), O_CREAT | O_WRONLY, 0644);
+	if (fd < 0 || write(fd, "other", 5) != 5)
+		die("other file");
+	close(fd);
+}
+
+// the descriptor must lead to the (empty) file of the directory dfd was opened on
+static void expect_original(int line, long rv)
+{
+	char what[64], c;
+	snprintf(what, sizeof(what), "line %d: stayed in the renamed directory", line);
+	check(what, rv >= 0 && read(rv, &c, 1) == 0, rv);
+	if (rv >= 0)
+		close(rv);
+}
+
 static void restore_dir(void)
 {
 	if (unlink(host("/d/sub")) || rename(host("/d/sub.moved"), host("/d/sub")))
@@ -249,13 +275,64 @@ int main(void)
 	OPENAT(d, "sub/file", D_NOFOLLOW_ANY, D_ELOOP);
 	restore_dir();
 	before_openat2 = swap_dir_for_link;
-	OPENAT(d, "sub/file", D_BENEATH, D_ELOOP);
+	OPENAT(d, "sub/file", D_BENEATH, D_ENOTCAPABLE); // looked up again: the link is absolute
 	restore_dir();
-	// without openat2() (Linux < 5.6) the lookup's answer stands
-	no_openat2 = true;
-	OPENAT(d, "sub/file", D_NOFOLLOW_ANY, 0);
-	OPENAT(d, "mid/file", D_NOFOLLOW_ANY, D_ELOOP);
-	no_openat2 = false;
+	// without openat2() (Linux < 5.6, seccomp) the lookup's answer stands
+	const int unavailable[] = { ENOSYS, EPERM };
+	for (int i = 0; i < 2; i++)
+	{
+		openat2_error = unavailable[i];
+		OPENAT(d, "sub/file", D_NOFOLLOW_ANY, 0);
+		OPENAT(d, "mid/file", D_NOFOLLOW_ANY, D_ELOOP);
+		openat2_error = 0;
+	}
+
+	// the starting directory renamed between the lookup and the open
+	mkd("/r");
+	mkd("/r/sub");
+	mkf("/r/sub/file");
+	int r = open(host("/r"), O_RDONLY | O_DIRECTORY);
+	before_openat2 = replace_start_dir;
+	expect_original(__LINE__, sys_openat_nocancel(r, "sub/file", D_BENEATH, 0));
+	close(r);
+	before_openat2 = NULL;
+
+	// flags openat2() is stricter about than openat()
+	OPENAT(d, "last", D_SYMLINK | D_NOFOLLOW_ANY | D_NONBLOCK, 0);
+	long m = sys_openat_nocancel(d, "sub/mode", D_WRONLY | D_CREAT | D_NOFOLLOW_ANY, 0100644);
+	check("create with file type bits in the mode", m >= 0, m);
+	if (m >= 0)
+		close(m);
+
+	// Darling's links to host directories are mounts, so a strict lookup goes through them
+	char top[256], target[1800], mount_path[1800];
+	snprintf(top, sizeof(top), "%.*s", (int)strcspn(S + 1, "/"), S + 1);
+	snprintf(target, sizeof(target), "/Volumes/SystemRoot/%s", top);
+	snprintf(mount_path, sizeof(mount_path), "/%s", top);
+	mkl(mount_path, target);
+	mkl("/dev", "Volumes/SystemRoot/dev");
+	mkd("/private");
+	mkl("/private/tmp", "../Volumes/SystemRoot/tmp");
+	mkl("/private/other", "../Volumes/SystemRoot/tmp"); // not one of Darling's
+	mkl("/dev2", "Volumes/SystemRoot/dev");
+	mkl("/d/dev", "../Volumes/SystemRoot/dev");
+	OPEN("/dev/null", D_NOFOLLOW_ANY, 0);
+	OPEN("/private/tmp", D_NOFOLLOW_ANY, 0);
+	OPEN("/private/tmp/open-strict-absent", D_NOFOLLOW_ANY, D_ENOENT);
+	snprintf(mount_path, sizeof(mount_path), "%s/real/prefix/d/file", S);
+	OPEN(mount_path, D_NOFOLLOW_ANY, 0);
+	OPEN("/private/other", D_NOFOLLOW_ANY, D_ELOOP);
+	OPEN("/dev2/null", D_NOFOLLOW_ANY, D_ELOOP);
+	OPEN("/d/dev/null", D_NOFOLLOW_ANY, D_ELOOP);
+	int top_fd = open(P, O_RDONLY | O_DIRECTORY), private_fd = open(host("/private"), O_RDONLY | O_DIRECTORY);
+	OPENAT(top_fd, "dev/null", D_BENEATH, 0);
+	OPENAT(private_fd, "tmp", D_BENEATH, 0);
+	OPENAT(top_fd, "dev/..", D_BENEATH, D_ENOTCAPABLE);
+	OPENAT(private_fd, "tmp/../d", D_BENEATH, D_ENOTCAPABLE);
+	OPENAT(top_fd, "dev2/null", D_BENEATH, 0);          // a relative link that stays below
+	OPENAT(d, "dev/null", D_BENEATH, D_ENOTCAPABLE);    // leaves /d
+	close(top_fd);
+	close(private_fd);
 
 	// O_SEARCH and O_EXEC
 	long s = sys_openat_nocancel(D_AT_FDCWD, "/d/search", D_SEARCH, 0);
@@ -284,16 +361,32 @@ int main(void)
 	OPEN("/d/dirlink", D_SEARCH, 0);
 	OPEN("/d/dirlink", D_SEARCH | D_NOFOLLOW_ANY, D_ELOOP);
 	OPEN("/d/last", D_EXEC | D_NOFOLLOW, D_ELOOP);
-	long x = sys_openat_nocancel(D_AT_FDCWD, "/d/tool", D_EXEC, 0);
-	check("O_EXEC on an executable", x >= 0, x);
+	mkf("/d/execonly");
+	if (chmod(host("/d/execonly"), 0111))
+		die("chmod");
+	long x = sys_openat_nocancel(D_AT_FDCWD, "/d/execonly", D_EXEC, 0);
+	check("O_EXEC on an execute-only file", x >= 0, x);
 	if (x >= 0)
 	{
 		char c;
-		check("reading an O_EXEC descriptor fails", read(x, &c, 1) == -1 && errno == EBADF, -errno);
+		check("an execute-only descriptor cannot be read", read(x, &c, 1) == -1 && errno == EBADF, -errno);
 		close(x);
 	}
 	OPEN("/d/tool", D_EXEC | D_WRONLY, D_EINVAL);
-	OPEN("/d/absent", D_EXEC | D_CREAT, D_EINVAL);
+	OPEN("/d/sub", D_EXEC, D_EISDIR);
+	OPEN("/d/last", D_EXEC | D_SYMLINK, D_EACCES);
+	if (mkfifo(host("/d/fifo"), 0755))
+		die("fifo");
+	OPEN("/d/fifo", D_EXEC, D_EACCES);
+	OPEN("/d/made", D_EXEC | D_CREAT, 0);
+	OPEN("/d/made", D_EXEC | D_TRUNC, 0);
+	OPEN("/d/search", D_SEARCH | D_CREAT, D_EINVAL);
+	// readable objects get an ordinary descriptor, so the calls O_PATH lacks keep working
+	long readable = sys_openat_nocancel(D_AT_FDCWD, "/d/sub", D_SEARCH, 0);
+	check("fsync and fchmod on an O_SEARCH descriptor",
+		readable >= 0 && fsync(readable) == 0 && fchmod(readable, 0755) == 0, -errno);
+	if (readable >= 0)
+		close(readable);
 
 	// AT_SYMLINK_NOFOLLOW_ANY and AT_RESOLVE_BENEATH
 	CALL(sys_faccessat(d, "sub/file", R_OK, D_AT_NOFOLLOW_ANY | D_AT_BENEATH), 0);
@@ -304,6 +397,15 @@ int main(void)
 	CALL(sys_fchmodat(d, "sub/file", 0644, D_AT_NOFOLLOW_ANY), 0);
 	CALL(sys_fchmodat(d, "mid/file", 0600, D_AT_NOFOLLOW_ANY), D_ELOOP);
 	CALL(sys_fchmodat(d, "../outside/file", 0600, D_AT_BENEATH), D_ENOTCAPABLE);
+	faccessat2_error = ENOSYS; // Linux < 5.8
+	CALL(sys_faccessat(d, "sub/file", R_OK, D_AT_NOFOLLOW_ANY), 0);
+	CALL(sys_faccessat(d, "last", F_OK, D_AT_NOFOLLOW_ANY), 0);
+	CALL(sys_faccessat(d, "absent", F_OK, D_AT_NOFOLLOW_ANY), D_ENOENT);
+	faccessat2_error = 0;
+	CALL(sys_linkat(d, "mid/file", d, "linked", D_AT_NOFOLLOW_ANY), D_ELOOP);
+	CALL(sys_linkat(d, "up", d, "linked", D_AT_FOLLOW | D_AT_BENEATH), D_ENOTCAPABLE);
+	CALL(sys_linkat(d, "sub/file", d, "linked", D_AT_NOFOLLOW_ANY | D_AT_BENEATH), 0);
+	CALL(sys_unlinkat(d, "linked", D_AT_BENEATH), 0);
 	CALL(sys_unlinkat(d, "mid/file", D_AT_NOFOLLOW_ANY), D_ELOOP);
 	CALL(sys_unlinkat(d, "../outside/file", D_AT_BENEATH), D_ENOTCAPABLE);
 	CALL(sys_unlinkat(d, "dangling", D_AT_NOFOLLOW_ANY), 0); // the link itself
