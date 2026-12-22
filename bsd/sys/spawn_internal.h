@@ -80,6 +80,8 @@ typedef enum {
 	PSPA_IMP_WATCHPORTS = 3,
 	PSPA_REGISTERED_PORTS = 4,
 	PSPA_PTRAUTH_TASK_PORT = 5,
+	/* DARLING: posix_spawnattr_setsuidcredport_np in libsyscall still uses it */
+	PSPA_SUID_CRED = 6,
 } pspa_t;
 
 /*
@@ -123,6 +125,8 @@ typedef struct _ps_mac_policy_extension {
 		uint64_t        data;
 		/* In kernel space, offset into the pool of all extensions' data */
 		uint64_t        dataoff;
+		/* DARLING: the posix_spawn emulation reads the address as a pointer */
+		void            *datap;
 	};
 	uint64_t                datalen;
 } _ps_mac_policy_extension_t;

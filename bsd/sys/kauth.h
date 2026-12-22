@@ -49,7 +49,8 @@
 #include <sys/ucred.h>
 #include <sys/lock.h>   /* lck_grp_t */
 #endif /* KERNEL */
-#if KERNEL_PRIVATE
+/* DARLING: the SDK lacks kern/smr_types.h, and zprint builds with KERNEL_PRIVATE */
+#if KERNEL_PRIVATE && __has_include(<kern/smr_types.h>)
 #include <kern/smr_types.h>
 #endif
 

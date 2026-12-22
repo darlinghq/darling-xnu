@@ -1357,9 +1357,10 @@ __BEGIN_DECLS
 
 __END_DECLS
 
-#if defined(KERNEL) || (defined(PRIVATE) && !defined(MODULES_SUPPORTED))
+/* DARLING: include it whenever the SDK has it, as xnu-7195 did; consumers build without PRIVATE */
+#if defined(__has_include) && __has_include(<sys/kdebug_private.h>)
 #include <sys/kdebug_private.h>
-#endif // defined(KERNEL) || (defined(PRIVATE) && !defined(MODULES_SUPPORTED))
+#endif
 
 #ifdef KERNEL
 #include <sys/kdebug_kernel.h>
