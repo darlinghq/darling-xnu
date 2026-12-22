@@ -3,19 +3,10 @@
 #include <stdint.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/conversion/iovec.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
-
-#if defined(__i386__) || defined(__arm__)
-#define LINUX_IPC_64 0x100
-#else
-#define LINUX_IPC_64 0
-#endif
-
-#define IPCOP_semop	1
-#define IPCOP_semget	2
-#define IPCOP_semctl	3
 
 #define IPC_SET 1
 #define IPC_STAT 2
@@ -24,7 +15,17 @@ static const int cmd_map[] = { // bsd cmds to linux cmds
 	0, 1, 2, 14, 11, 12, 13, 15, 16, 17
 };
 
-extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+// Copies to or from the caller's buffer, giving EFAULT for a bad one instead of crashing
+static long copy_user(int nr, void* local, void* user, unsigned long size)
+{
+	struct linux_iovec from = { (LINUX_PTR(void*)) local, size };
+	struct linux_iovec to = { (LINUX_PTR(void*)) user, size };
+	long ret = LINUX_SYSCALL(nr, LINUX_SYSCALL0(__NR_getpid), &from, 1, &to, 1, 0);
+
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	return ret == (long) size ? 0 : -EFAULT;
+}
 
 long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
 {
@@ -32,32 +33,44 @@ long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
 		return -EINVAL;
 
 	int linux_cmd = cmd_map[cmd];
+	struct linux_semid_ds linux_ds = {0};
+	struct bsd_semid_ds bsd_ds = {0};
+	// the whole union: val and array go to the kernel as they are
+	void* linux_arg = arg.buf;
 
-#ifdef __NR_semctl
-	int ret = LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, arg.buf);
-#else
-	int ret = LINUX_SYSCALL(__NR_ipc, IPCOP_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, &arg.buf);
-#endif
+	if (cmd == IPC_SET)
+	{
+		long err = copy_user(__NR_process_vm_readv, &bsd_ds, arg.buf, sizeof(bsd_ds));
+		if (err)
+			return err;
+
+		linux_ds.sem_perm.uid = bsd_ds.sem_perm.uid;
+		linux_ds.sem_perm.gid = bsd_ds.sem_perm.gid;
+		linux_ds.sem_perm.mode = bsd_ds.sem_perm.mode;
+	}
+	if (cmd == IPC_SET || cmd == IPC_STAT)
+		linux_arg = &linux_ds;
+
+	// no IPC_64: only ipc() takes it, semctl always uses the 64-bit structures
+	int ret = LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd, linux_arg);
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
-	if (cmd == IPC_SET || cmd == IPC_STAT)
+	if (cmd == IPC_STAT)
 	{
-		struct linux_semid_ds orig;
+		bsd_ds.sem_perm.uid = linux_ds.sem_perm.uid;
+		bsd_ds.sem_perm.gid = linux_ds.sem_perm.gid;
+		bsd_ds.sem_perm.cuid = linux_ds.sem_perm.cuid;
+		bsd_ds.sem_perm.cgid = linux_ds.sem_perm.cgid;
+		bsd_ds.sem_perm.mode = linux_ds.sem_perm.mode;
+		bsd_ds.sem_perm._seq = linux_ds.sem_perm.seq;
+		bsd_ds.sem_perm._key = linux_ds.sem_perm.key;
+		bsd_ds.sem_nsems = linux_ds.sem_nsems;
+		bsd_ds.sem_otime = linux_ds.sem_otime;
+		bsd_ds.sem_ctime = linux_ds.sem_ctime;
 
-		memcpy(&orig, arg.buf, sizeof(orig));
-
-		arg.buf->sem_perm.uid = orig.sem_perm.uid;
-		arg.buf->sem_perm.gid = orig.sem_perm.gid;
-		arg.buf->sem_perm.cuid = orig.sem_perm.cuid;
-		arg.buf->sem_perm.cgid = orig.sem_perm.cgid;
-		arg.buf->sem_perm.mode = orig.sem_perm.mode;
-
-		arg.buf->sem_base = 0;
-		arg.buf->sem_nsems = orig.sem_nsems;
-		arg.buf->sem_otime = orig.sem_otime;
-		arg.buf->sem_ctime = orig.sem_ctime;
+		return copy_user(__NR_process_vm_writev, &bsd_ds, arg.buf, sizeof(bsd_ds));
 	}
 
 	// GETVAL, GETPID, GETNCNT and GETZCNT return their result
