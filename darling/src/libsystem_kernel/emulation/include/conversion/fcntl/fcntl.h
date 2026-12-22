@@ -90,8 +90,8 @@ enum {
 #	define F_OFD_SETLKW 91
 #	define F_OFD_GETLK 92
 #	define F_OFD_SETLKWTIMEOUT 93
-#	define F_OFD_GETLKPID 94
 #endif
+#define F_OFD_GETLKPID 94 // outside the guard: F_OFD_SETLK is public now, this one is still PRIVATE
 
 #ifndef FD_CLOEXEC
 #   define FD_CLOEXEC 1

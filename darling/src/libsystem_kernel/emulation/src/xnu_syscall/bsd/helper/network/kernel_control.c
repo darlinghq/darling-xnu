@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 Lubos Dolezel */
 #include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 
+#include <sys/types.h> // net/if_utun.h needs u_int64_t, which <stdint.h> no longer declares
 #include <net/if_utun.h>
 #include <sys/errno.h>
 #include <sys/fcntl.h>
