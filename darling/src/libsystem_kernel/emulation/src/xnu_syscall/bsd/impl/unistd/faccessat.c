@@ -18,23 +18,25 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 	struct vchroot_expand_args vc;
 	int linux_flags = 0;
 
-	if (flag & ~(BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_EACCESS))
+	if (flag & ~(BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_EACCESS | BSD_AT_SYMLINK_NOFOLLOW_ANY |
+		BSD_AT_RESOLVE_BENEATH))
 		return -EINVAL;
 
 	// XNU reports a bad path pointer as EFAULT (Darwin's libsystem calls access(NULL, 0))
 	if (filename == 0)
 		return -EFAULT;
 
-	vc.flags = (flag & BSD_AT_SYMLINK_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags |= atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, filename);
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
 
-	if (flag & BSD_AT_SYMLINK_NOFOLLOW)
+	if (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
 		linux_flags |= LINUX_AT_SYMLINK_NOFOLLOW;
 	if (flag & BSD_AT_EACCESS)
 		linux_flags |= LINUX_AT_EACCESS;
