@@ -609,15 +609,15 @@ _STRUCT_ARM_NEON_STATE
 _STRUCT_ARM_NEON_STATE64
 {
 	__uint128_t q[32];
-	uint32_t    fpsr;
-	uint32_t    fpcr;
+	__uint32_t    fpsr; /* Darling: no <stdint.h> in the legacy libsyscall build */
+	__uint32_t    fpcr; /* Darling: no <stdint.h> in the legacy libsyscall build */
 };
 
 _STRUCT_ARM_NEON_STATE
 {
 	__uint128_t q[16];
-	uint32_t    fpsr;
-	uint32_t    fpcr;
+	__uint32_t    fpsr; /* Darling: no <stdint.h> in the legacy libsyscall build */
+	__uint32_t    fpcr; /* Darling: no <stdint.h> in the legacy libsyscall build */
 };
 #elif defined(__arm__)
 /*

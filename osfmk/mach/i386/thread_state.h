@@ -36,6 +36,8 @@
 
 /* Size of maximum exported thread state in 32-bit words */
 #define I386_THREAD_STATE_MAX   (614)    /* Size of biggest state possible */
+/* Darling: keep the old MIG limit; darlingserver serves 614 on x86. */
+#define THREAD_STATE_MAX        I386_THREAD_STATE_MAX
 
 #endif /* defined (__i386__) || defined (__x86_64__) */
 

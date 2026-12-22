@@ -31,14 +31,20 @@
 
 #if defined (__i386__) || defined(__x86_64__)
 #include "mach/i386/thread_state.h"
-#elif defined (__arm__) || defined (__arm64__)
+/* DARLING: also accept __aarch64__, the arm64 spelling of Linux compilers */
+#elif defined (__ppc__)
+#include "mach/ppc/thread_state.h"
+#elif defined (__arm__) || defined (__arm64__) || defined (__aarch64__)
 #include "mach/arm/thread_state.h"
 #else
 #error architecture not supported
 #endif
 
 /* Size of maximum exported thread state in 32-bit words */
+/* Darling: the per-architecture header wins, so MIG limits stay as before. */
+#ifndef THREAD_STATE_MAX
 #define THREAD_STATE_MAX    1296
+#endif
 
 #if XNU_KERNEL_PRIVATE
 #if defined (__i386__) || defined(__x86_64__)
