@@ -23,6 +23,7 @@
 #	define LC_C_LOCALE vch_c_locale()
 #	define LINUX_ENOENT ENOENT
 #	define LINUX_ELOOP ELOOP
+#	define LINUX_EXDEV EXDEV
 #	define LINUX_ENAMETOOLONG ENAMETOOLONG
 
 #	define LINUX_S_IFMT S_IFMT
@@ -673,6 +674,9 @@ struct context
 	int symlinks_followed;
 	bool unknown_component;
 	bool follow;
+
+	unsigned int strict; // VCHROOT_STRICT bits of the request
+	int depth;           // components below the starting directory, for VCHROOT_RESOLVE_BENEATH
 };
 
 static int vchroot_run(const char* path, struct context* ctxt);
@@ -991,6 +995,8 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	ctxt.current_root = prefix_path;
 	ctxt.current_root_len = prefix_path_len;
 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
+	ctxt.strict = args->flags & VCHROOT_STRICT;
+	ctxt.depth = 0;
 
 	const char* input_path = args->path;
 
@@ -1009,6 +1015,9 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 
 	if (*input_path == '\0')
 		return -LINUX_ENOENT;
+
+	if (*input_path == '/' && (ctxt.strict & VCHROOT_RESOLVE_BENEATH))
+		return -LINUX_EXDEV;
 
 	if (*input_path != '/')
 	{
@@ -1049,7 +1058,8 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	}
 
 	int rv;
-	bool fast = allow_fast && vchroot_fast(&ctxt, input_path, &rv);
+	// the fast path cannot tell which symlinks or ".." the kernel went through
+	bool fast = allow_fast && !ctxt.strict && vchroot_fast(&ctxt, input_path, &rv);
 	if (used_fast)
 		*used_fast = fast;
 	if (!fast)
@@ -1093,6 +1103,16 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 
 			if (len == 2 && input_path[0] == '.' && input_path[1] == '.') // ..
 			{
+				if (ctxt->strict)
+				{
+					// The components after a missing one are not looked at, so popping back over it would let
+					// symlinks behind it through. macOS fails such a path with ENOENT anyway.
+					if (ctxt->unknown_component)
+						return -LINUX_ENOENT;
+					if ((ctxt->strict & VCHROOT_RESOLVE_BENEATH) && ctxt->depth-- == 0)
+						return -LINUX_EXDEV;
+				}
+
 				// Returning back into the vchrooted area
 				if (ctxt->current_path_len <= 1)
 				{
@@ -1142,6 +1162,7 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 
 				memcpy(ctxt->current_path + ctxt->current_path_len, input_path, len);
 				ctxt->current_path_len += len;
+				ctxt->depth++;
 				ctxt->current_path[ctxt->current_path_len] = '\0';
 
 				// Only analyze the last path component if we haven't had an unresolvent ENOENT before
@@ -1218,6 +1239,9 @@ after_icase:
 						// Follow symlink if follow is true or if we haven't reached the end of the input path yet
 						if (ctxt->follow || *end)
 						{
+							if (ctxt->strict & VCHROOT_NOFOLLOW_ANY)
+								return -LINUX_ELOOP;
+
 							char link[512];
 							int rv;
 
@@ -1231,6 +1255,9 @@ after_icase:
 								return rv;
 
 							link[rv] = '\0';
+
+							if (link[0] == '/' && (ctxt->strict & VCHROOT_RESOLVE_BENEATH))
+								return -LINUX_EXDEV;
 
 							// https://github.com/darlinghq/darling/issues/916
 							// Special procfs hack due to the presence of broken symlinks in /proc/xxx/fd/ used to
@@ -1256,6 +1283,7 @@ after_icase:
 							ctxt->follow = true;
 							if (++ctxt->symlinks_followed > MAX_SYMLINKS_FOLLOWED)
 								return -LINUX_ELOOP;
+							ctxt->depth--; // the link's own name, replaced by its target
 
 							// resolve absolute symlinks within the prefix
 							//
