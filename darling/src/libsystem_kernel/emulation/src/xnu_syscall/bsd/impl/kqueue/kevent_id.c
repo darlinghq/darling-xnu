@@ -10,6 +10,7 @@
 #if !defined(VARIANT_DYLD) && !defined(__ppc__)
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/queue.h>
