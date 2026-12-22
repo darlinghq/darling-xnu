@@ -30,6 +30,11 @@ long sys_close_nocancel(int fd)
 		return 0;
 	}
 
+	// Drop libkqueue's registrations for this number before releasing it: once it is
+	// released, another thread can get the same number and register it with a kqueue.
+	// A kqueue can be watched too, so this comes before kqueue_close().
+	kqueue_closed_fd(fd);
+
 	if (kqueue_close(fd))
 		return 0;
 
@@ -39,10 +44,6 @@ long sys_close_nocancel(int fd)
 	nosigpipe_close(fd);
 	select_fd_closed(fd);
 	sockopt_extra_closed(fd);
-
-	// Drop libkqueue's registrations for this number before releasing it: once it is
-	// released, another thread can get the same number and register it with a kqueue.
-	kqueue_closed_fd(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
