@@ -39,16 +39,19 @@ extern char* strcpy(char* dst, const char* src);
 #ifndef LINUX_O_PATH
 #	define LINUX_O_PATH 0x200000
 #endif
+static int host_file_stat(int fd, struct linux_stat* status)
+{
+#ifdef __NR_fstat64
+	return LINUX_SYSCALL(__NR_fstat64, fd, status);
+#else
+	return LINUX_SYSCALL(__NR_fstat, fd, status);
+#endif
+}
+
 static int reopen_non_symlink(int pfd, int linux_flags)
 {
 	struct linux_stat st;
-	long r;
-#ifdef __NR_fstat64
-	r = LINUX_SYSCALL(__NR_fstat64, pfd, &st);
-#else
-	r = LINUX_SYSCALL(__NR_fstat, pfd, &st);
-#endif
-	if (r < 0)
+	if (host_file_stat(pfd, &st) < 0)
 		return pfd;
 	unsigned int fmt = st.st_mode & 0170000;
 	if (fmt != 0100000 && fmt != 0040000) // S_IFREG, S_IFDIR
@@ -66,6 +69,28 @@ static int reopen_non_symlink(int pfd, int linux_flags)
 	return pfd;
 }
 
+#define LINUX_RESOLVE_NO_SYMLINKS 0x04
+
+// openat() of a path from a strict lookup. The lookup has resolved every link that may be followed, so a link the
+// kernel meets now was put there since: openat2() refuses it, closing the gap between the check and the open.
+static long open_resolved(bool cancelable, int dfd, const char* path, int linux_flags, unsigned int mode)
+{
+	struct { unsigned long long flags, mode, resolve; } how = {
+		.flags = linux_flags,
+		.mode = (linux_flags & LINUX_O_CREAT) ? (mode & 07777) : 0,
+		.resolve = LINUX_RESOLVE_NO_SYMLINKS,
+	};
+	// openat() ignores the other flags of an O_PATH open, openat2() rejects them
+	if (linux_flags & LINUX_O_PATH)
+		how.flags &= LINUX_O_PATH | LINUX_O_DIRECTORY | LINUX_O_NOFOLLOW | LINUX_O_CLOEXEC;
+
+	long ret = LINUX_SYSCALL_C(cancelable, __NR_openat2, dfd, path, &how, sizeof(how));
+	// Linux before 5.6: the lookup's answer stands, without the protection against a concurrent change
+	if (ret == -LINUX_ENOSYS)
+		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, dfd, path, linux_flags, mode);
+	return ret;
+}
+
 long sys_openat(int fd, const char* filename, int flags, unsigned int mode)
 {
 	CANCELATION_POINT();
@@ -75,15 +100,6 @@ long sys_openat(int fd, const char* filename, int flags, unsigned int mode)
 long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int mode)
 {
 	return sys_openat_common(fd, filename, flags, mode, false);
-}
-
-static int host_file_stat(int fd, struct linux_stat* status)
-{
-#ifdef __NR_fstat64
-	return LINUX_SYSCALL(__NR_fstat64, fd, status);
-#else
-	return LINUX_SYSCALL(__NR_fstat, fd, status);
-#endif
 }
 
 long sys_openat_dprotected_np(int fd, const char* path, int flags, int protection_class,
@@ -125,6 +141,9 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	if (!filename)
 		return -EFAULT;
 
+	if ((flags & BSD_O_NOFOLLOW_ANY) && (flags & BSD_O_NOFOLLOW))
+		return -EINVAL;
+
 	linux_flags = oflags_bsd_to_linux(flags);
 
 	if (sizeof(void*) == 4)
@@ -138,7 +157,8 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	// Expected by launchd and CF
 	else if (strcmp(filename, "/dev/autofs_nowait") == 0)
 		filename = "/dev/null";
-	else if (strcmp(filename, "/dev/console") == 0) {
+	// (with O_RESOLVE_BENEATH the lookup below refuses it, as any absolute path)
+	else if (strcmp(filename, "/dev/console") == 0 && !(flags & BSD_O_RESOLVE_BENEATH)) {
 		// redirect console output to darlingserver
 		int err = dserver_rpc_console_open(&ret);
 		if (err < 0) {
@@ -157,12 +177,16 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	// Resolving the link here would hide it from the kernel.
 	bool exclusive_create = (flags & BSD_O_CREAT) && (flags & BSD_O_EXCL);
 	vc.flags = (flags & BSD_O_SYMLINK || flags & BSD_O_NOFOLLOW || exclusive_create) ? 0 : VCHROOT_FOLLOW;
+	if (flags & BSD_O_NOFOLLOW_ANY)
+		vc.flags |= VCHROOT_NOFOLLOW_ANY;
+	if (flags & BSD_O_RESOLVE_BENEATH)
+		vc.flags |= VCHROOT_RESOLVE_BENEATH;
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, filename);
 	ret = vchroot_expand(&vc);
 	if (ret < 0) {
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
 	}
 
 	// /dev/bpfN has no Linux counterpart; it is emulated on packet sockets.
@@ -178,7 +202,10 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	// that for other syscalls, we either have to check for this and use an
 	// `l` variant (e.g. `llistxattr` instead of `listxatrr`) or we're screwed
 
-	ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
+	if (vc.flags & VCHROOT_STRICT)
+		ret = open_resolved(cancelable, vc.dfd, vc.path, linux_flags, mode);
+	else
+		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else if (linux_flags & LINUX_O_PATH)
