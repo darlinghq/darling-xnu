@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <mach/vm_page_size.h>
+#include <mach/vm_param.h>
 #include <darling/emulation/conversion/mman/duct_mman.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
@@ -406,8 +407,9 @@ static int prot_bsd_to_linux(int prot)
 }
 
 #if defined(__aarch64__) || defined(__arm64__)
-/* XNU osfmk/mach/arm/vm_param.h: macOS MACH_VM_MAX_ADDRESS_RAW. */
-#define DARWIN_ARM64_MMAP_LIMIT 0x00007ffffe000000ULL
+#define DARWIN_ARM64_MMAP_LIMIT MACH_VM_MAX_ADDRESS_RAW
+/* The header gives 63 GB when the build does not define the platform macro it tests. */
+_Static_assert(DARWIN_ARM64_MMAP_LIMIT == 0x00007ffffe000000ULL, "not the macOS address limit");
 #define LOW_VA_GRANULE 0x1000000ULL
 
 static void* mmap_low(unsigned long len, int prot, int flags, int fd, long pos)
