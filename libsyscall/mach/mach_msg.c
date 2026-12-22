@@ -208,8 +208,7 @@ mach_msg_size_t rcv_scatter_size;
  *		The mach_msg2 trap has no Darling counterpart, so rebuild the
  *		message mach_msg_overwrite takes from the register-packed
  *		arguments (layout and error codes follow mach_msg2_trap in XNU's
- *		osfmk/ipc/mach_msg.c, documented at mach_msg2_internal in
- *		mach/message.h) and send and receive it through that.
+ *		osfmk/ipc/mach_msg.c) and send and receive it through that.
  */
 #define MSG2_STACK_SIZE 1024
 /* XNU's IPC_KMSG_MAX_BODY_SPACE (osfmk/ipc/ipc_policy.h): the largest message body it accepts */
