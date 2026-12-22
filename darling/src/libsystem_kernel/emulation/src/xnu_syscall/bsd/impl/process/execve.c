@@ -23,6 +23,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
@@ -368,6 +369,28 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		modargvp[i++] = NULL;
 
 		argvp = modargvp;
+
+		// mldr finds out only after our image is gone, so look at the file here: the lookup, and the type, mode and size
+		// tests of XNU's exec_check_permissions()
+		vc.flags = VCHROOT_FOLLOW;
+		strcpy(vc.path, interp);
+		ret = vchroot_expand(&vc);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+
+		struct linux_stat st;
+#ifdef __NR_newfstatat
+		ret = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &st, 0);
+#else
+		ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &st, 0);
+#endif
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+		if ((st.st_mode & 0170000) != 0100000 /* S_IFREG */ || !(st.st_mode & 0111))
+			return -EACCES;
+		if (st.st_size == 0)
+			return -ENOEXEC;
+
 		vc.flags = 0;
 		strcpy(vc.path, interp);
 
