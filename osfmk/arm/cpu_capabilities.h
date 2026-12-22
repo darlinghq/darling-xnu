@@ -30,7 +30,7 @@
 #ifndef _ARM_CPU_CAPABILITIES_H
 #define _ARM_CPU_CAPABILITIES_H
 
-#if defined (__arm__) || defined (__arm64__)
+#if defined (__arm__) || defined (__arm64__) || defined (__aarch64__)
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
