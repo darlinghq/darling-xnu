@@ -36,6 +36,7 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
 		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)
@@ -83,6 +84,7 @@ long sys_fstatat64(int fd, const char* path, darling_stat64_t* stat, int flag)
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
 		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)

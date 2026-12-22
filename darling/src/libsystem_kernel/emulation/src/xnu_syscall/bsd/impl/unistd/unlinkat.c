@@ -28,6 +28,7 @@ long sys_unlinkat(int fd, const char* path, int flag)
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
 		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	// Linux unlinkat() rejects AT_SYMLINK_NOFOLLOW; the lookup has dealt with NOFOLLOW_ANY
 	linux_flags = atflags_bsd_to_linux(flag & ~BSD_AT_SYMLINK_NOFOLLOW_ANY);

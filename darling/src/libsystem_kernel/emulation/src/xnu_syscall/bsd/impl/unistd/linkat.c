@@ -72,6 +72,7 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
 		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	ret = vchroot_expand(&vc2);
 	if (ret < 0)
