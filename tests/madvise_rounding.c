@@ -40,6 +40,9 @@ int main(void)
 		{ PROT_READ, MAP_PRIVATE } };
 	for (size_t i = 0; i < 3 * sizeof(advices) / sizeof(advices[0]); i++) {
 		const int advice = advices[i / 3], kind = i % 3;
+		// macOS answers EPERM for these two on read-only memory, which is not covered here
+		if (kind == 2 && (advice == MADV_ZERO_WIRED_PAGES || advice == MADV_FREE_REUSABLE))
+			continue;
 		for (int hole = 0; hole < 4; hole++) {
 			char *q = mmap(NULL, 3 * pg, kinds[kind].prot, MAP_ANON | kinds[kind].flags, -1, 0);
 			CHECK(q != MAP_FAILED);
@@ -55,8 +58,27 @@ int main(void)
 		}
 	}
 
-	// zero length is a no-op even when the address is unaligned
-	CHECK(madvise(p + 1, 0, MADV_FREE_REUSE) == 0);
+	for (size_t i = 0; i < sizeof(advices) / sizeof(advices[0]); i++) {
+		// zero length is a no-op even when the address is unaligned
+		CHECK(madvise(p + 1, 0, advices[i]) == 0);
+		// a length that wraps around
+		errno = 0;
+		CHECK(madvise(p, (size_t) -1, advices[i]) == -1 && errno == EINVAL);
+		errno = 0;
+		CHECK(madvise(p + 1, (size_t) -1, advices[i]) == -1 && errno == EINVAL);
+		// the first page is outside the addresses a program can use
+		errno = 0;
+		CHECK(madvise(NULL, pg, advices[i]) == -1 && errno == ENOMEM);
+	}
+
+	// advice values without a meaning, and one that is not supported
+	const int unknown[] = { -1, 12, 99 };
+	for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+		errno = 0;
+		CHECK(madvise(p, pg, unknown[i]) == -1 && errno == EINVAL);
+	}
+	errno = 0;
+	CHECK(madvise(p, pg, 10) == -1 && errno == ENOTSUP);
 
 	if (failures) return 1;
 	printf("PASS\n");

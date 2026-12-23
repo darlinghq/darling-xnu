@@ -114,7 +114,10 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       assert(CALL(3)==0 && calls==1 && last_advice==3);
       assert(CALL(6)==0 && calls==0);
       assert(CALL(9)==0 && calls==0);
-      assert(CALL(12)==0 && calls==0);
+      assert(CALL(10)==-ENOTSUP && calls==0);
+      assert(CALL(12)==-EINVAL && calls==0);
+      assert(CALL(-1)==-EINVAL && calls==0);
+      assert(sys_madvise((void *)0x10001, 0, 3)==0 && calls==0);
 
       /* A hole is EINVAL for them as well. */
       next_error=-LINUX_ENOMEM;
@@ -127,8 +130,15 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       assert(sys_madvise((void *)0x10000, 0x300000, 9)==0);
       assert(sys_madvise((void *)0x10000, 0x301000, 9)==-EINVAL);
       hole = 0;
-      /* A length that wraps around is not rounded; the check has to end. */
-      sys_madvise((void *)0x10001, -1UL, 9);
+      /* A length that wraps around. */
+      assert(sys_madvise((void *)0x10001, -1UL, 9)==-EINVAL);
+      assert(sys_madvise((void *)0x10000, -1UL, 3)==-EINVAL);
+      /* The first page and addresses above the user's are ENOMEM. */
+      hole = 0x800000000000;
+      assert(sys_madvise((void *)hole, 0x1000, 9)==-ENOMEM);
+      hole = 0;
+      next_error=-LINUX_ENOMEM;
+      assert(sys_madvise(NULL, 0x1000, 3)==-ENOMEM);
 
       /* The kernel-support probe runs once per process, not per call. */
       assert(probes==1);

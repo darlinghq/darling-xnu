@@ -17,6 +17,7 @@
 #define MADV_FREE_REUSABLE 7
 #define MADV_FREE_REUSE 8
 #define MADV_CAN_REUSE 9
+#define MADV_PAGEOUT 10
 #define MADV_ZERO 11
 
 #define LINUX_MADV_FREE 8
@@ -100,34 +101,45 @@ static int range_mapped(unsigned long start, unsigned long len)
 
 // madvise() on macOS takes any address and length: the range is widened to
 // whole pages (the start rounded down, the end rounded up) instead of being
-// rejected as Linux does for an unaligned start, and a zero length is a no-op.
-static void round_to_pages(void** addr, unsigned long* len)
+// rejected as Linux does for an unaligned start. Returns 0 for a range that does
+// not fit into the address space.
+static int round_to_pages(void** addr, unsigned long* len)
 {
 	unsigned long start = (unsigned long) *addr;
 	unsigned long end = start + *len;
 	unsigned long rounded_end = (end + 4095) & ~4095UL;
 
-	if (*len == 0 || end < start || rounded_end < end)
-		return;
+	if (end < start || rounded_end < end)
+		return 0;
 
 	start &= ~4095UL;
 	*addr = (void*) start;
 	*len = rounded_end - start;
+	return 1;
 }
 
 // QUIRK: a range that is not entirely mapped fails with EINVAL, where Linux
-// reports ENOMEM. Evidence: black-box observation on macOS 26.7.3 x86_64
-// (tier 2), for the advice values 0 to 9.
+// reports ENOMEM; only one that starts in the first page or above the user
+// addresses fails with ENOMEM. Evidence: black-box observation on
+// macOS 26.7.3 x86_64 (tier 2), for the advice values 0 to 9 and private, shared,
+// read-only and file memory.
 // Test: test_quirk_madvise_unmapped_einval (madvise_rounding.c)
-static int madvise_error(int ret)
+static int unmapped_error(void* addr)
 {
-	return ret == -LINUX_ENOMEM ? -EINVAL : errno_linux_to_bsd(ret);
+	unsigned long long start = (unsigned long) addr;
+
+	return start < 4096 || start >> 47 != 0 ? -ENOMEM : -EINVAL;
+}
+
+static int madvise_error(void* addr, int ret)
+{
+	return ret == -LINUX_ENOMEM ? unmapped_error(addr) : errno_linux_to_bsd(ret);
 }
 
 // The result of a hint that Linux can't or needn't apply: only a hole is an error.
 static int ignored_hint(void* addr, unsigned long len)
 {
-	return range_mapped((unsigned long) addr, len) ? 0 : -EINVAL;
+	return range_mapped((unsigned long) addr, len) ? 0 : unmapped_error(addr);
 }
 
 long sys_madvise(void* addr, unsigned long len, int advice)
@@ -140,10 +152,19 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 	if (advice == MADV_ZERO)
 		return -ENOTSUP;
 
+	// Observed on macOS 26.7.3, like the errors above.
+	if (advice == MADV_PAGEOUT)
+		return -ENOTSUP;
+	if (advice < 0 || advice > MADV_ZERO)
+		return -EINVAL;
+	if (len == 0)
+		return 0;
+
 	// Observed on macOS 26 (x86_64; see madvise_rounding.c): an
 	// unaligned address succeeds for the reuse, reusable, free and
 	// willneed hints.
-	round_to_pages(&addr, &len);
+	if (!round_to_pages(&addr, &len))
+		return -EINVAL;
 
 	if (advice == MADV_FREE_REUSE)
 	{
@@ -201,22 +222,18 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		if (ret == -LINUX_EINVAL)
 			return ignored_hint(addr, len);
 		if (ret < 0)
-			ret = madvise_error(ret);
+			ret = madvise_error(addr, ret);
 		return ret;
 	}
 
 	if (advice == MADV_ZERO_WIRED_PAGES || advice == MADV_CAN_REUSE)
 		return ignored_hint(addr, len);
 
-	// advice < 0 are identical between OS X and Linux
-	// advice >= 5 are specific to OS X/BSD
-	if (advice >= 5)
-		return 0;
-
+	// 0 to 4 are the same on Linux
 	ret = LINUX_SYSCALL(__NR_madvise, addr, len, advice);
 
 	if (ret < 0)
-		ret = madvise_error(ret);
+		ret = madvise_error(addr, ret);
 
 	return ret;
 }
