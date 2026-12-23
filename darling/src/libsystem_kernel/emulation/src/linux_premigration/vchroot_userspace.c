@@ -67,6 +67,7 @@ typedef struct _xlocale* locale_t;
 #define LC_C_LOCALE ((locale_t)NULL)
 
 extern __SIZE_TYPE__ strlen(const char* s);
+extern __SIZE_TYPE__ strcspn(const char* s, const char* reject);
 extern char* strcpy(char* dest, const char* src);
 extern int strcmp(const char* str1, const char* str2);
 extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);
