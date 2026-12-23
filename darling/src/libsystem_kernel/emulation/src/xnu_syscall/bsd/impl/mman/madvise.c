@@ -13,8 +13,10 @@
 #include <stddef.h>
 
 #define MADV_FREE 5
+#define MADV_ZERO_WIRED_PAGES 6
 #define MADV_FREE_REUSABLE 7
 #define MADV_FREE_REUSE 8
+#define MADV_CAN_REUSE 9
 #define MADV_ZERO 11
 
 #define LINUX_MADV_FREE 8
@@ -73,8 +75,8 @@ static unsigned long huge_page_free_granule(void)
 	return granule;
 }
 
-// Whether all of [start, start + len) is mapped; Linux's madvise() fails with
-// ENOMEM otherwise, and so must a hint that skips part of the range.
+// Whether all of [start, start + len) is mapped. A hint that passes less than the
+// range on to Linux has to check the rest itself.
 static int range_mapped(unsigned long start, unsigned long len)
 {
 	unsigned char residency[512];
@@ -85,8 +87,10 @@ static int range_mapped(unsigned long start, unsigned long len)
 
 		if (chunk > len)
 			chunk = len;
-		if (LINUX_SYSCALL(__NR_mincore, start, chunk, residency) == -LINUX_ENOMEM)
-			return 0;
+		// any other error says nothing about the mapping
+		int ret = LINUX_SYSCALL(__NR_mincore, start, chunk, residency);
+		if (ret < 0)
+			return ret != -LINUX_ENOMEM;
 		start += chunk;
 		len -= chunk;
 	}
@@ -109,6 +113,15 @@ static void round_to_pages(void** addr, unsigned long* len)
 	start &= ~4095UL;
 	*addr = (void*) start;
 	*len = rounded_end - start;
+}
+
+// QUIRK: a range that is not entirely mapped fails with EINVAL, where Linux
+// reports ENOMEM. Evidence: black-box observation on macOS 26.7.3 x86_64
+// (tier 2), for every advice but MADV_ZERO.
+// Test: test_quirk_madvise_unmapped_einval (madvise_rounding.c)
+static int madvise_error(int ret)
+{
+	return ret == -LINUX_ENOMEM ? -EINVAL : errno_linux_to_bsd(ret);
 }
 
 long sys_madvise(void* addr, unsigned long len, int advice)
@@ -134,13 +147,8 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		if (!populate_write_supported())
 			return 0;
 		ret = LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_MADV_POPULATE_WRITE);
-		// QUIRK: a range that is not entirely mapped fails with EINVAL
-		// here, where Linux reports ENOMEM. Evidence: black-box observation
-		// on macOS 26.7.3 x86_64 (tier 2): REUSE on an unmapped page and on
-		// a range running into an unmapped page both return EINVAL.
-		// Test: test_quirk_madvise_reuse_unmapped_einval (madvise_rounding.c)
 		if (ret == -LINUX_ENOMEM)
-			return -EINVAL;
+			return madvise_error(ret);
 		// XNU's reuse does not fault pages in, so it succeeds where
 		// populating cannot (read-only or special mappings).
 		return 0;
@@ -189,9 +197,13 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		if (ret == -LINUX_EINVAL)
 			return 0;
 		if (ret < 0)
-			ret = errno_linux_to_bsd(ret);
+			ret = madvise_error(ret);
 		return ret;
 	}
+
+	// nothing to do for these, but the range is still checked
+	if (advice == MADV_ZERO_WIRED_PAGES || advice == MADV_CAN_REUSE)
+		return range_mapped((unsigned long) addr, len) ? 0 : -EINVAL;
 
 	// advice < 0 are identical between OS X and Linux
 	// advice >= 5 are specific to OS X/BSD
@@ -201,7 +213,7 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 	ret = LINUX_SYSCALL(__NR_madvise, addr, len, advice);
 
 	if (ret < 0)
-		ret = errno_linux_to_bsd(ret);
+		ret = madvise_error(ret);
 
 	return ret;
 }

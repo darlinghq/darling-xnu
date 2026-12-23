@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Lubos Dolezel
 // madvise() widens its range to whole pages instead of rejecting an
-// unaligned address, treats length 0 as a no-op, and reports EINVAL for the
-// reuse hint on a range that is not entirely mapped. Expected values are
+// unaligned address, treats length 0 as a no-op, and reports EINVAL for a
+// range that is not entirely mapped. Expected values are
 // black-box observations of macOS 26.7.3 x86_64.
 #include <stdio.h>
 #include <errno.h>
@@ -27,11 +27,30 @@ int main(void)
 	CHECK(madvise(p + 1, pg, MADV_FREE_REUSE) == 0);
 	CHECK(p[0] == 7 && p[pg] == 7);
 
-	// test_quirk_madvise_reuse_unmapped_einval
+	// a range that is or runs into an unmapped page
 	errno = 0;
 	CHECK(madvise(p + 2 * pg, pg, MADV_FREE_REUSE) == -1 && errno == EINVAL);
 	errno = 0;
 	CHECK(madvise(p + pg + 1, pg, MADV_FREE_REUSE) == -1 && errno == EINVAL);
+
+	// test_quirk_madvise_unmapped_einval: a hole at the start, in the middle, at the end and everywhere
+	const int advices[] = { MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED, MADV_DONTNEED, MADV_FREE,
+		MADV_ZERO_WIRED_PAGES, MADV_FREE_REUSABLE, MADV_FREE_REUSE, MADV_CAN_REUSE };
+	for (size_t i = 0; i < sizeof(advices) / sizeof(advices[0]); i++) {
+		for (int hole = 0; hole < 4; hole++) {
+			char *q = mmap(NULL, 3 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+			CHECK(q != MAP_FAILED);
+			CHECK(madvise(q, 3 * pg, advices[i]) == 0);
+			CHECK(munmap(hole < 3 ? q + hole * pg : q, hole < 3 ? pg : 3 * pg) == 0);
+			errno = 0;
+			if (madvise(q, 3 * pg, advices[i]) != -1 || errno != EINVAL) {
+				printf("FAIL: advice %d, hole %d: errno %d\n", advices[i], hole, errno);
+				failures++;
+			}
+			if (hole < 3)
+				munmap(q, 3 * pg);
+		}
+	}
 
 	// zero length is a no-op even when the address is unaligned
 	CHECK(madvise(p + 1, 0, MADV_FREE_REUSE) == 0);

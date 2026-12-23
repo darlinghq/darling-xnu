@@ -30,6 +30,7 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       return e;
     }
     static int fake_mincore(void *addr, unsigned long len, unsigned char *vec) {
+      if ((unsigned long)addr & 4095) return -LINUX_EINVAL;
       return hole && len ? -LINUX_ENOMEM : 0;
     }
     /* huge_pages: the policy is "always" and the size file is unreadable (2 MiB then);
@@ -51,7 +52,7 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
         /* No whole huge page: nothing is freed, but the range must be mapped. */
         assert(CALL(5)==0 && calls==0);
         hole = 1;
-        assert(CALL(5)==-BSD_ENOMEM && calls==0);
+        assert(CALL(5)==-EINVAL && calls==0);
         /* One whole huge page inside: it is freed, a hole beside it still fails. */
         hole = 0;
         calls = 0;
@@ -59,7 +60,7 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
         assert(calls==1 && last_advice==8 && last_addr==(void *)0x200000 && last_len==0x200000);
         hole = 1;
         calls = 0;
-        assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==-BSD_ENOMEM && calls==1);
+        assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==-EINVAL && calls==1);
         return 0;
       }
 
@@ -69,7 +70,7 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       next_error=-LINUX_EINVAL;
       assert(CALL(5)==0 && calls==1);
       next_error=-LINUX_ENOMEM;
-      assert(CALL(5)==-BSD_ENOMEM);
+      assert(CALL(5)==-EINVAL);
 
       if (!old_kernel) {
         /* REUSABLE (7) -> MADV_FREE, REUSE (8) -> MADV_POPULATE_WRITE (23). */
@@ -91,6 +92,17 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       assert(CALL(3)==0 && calls==1 && last_advice==3);
       assert(CALL(6)==0 && calls==0);
       assert(CALL(9)==0 && calls==0);
+      assert(CALL(12)==0 && calls==0);
+
+      /* A hole is EINVAL for them as well. */
+      next_error=-LINUX_ENOMEM;
+      assert(CALL(3)==-EINVAL);
+      hole = 1;
+      assert(CALL(6)==-EINVAL && calls==0);
+      assert(CALL(9)==-EINVAL && calls==0);
+      hole = 0;
+      /* A length that wraps around is not rounded; the check gives up at once. */
+      assert(sys_madvise((void *)0x10001, -1UL, 9)==0);
 
       /* The kernel-support probe runs once per process, not per call. */
       assert(probes==1);
