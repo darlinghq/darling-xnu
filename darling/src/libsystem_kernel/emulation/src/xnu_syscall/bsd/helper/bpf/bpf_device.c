@@ -117,6 +117,24 @@ extern __SIZE_TYPE__ strlen(const char* s);
 #ifndef BIOCGPKTHDRV2
 #	define BIOCGPKTHDRV2 _IOW('B', 133, int)
 #endif
+#ifndef BIOCSHDRCOMP
+#	define BIOCSHDRCOMP _IOW('B', 135, int)
+#endif
+#ifndef BIOCGHDRCOMPON
+#	define BIOCGHDRCOMPON _IOR('B', 137, int)
+#endif
+#ifndef BIOCGDIRECTION
+#	define BIOCGDIRECTION _IOR('B', 138, int)
+#endif
+#ifndef BIOCSDIRECTION
+#	define BIOCSDIRECTION _IOW('B', 139, int)
+#endif
+// BIOCSDIRECTION values, a mask of the directions to capture.
+#ifndef BPF_D_IN
+#	define BPF_D_IN 0x1
+#	define BPF_D_OUT 0x2
+#	define BPF_D_INOUT 0x3
+#endif
 
 // The extended record header selected with BIOCSEXTHDR (Darwin's
 // struct bpf_hdr_ext). The first fields are those of struct bpf_hdr.
@@ -126,24 +144,28 @@ struct bpf_ext_record_header {
 	uint32_t caplen;
 	uint32_t datalen;
 	uint16_t hdrlen;
-	uint16_t flags;
+	uint8_t complen;
+	uint8_t flags;
 	int32_t pid;
 	char comm[17];
-	uint8_t pad;
 	uint8_t pktflags;
-	uint8_t proto;
+	uint16_t trace_tag;
 	uint32_t svc;
 	uint32_t flowid;
 	uint32_t unsent_bytes;
 	uint32_t unsent_snd;
+	uint32_t comp_gencnt;
 };
-_Static_assert(sizeof(struct bpf_ext_record_header) == 60, "bpf_hdr_ext is 60 bytes");
-_Static_assert(offsetof(struct bpf_ext_record_header, flags) == 18, "bh_flags offset");
+_Static_assert(sizeof(struct bpf_ext_record_header) == 64, "bpf_hdr_ext is 64 bytes");
+_Static_assert(offsetof(struct bpf_ext_record_header, flags) == 19, "bh_flags offset");
 _Static_assert(offsetof(struct bpf_ext_record_header, svc) == 44, "bh_svc offset");
 #define BPF_EXT_FLAG_DIR_OUT 0x0001
 
 // struct bpf_hdr without its trailing padding (SIZEOF_BPF_HDR).
 #define BPF_RECORD_HEADER_SIZE 18
+// struct bpf_comp_hdr, used after BIOCSHDRCOMP. Records are never compressed
+// (bh_complen stays 0), but readers look at that byte.
+#define BPF_COMP_RECORD_HEADER_SIZE 20
 
 // Defaults of XNU's debug.bpf_bufsize and debug.bpf_maxbufsize.
 #define BPF_DEFAULT_BUFSIZE 4096
@@ -294,7 +316,8 @@ struct bpf_desc {
 	// Flags set with ioctls
 	int promisc;
 	int immediate;
-	int seesent;
+	u_int direction;     // BPF_D_*
+	int hdrcomp;         // BIOCSHDRCOMP
 	int hdrcmplt;
 	int exthdr;
 	int wantpktap;
@@ -614,7 +637,7 @@ long bpf_device_open(int minor, int bsd_flags)
 	d->minor = minor;
 	d->oflags = bsd_flags;
 	d->blen = BPF_DEFAULT_BUFSIZE;
-	d->seesent = 1;
+	d->direction = BPF_D_INOUT;
 	d->signal = SIGIO;
 
 	// Receive timestamps, and the original length and VLAN tag of each
@@ -637,7 +660,8 @@ long bpf_device_open(int minor, int bsd_flags)
 
 static uint32_t record_header_len(const struct bpf_desc* d)
 {
-	uint32_t size = d->exthdr ? sizeof(struct bpf_ext_record_header) : BPF_RECORD_HEADER_SIZE;
+	uint32_t size = d->exthdr ? sizeof(struct bpf_ext_record_header)
+		: d->hdrcomp ? BPF_COMP_RECORD_HEADER_SIZE : BPF_RECORD_HEADER_SIZE;
 	// Pad so that the data after the link header is 32-bit aligned.
 	return WORDALIGN(d->linkhdr + size) - d->linkhdr;
 }
@@ -725,15 +749,22 @@ static void apply_filter_locked(int fd, struct bpf_desc* d)
 	l_setsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_DETACH_FILTER, &unused, sizeof(unused));
 }
 
+// On loopback every packet also comes back in as received, so only one of
+// the two copies is kept: the received one unless only BPF_D_OUT is wanted.
+static int wants_outgoing(const struct bpf_desc* d)
+{
+	if (d->hatype == LINUX_ARPHRD_LOOPBACK)
+		return d->direction == BPF_D_OUT;
+	return (d->direction & BPF_D_OUT) != 0;
+}
+
 static void apply_direction_locked(int fd, struct bpf_desc* d)
 {
 	if (!d->bound)
 		return;
-	// On loopback every packet also comes back in as received, so the
-	// outgoing copy is always dropped. Elsewhere it is wanted unless
-	// BIOCSSEESENT turned it off. Packets are filtered on direction in
-	// read() as well; this only spares the kernel the work.
-	int ignore = d->hatype == LINUX_ARPHRD_LOOPBACK || !d->seesent;
+	// Packets are filtered on direction in read() as well; this only spares
+	// the kernel the work.
+	int ignore = !wants_outgoing(d);
 	l_setsockopt(fd, LINUX_SOL_PACKET, LINUX_PACKET_IGNORE_OUTGOING, &ignore, sizeof(ignore));
 }
 
@@ -913,7 +944,7 @@ static int prepare_capture(struct bpf_desc* d, uint8_t* frame, uint32_t got, uin
 	const struct linux_sockaddr_ll* from, struct bpf_capture* cap)
 {
 	cap->outgoing = from->sll_pkttype == LINUX_PACKET_OUTGOING;
-	if (cap->outgoing && (d->hatype == LINUX_ARPHRD_LOOPBACK || !d->seesent))
+	if (cap->outgoing ? !wants_outgoing(d) : !(d->direction & BPF_D_IN))
 		return 0;
 
 	switch (d->dlt)
@@ -1485,11 +1516,29 @@ static int bpf_ioctl(int fd, struct bpf_desc* d, unsigned int cmd, void* arg)
 			return 0;
 
 		case BIOCGSEESENT:
-			*(u_int*) arg = d->seesent;
+			*(u_int*) arg = (d->direction & BPF_D_OUT) != 0;
 			return 0;
 		case BIOCSSEESENT:
-			d->seesent = *(u_int*) arg;
+			d->direction = *(u_int*) arg ? BPF_D_INOUT : BPF_D_IN;
 			apply_direction_locked(fd, d);
+			return 0;
+		case BIOCGDIRECTION:
+			*(u_int*) arg = d->direction;
+			return 0;
+		case BIOCSDIRECTION:
+		{
+			u_int direction = *(u_int*) arg;
+			if (direction > BPF_D_INOUT)
+				return -EINVAL;
+			d->direction = direction;
+			apply_direction_locked(fd, d);
+			return 0;
+		}
+		case BIOCSHDRCOMP:
+			d->hdrcomp = *(int*) arg ? 1 : 0;
+			return 0;
+		case BIOCGHDRCOMPON:
+			*(int*) arg = d->hdrcomp;
 			return 0;
 
 		case BIOCGRSIG:
