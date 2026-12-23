@@ -75,6 +75,11 @@
 #include <stdint.h>
 #include <sys/cdefs.h>
 
+/* mldr and migcom are built for Linux, whose sys/cdefs.h has no such macro. */
+#ifndef __kernel_ptr_semantics
+#define __kernel_ptr_semantics
+#endif
+
 /*
  * natural_t and integer_t are Mach's legacy types for machine-
  * independent integer types (unsigned, and signed, respectively).
