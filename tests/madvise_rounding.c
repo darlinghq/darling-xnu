@@ -36,15 +36,18 @@ int main(void)
 	// test_quirk_madvise_unmapped_einval: a hole at the start, in the middle, at the end and everywhere
 	const int advices[] = { MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED, MADV_DONTNEED, MADV_FREE,
 		MADV_ZERO_WIRED_PAGES, MADV_FREE_REUSABLE, MADV_FREE_REUSE, MADV_CAN_REUSE };
-	for (size_t i = 0; i < sizeof(advices) / sizeof(advices[0]); i++) {
+	const struct { int prot, flags; } kinds[] = { { PROT_READ | PROT_WRITE, MAP_PRIVATE }, { PROT_READ | PROT_WRITE, MAP_SHARED },
+		{ PROT_READ, MAP_PRIVATE } };
+	for (size_t i = 0; i < 3 * sizeof(advices) / sizeof(advices[0]); i++) {
+		const int advice = advices[i / 3], kind = i % 3;
 		for (int hole = 0; hole < 4; hole++) {
-			char *q = mmap(NULL, 3 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+			char *q = mmap(NULL, 3 * pg, kinds[kind].prot, MAP_ANON | kinds[kind].flags, -1, 0);
 			CHECK(q != MAP_FAILED);
-			CHECK(madvise(q, 3 * pg, advices[i]) == 0);
+			CHECK(madvise(q, 3 * pg, advice) == 0);
 			CHECK(munmap(hole < 3 ? q + hole * pg : q, hole < 3 ? pg : 3 * pg) == 0);
 			errno = 0;
-			if (madvise(q, 3 * pg, advices[i]) != -1 || errno != EINVAL) {
-				printf("FAIL: advice %d, hole %d: errno %d\n", advices[i], hole, errno);
+			if (madvise(q, 3 * pg, advice) != -1 || errno != EINVAL) {
+				printf("FAIL: advice %d, memory %d, hole %d: errno %d\n", advice, kind, hole, errno);
 				failures++;
 			}
 			if (hole < 3)

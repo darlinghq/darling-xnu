@@ -117,11 +117,17 @@ static void round_to_pages(void** addr, unsigned long* len)
 
 // QUIRK: a range that is not entirely mapped fails with EINVAL, where Linux
 // reports ENOMEM. Evidence: black-box observation on macOS 26.7.3 x86_64
-// (tier 2), for every advice but MADV_ZERO.
+// (tier 2), for the advice values 0 to 9.
 // Test: test_quirk_madvise_unmapped_einval (madvise_rounding.c)
 static int madvise_error(int ret)
 {
 	return ret == -LINUX_ENOMEM ? -EINVAL : errno_linux_to_bsd(ret);
+}
+
+// The result of a hint that Linux can't or needn't apply: only a hole is an error.
+static int ignored_hint(void* addr, unsigned long len)
+{
+	return range_mapped((unsigned long) addr, len) ? 0 : -EINVAL;
 }
 
 long sys_madvise(void* addr, unsigned long len, int advice)
@@ -144,14 +150,11 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		// XNU keeps reused pages from being discarded from now on. Under
 		// Linux MADV_FREE only a write does that; a write prefault cancels
 		// the lazy free without changing what the pages contain.
-		if (!populate_write_supported())
+		if (populate_write_supported() && LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_MADV_POPULATE_WRITE) == 0)
 			return 0;
-		ret = LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_MADV_POPULATE_WRITE);
-		if (ret == -LINUX_ENOMEM)
-			return madvise_error(ret);
 		// XNU's reuse does not fault pages in, so it succeeds where
 		// populating cannot (read-only or special mappings).
-		return 0;
+		return ignored_hint(addr, len);
 	}
 
 	if (advice == MADV_FREE || advice == MADV_FREE_REUSABLE)
@@ -160,7 +163,7 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		// could still be zeroed after the caller reused it; keep the hint
 		// a no-op then.
 		if (advice == MADV_FREE_REUSABLE && !populate_write_supported())
-			return 0;
+			return ignored_hint(addr, len);
 
 		unsigned long granule = huge_page_free_granule();
 		if (granule != 0)
@@ -194,16 +197,16 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 
 		// Linux only lazily frees private anonymous memory (and only since
 		// 4.5); the hint is advisory, so other mappings succeed as before.
+		// Linux can report such a mapping before it gets to a hole.
 		if (ret == -LINUX_EINVAL)
-			return 0;
+			return ignored_hint(addr, len);
 		if (ret < 0)
 			ret = madvise_error(ret);
 		return ret;
 	}
 
-	// nothing to do for these, but the range is still checked
 	if (advice == MADV_ZERO_WIRED_PAGES || advice == MADV_CAN_REUSE)
-		return range_mapped((unsigned long) addr, len) ? 0 : -EINVAL;
+		return ignored_hint(addr, len);
 
 	// advice < 0 are identical between OS X and Linux
 	// advice >= 5 are specific to OS X/BSD
