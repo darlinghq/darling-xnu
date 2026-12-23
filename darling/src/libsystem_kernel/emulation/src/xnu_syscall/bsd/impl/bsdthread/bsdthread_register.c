@@ -1,8 +1,15 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 
 #include <sys/errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <pthread/tsd_private.h>
+#include <mach/thread_policy_private.h>
+
+// the encoding of pthread_priority_t, which is shared between libpthread and the kernel
+#define PRIVATE 1
+#define __PTHREAD_EXPOSE_INTERNALS__ 1
+#include <pthread/priority_private.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/tsd.h>
@@ -64,12 +71,19 @@ void set_thread_handles(uintptr_t pthread_handle)
 }
 
 long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
-		const struct _pthread_registration_data* pth_regdata,
+		struct _pthread_registration_data* pth_regdata,
 		unsigned long pth_regdata_len, unsigned long long dpq_offset)
 {
 	pthread_obj_size = pthsize;
 	pthread_entry_point = (bsdthread_entry_t) thread_start;
 	wqueue_entry_point = (bsdwqthread_entry_t) wqthread;
+
+	// Answer with the QoS the main thread starts with: libpthread reports it as qos_class_main() and gives it to
+	// the main thread. On macOS, qos_class_main() of a process is QOS_CLASS_DEFAULT (the legacy class), never
+	// QOS_CLASS_UNSPECIFIED, and code that builds on it rejects an unspecified class.
+	if (pth_regdata_len >= offsetof(struct _pthread_registration_data, main_qos) + sizeof(pth_regdata->main_qos))
+		pth_regdata->main_qos = _pthread_priority_make_from_thread_qos(THREAD_QOS_LEGACY, 0, 0);
+
 	g_pth_regdata = *pth_regdata;
 
 	set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
