@@ -678,6 +678,22 @@ struct context
 
 static int vchroot_run(const char* path, struct context* ctxt);
 
+static int vch_lstat(const char* path, stat_t* st)
+{
+	// struct linux_stat has the stat64 layout on i386, so
+	// prefer lstat64 there; the older lstat fills a smaller
+	// struct and st_mode would be read from the wrong offset.
+#if defined(__NR_lstat64)
+	return LINUX_SYSCALL(__NR_lstat64, path, st);
+#elif defined(__NR_lstat)
+	return LINUX_SYSCALL(__NR_lstat, path, st);
+#elif __NR_newfstatat
+	return LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
+#else
+	return LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
+#endif
+}
+
 static void vch_prefix_fd_reset(void);
 
 #ifndef TEST
@@ -1157,20 +1173,7 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 				if (!ctxt->unknown_component)
 				{
 					stat_t st;
-					// struct linux_stat has the stat64 layout on i386, so
-					// prefer lstat64 there; the older lstat fills a smaller
-					// struct and st_mode would be read from the wrong offset.
-					#if defined(__NR_lstat64)
-						int status = LINUX_SYSCALL(__NR_lstat64, ctxt->current_path, &st);
-					#elif defined(__NR_lstat)
-						int status = LINUX_SYSCALL(__NR_lstat, ctxt->current_path, &st);
-					#else
-						#if __NR_newfstatat
-							int status = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, ctxt->current_path, &st, LINUX_AT_SYMLINK_NOFOLLOW);
-						#else
-							int status = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, ctxt->current_path, &st, LINUX_AT_SYMLINK_NOFOLLOW);
-						#endif
-					#endif
+					int status = vch_lstat(ctxt->current_path, &st);
 
 					if (icase_enabled && status == -LINUX_ENOENT)
 					{
@@ -1228,10 +1231,14 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 						}
 						// Restore the / we removed a few lines above
 						ctxt->current_path[prevlen-1] = '/';
-after_icase:;
+after_icase:
+						// The name found may be a symbolic link: it is followed as one spelled that way, not left to
+						// the kernel, which knows nothing of the guest's root.
+						if (!ctxt->unknown_component)
+							status = vch_lstat(ctxt->current_path, &st);
 #endif
 					}
-					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
+					if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
 					{
 						// Follow symlink if follow is true or if we haven't reached the end of the input path yet
 						if (ctxt->follow || *end)
