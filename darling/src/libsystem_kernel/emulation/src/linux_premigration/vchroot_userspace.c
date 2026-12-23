@@ -1054,6 +1054,27 @@ int vchroot_expand(struct vchroot_expand_args* args)
 	return vchroot_expand_ex(args, true, NULL);
 }
 
+// stat(2): a final link is followed
+static int vch_stat(const char* path, stat_t* st)
+{
+#if defined(__NR_stat64)
+	return LINUX_SYSCALL(__NR_stat64, path, st);
+#elif defined(__NR_stat)
+	return LINUX_SYSCALL(__NR_stat, path, st);
+#elif __NR_newfstatat
+	return LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, path, st, 0);
+#else
+	return LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, path, st, 0);
+#endif
+}
+
+// whether the two paths lead to one file; not if either cannot be inspected
+static bool vch_same_file(const char* a, const char* b)
+{
+	stat_t sa, sb;
+	return vch_stat(a, &sa) == 0 && vch_stat(b, &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static int vchroot_run(const char* input_path, struct context* ctxt)
 {
 	if (*input_path == '/')
@@ -1231,11 +1252,23 @@ after_icase:;
 							// https://github.com/darlinghq/darling/issues/916
 							// Special procfs hack due to the presence of broken symlinks in /proc/xxx/fd/ used to
 							// point to sockets, pipes or anonymous inodes.
-							if (strncmp(ctxt->current_path, "/proc", 5) == 0)
+							// Inside a prefix the path reads <prefix>/proc/..., so look past the current root.
+							bool host_target = false;
+							if (strncmp(ctxt->current_path + ctxt->current_root_len, "/proc/", 6) == 0)
 							{
-								if (strchr(link, ':') != 0)
+								if (link[0] != '/')
 								{
-									goto ignore_symlink;
+									if (strchr(link, ':') != 0)
+										goto ignore_symlink;
+								}
+								// fd, cwd and exe hold host paths. "/" (the root link) stays the guest's root.
+								else if (link[1] != '\0' && !(strncmp(link, "/proc", 5) == 0 && (link[5] == '/' || link[5] == '\0')))
+								{
+									// go on from the host path while it names what the link does; once the file is
+									// deleted or replaced, only the kernel can open it, through the link
+									if (!vch_same_file(ctxt->current_path, link))
+										goto ignore_symlink;
+									host_target = true;
 								}
 							}
 
@@ -1262,7 +1295,24 @@ after_icase:;
 							// symlinks found after leaving the prefix through /Volumes/SystemRoot
 							// (current_root is empty) are host symlinks, so they stay relative
 							// to the host root (e.g. /etc/resolv.conf -> /run/...).
-							if (link[0] == '/' && ctxt->current_root_len > 0 && !(strncmp(link, "/proc/", 6) == 0 || (rv == 5 && strncmp(link, "/proc", 5) == 0))) {
+							const char* target = link;
+							if (host_target)
+							{
+								// back into the prefix when the host path lies there, else into the real root
+								if (strncmp(link, prefix_path, prefix_path_len) == 0 &&
+									(link[prefix_path_len] == '/' || link[prefix_path_len] == '\0'))
+								{
+									ctxt->current_root = prefix_path;
+									ctxt->current_root_len = prefix_path_len;
+									target = link[prefix_path_len] ? link + prefix_path_len : "/";
+								}
+								else
+								{
+									ctxt->current_root = "";
+									ctxt->current_root_len = 0;
+								}
+							}
+							else if (link[0] == '/' && ctxt->current_root_len > 0 && !(strncmp(link, "/proc/", 6) == 0 || (rv == 5 && strncmp(link, "/proc", 5) == 0))) {
 								ctxt->current_root = prefix_path;
 								ctxt->current_root_len = prefix_path_len;
 							}
@@ -1277,7 +1327,7 @@ after_icase:;
 								ctxt->current_root_len = prefix_path_len;
 							}
 
-							rv = vchroot_run(link, ctxt);
+							rv = vchroot_run(target, ctxt);
 
 							ctxt->follow = orig_follow;
 
