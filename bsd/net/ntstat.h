@@ -957,6 +957,11 @@ enum{
 	NSTAT_MSG_HDR_FLAG_CLOSED_AFTER_GONE    = 1 << 6,
 };
 
+#if defined(DARLING) && !defined(__clang__)
+/* GCC has no overloadable functions in C */
+#define DEFINE_NTSTAT_DATA_ACCESSOR(NTSTAT_TYPE)
+#define nstat_get_data(desc) ((desc) ? (uint8_t *)((desc) + 1) : NULL)
+#else
 #define DEFINE_NTSTAT_DATA_ACCESSOR(NTSTAT_TYPE)                            \
 static inline                                                               \
 __attribute__((always_inline))                                              \
@@ -973,6 +978,7 @@ nstat_get_data(NTSTAT_TYPE *__header_indexable desc)                        \
 	return NULL;                                                            \
     }                                                                       \
 }
+#endif
 
 typedef struct nstat_msg_hdr {
 	u_int64_t       context __attribute__((aligned(sizeof(u_int64_t))));
