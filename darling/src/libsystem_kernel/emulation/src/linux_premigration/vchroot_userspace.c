@@ -23,6 +23,7 @@
 #	define LC_C_LOCALE vch_c_locale()
 #	define LINUX_ENOENT ENOENT
 #	define LINUX_ELOOP ELOOP
+#	define LINUX_EXDEV EXDEV
 #	define LINUX_ENAMETOOLONG ENAMETOOLONG
 
 #	define LINUX_S_IFMT S_IFMT
@@ -674,9 +675,14 @@ struct context
 	int symlinks_followed;
 	bool unknown_component;
 	bool follow;
+
+	unsigned int strict; // VCHROOT_STRICT bits of the request
+	int depth;           // components ".." may pop, for VCHROOT_RESOLVE_BENEATH
+	int start_len;       // see struct vchroot_expand_args
 };
 
 static int vchroot_run(const char* path, struct context* ctxt);
+static bool vch_is_mount_link(const char* guest_path, const char* target);
 
 static int vch_lstat(const char* path, stat_t* st)
 {
@@ -995,6 +1001,9 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	ctxt.current_root = prefix_path;
 	ctxt.current_root_len = prefix_path_len;
 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
+	ctxt.strict = args->flags & VCHROOT_STRICT;
+	ctxt.depth = 0;
+	ctxt.start_len = -1;
 
 	const char* input_path = args->path;
 
@@ -1013,6 +1022,9 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 
 	if (*input_path == '\0')
 		return -LINUX_ENOENT;
+
+	if (*input_path == '/' && (ctxt.strict & VCHROOT_RESOLVE_BENEATH))
+		return -LINUX_EXDEV;
 
 	if (*input_path != '/')
 	{
@@ -1050,10 +1062,12 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 			ctxt.current_root = "";
 			ctxt.current_root_len = 0;
 		}
+		ctxt.start_len = ctxt.current_path_len;
 	}
 
 	int rv;
-	bool fast = allow_fast && vchroot_fast(&ctxt, input_path, &rv);
+	// the fast path cannot tell which symlinks or ".." the kernel went through
+	bool fast = allow_fast && !ctxt.strict && vchroot_fast(&ctxt, input_path, &rv);
 	if (used_fast)
 		*used_fast = fast;
 	if (!fast)
@@ -1062,6 +1076,7 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 		strcpy(args->path, ctxt.current_path);
 	else
 		strcpy(args->path, "/");
+	args->start_len = ctxt.start_len;
 
 	return rv;
 }
@@ -1118,6 +1133,16 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 
 			if (len == 2 && input_path[0] == '.' && input_path[1] == '.') // ..
 			{
+				if (ctxt->strict)
+				{
+					// The components after a missing one are not looked at, so popping back over it would let
+					// symlinks behind it through. macOS fails such a path with ENOENT anyway.
+					if (ctxt->unknown_component)
+						return -LINUX_ENOENT;
+					if ((ctxt->strict & VCHROOT_RESOLVE_BENEATH) && ctxt->depth-- == 0)
+						return -LINUX_EXDEV;
+				}
+
 				// Returning back into the vchrooted area
 				if (ctxt->current_path_len <= 1)
 				{
@@ -1167,6 +1192,7 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 
 				memcpy(ctxt->current_path + ctxt->current_path_len, input_path, len);
 				ctxt->current_path_len += len;
+				ctxt->depth++;
 				ctxt->current_path[ctxt->current_path_len] = '\0';
 
 				// Only analyze the last path component if we haven't had an unresolvent ENOENT before
@@ -1257,6 +1283,14 @@ after_icase:
 
 							link[rv] = '\0';
 
+							// Darling's own links stand for mounts of host directories: a strict lookup goes through them.
+							const bool mount = ctxt->current_root_len > 0 &&
+								vch_is_mount_link(ctxt->current_path + ctxt->current_root_len, link);
+							if (!mount && (ctxt->strict & VCHROOT_NOFOLLOW_ANY))
+								return -LINUX_ELOOP;
+							if (!mount && link[0] == '/' && (ctxt->strict & VCHROOT_RESOLVE_BENEATH))
+								return -LINUX_EXDEV;
+
 							// https://github.com/darlinghq/darling/issues/916
 							// Special procfs hack due to the presence of broken symlinks in /proc/xxx/fd/ used to
 							// point to sockets, pipes or anonymous inodes.
@@ -1293,6 +1327,10 @@ after_icase:
 							ctxt->follow = true;
 							if (++ctxt->symlinks_followed > MAX_SYMLINKS_FOLLOWED)
 								return -LINUX_ELOOP;
+							ctxt->depth--; // the link's own name, replaced by its target
+							const unsigned int strict = ctxt->strict;
+							if (mount)
+								ctxt->strict = 0; // the host's side of the mount is taken as it is
 
 							// resolve absolute symlinks within the prefix
 							//
@@ -1338,6 +1376,11 @@ after_icase:
 							rv = vchroot_run(target, ctxt);
 
 							ctxt->follow = orig_follow;
+							if (mount)
+							{
+								ctxt->strict = strict;
+								ctxt->depth = 0; // ".." may not leave the mount again
+							}
 
 							if (rv != 0)
 								return rv;
@@ -1356,6 +1399,7 @@ ignore_symlink:
 						ctxt->current_path_len = 0;
 						ctxt->current_root = "";
 						ctxt->current_root_len = 0;
+						ctxt->start_len = -1;
 					}
 				}
 			}
@@ -1435,6 +1479,30 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	return 0;
 }
 
+// Whether the link at `guest_path` with `target` is one Darling makes to show a host directory in the guest:
+// /private/tmp (which in the Termux layout leads to the tmp of an installation prefix), or a top-level /NAME (/dev, /home, ...) leading to /Volumes/SystemRoot/NAME.
+static bool vch_is_mount_link(const char* guest_path, const char* target)
+{
+	if (strcmp(guest_path, "/private/tmp") == 0)
+	{
+		// ../Volumes/SystemRoot[<prefix>]/tmp, with nothing in <prefix> that climbs back out
+		static const char host[] = "../Volumes/SystemRoot/";
+		if (strncmp(target, host, sizeof(host) - 1) != 0)
+			return false;
+		const char* rest = target + sizeof(host) - 2;
+		const size_t len = strlen(rest);
+		return len >= 4 && strcmp(rest + len - 4, "/tmp") == 0 && vch_plain(rest, false);
+	}
+
+	const char* name = guest_path + 1;
+	if (strchr(name, '/'))
+		return false;
+	if (*target == '/')
+		target++;
+	return strncmp(target, EXIT_PATH + 1, sizeof(EXIT_PATH) - 2) == 0 && target[sizeof(EXIT_PATH) - 2] == '/' &&
+		strcmp(target + sizeof(EXIT_PATH) - 1, name) == 0;
+}
+
 // whether the prefix's own /TOP (LEN bytes) is a link to /Volumes/SystemRoot/TOP, which names the host's /TOP
 // (a prefix can link each top-level host dir the macOS root lacks, /home, /srv, ...): then a host path
 // under it is the same path in the prefix. A program whose working directory is the host's /home/me/src sees
@@ -1442,7 +1510,7 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 // excluded paths (from a /home/... config path) never matched.
 static bool vch_top_linked(const char* top, size_t len)
 {
-	char link[4096], target[sizeof(EXIT_PATH) + 256];
+	char link[4096], target[sizeof(EXIT_PATH) + 257];
 	if (len == 0 || len > 255 || prefix_path_len + 1 + len >= sizeof(link))
 		return false;
 	memcpy(link, prefix_path, prefix_path_len);
@@ -1454,8 +1522,10 @@ static bool vch_top_linked(const char* top, size_t len)
 #else
 	int n = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, target, sizeof(target));
 #endif
-	return n == (int) (sizeof(EXIT_PATH) + len) && memcmp(target, EXIT_PATH, sizeof(EXIT_PATH) - 1) == 0
-		&& target[sizeof(EXIT_PATH) - 1] == '/' && memcmp(target + sizeof(EXIT_PATH), top, len) == 0;
+	if (n != (int) (sizeof(EXIT_PATH) + len) || target[0] != '/')
+		return false;
+	target[n] = '\0';
+	return vch_is_mount_link(link + prefix_path_len, target);
 }
 
 int vchroot_unexpand(struct vchroot_unexpand_args* args)

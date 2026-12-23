@@ -20,16 +20,18 @@ long sys_unlinkat(int fd, const char* path, int flag)
 	struct vchroot_expand_args vc;
 	int linux_flags;
 
-	vc.flags = 0;
+	vc.flags = atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 	
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
-	linux_flags = atflags_bsd_to_linux(flag);
+	// Linux unlinkat() rejects AT_SYMLINK_NOFOLLOW; the lookup has dealt with NOFOLLOW_ANY
+	linux_flags = atflags_bsd_to_linux(flag & ~BSD_AT_SYMLINK_NOFOLLOW_ANY);
 	if (linux_flags == LINUX_AT_INVALID)
 		return -EINVAL;
 
