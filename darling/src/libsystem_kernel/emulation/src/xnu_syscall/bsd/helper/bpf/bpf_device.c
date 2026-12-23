@@ -189,6 +189,7 @@ _Static_assert(offsetof(struct bpf_ext_record_header, svc) == 44, "bh_svc offset
 #define LINUX_SO_DETACH_FILTER 27
 // Linux classic BPF ancillary load: 1 if the frame's VLAN tag was taken out.
 #define LINUX_SKF_AD_VLAN_TAG_PRESENT (0xfffff000u + 48)
+#define LINUX_SKF_AD_PKTTYPE (0xfffff000u + 4)
 #define LINUX_SO_TIMESTAMP 29
 #define LINUX_SCM_TIMESTAMP LINUX_SO_TIMESTAMP
 #define LINUX_SOL_PACKET 263
@@ -709,6 +710,22 @@ static void apply_filter_locked(int fd, struct bpf_desc* d)
 	if (!d->bound)
 		return;
 
+	// Linux also delivers the received copy of each loopback packet, which
+	// Darwin's lo0 does not tap. Dropped in the kernel, it takes no room in the
+	// socket and is not counted.
+	if (d->dlt == DLT_NULL)
+	{
+		struct bpf_program_insn outgoing_only[] = {
+			{ 0x20 /* ld w abs */, 0, 0, LINUX_SKF_AD_PKTTYPE },
+			{ 0x15 /* jeq k */, 0, 1, LINUX_PACKET_OUTGOING },
+			{ 0x06 /* ret k */, 0, 0, 0xffffffffu },
+			{ 0x06 /* ret k */, 0, 0, 0 },
+		};
+		struct linux_sock_fprog prog = { 4, outgoing_only };
+		l_setsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_ATTACH_FILTER, &prog, sizeof(prog));
+		return;
+	}
+
 	// The Linux kernel sees the same bytes as the program only for these
 	// link types; DLT_NULL frames are rewritten here first.
 	if (d->filter && (d->dlt == DLT_EN10MB || d->dlt == DLT_RAW))
@@ -749,22 +766,13 @@ static void apply_filter_locked(int fd, struct bpf_desc* d)
 	l_setsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_DETACH_FILTER, &unused, sizeof(unused));
 }
 
-// On loopback every packet also comes back in as received, so only one of
-// the two copies is kept: the received one unless only BPF_D_OUT is wanted.
-static int wants_outgoing(const struct bpf_desc* d)
-{
-	if (d->hatype == LINUX_ARPHRD_LOOPBACK)
-		return d->direction == BPF_D_OUT;
-	return (d->direction & BPF_D_OUT) != 0;
-}
-
 static void apply_direction_locked(int fd, struct bpf_desc* d)
 {
 	if (!d->bound)
 		return;
 	// Packets are filtered on direction in read() as well; this only spares
 	// the kernel the work.
-	int ignore = !wants_outgoing(d);
+	int ignore = !(d->direction & BPF_D_OUT);
 	l_setsockopt(fd, LINUX_SOL_PACKET, LINUX_PACKET_IGNORE_OUTGOING, &ignore, sizeof(ignore));
 }
 
@@ -944,7 +952,9 @@ static int prepare_capture(struct bpf_desc* d, uint8_t* frame, uint32_t got, uin
 	const struct linux_sockaddr_ll* from, struct bpf_capture* cap)
 {
 	cap->outgoing = from->sll_pkttype == LINUX_PACKET_OUTGOING;
-	if (cap->outgoing ? !wants_outgoing(d) : !(d->direction & BPF_D_IN))
+	// As on Darwin, loopback packets are only ever outgoing.
+	if (cap->outgoing ? !(d->direction & BPF_D_OUT)
+		: d->dlt == DLT_NULL || !(d->direction & BPF_D_IN))
 		return 0;
 
 	switch (d->dlt)
@@ -1327,7 +1337,18 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	msg.msg_iov = iov;
 	msg.msg_iovlen = iovcnt;
 
-	long rv = l_sendmsg(fd, &msg, 0);
+	// Linux hides a socket's own transmissions from it, and on loopback only
+	// the outgoing copy is captured, so send from a socket of its own.
+	long tx = fd;
+	if (dlt == DLT_NULL)
+	{
+		tx = l_socket(LINUX_AF_PACKET, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, 0);
+		if (tx < 0)
+			return errno_linux_to_bsd(tx);
+	}
+	long rv = l_sendmsg(tx, &msg, 0);
+	if (tx != fd)
+		close_internal(tx);
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 	return len;
