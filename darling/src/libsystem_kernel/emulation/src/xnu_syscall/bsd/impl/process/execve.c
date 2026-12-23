@@ -23,6 +23,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
@@ -368,12 +369,51 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		modargvp[i++] = NULL;
 
 		argvp = modargvp;
+
+		// mldr finds out only after our image is gone, so look at the file here: the lookup, and the type, mode and size
+		// tests of XNU's exec_check_permissions()
+		vc.flags = VCHROOT_FOLLOW;
+		strcpy(vc.path, interp);
+		ret = vchroot_expand(&vc);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+
+#ifdef __NR_newfstatat
+		const long fstatat_nr = __NR_newfstatat;
+#else
+		const long fstatat_nr = __NR_fstatat64;
+#endif
+		struct linux_stat st;
+		ret = LINUX_SYSCALL(fstatat_nr, LINUX_AT_FDCWD, vc.path, &st, 0);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+		if ((st.st_mode & 0170000) != 0100000 /* S_IFREG */ || !(st.st_mode & 0111))
+			return -EACCES;
+		if (st.st_size == 0)
+			return -ENOEXEC;
+
+		// mldr runs the path after a '!' in its argv[0]
+		char* followed = __builtin_alloca(strlen(mldr_path) + 2 + strlen(vc.path));
+		strcpy(followed, mldr_path);
+		strcat(followed, "!");
+		strcat(followed, vc.path);
+
 		vc.flags = 0;
 		strcpy(vc.path, interp);
 
 		ret = vchroot_expand(&vc);
 		if (ret < 0)
 			return errno_linux_to_bsd(ret);
+
+		// mldr's plain open() takes the target of an absolute symlink from the host's root. If that does not reach the
+		// file checked above, give mldr the followed path, and the program the name in the script, as XNU does.
+		struct linux_stat opened;
+		if (LINUX_SYSCALL(fstatat_nr, LINUX_AT_FDCWD, vc.path, &opened, 0) < 0 ||
+				opened.st_dev != st.st_dev || opened.st_ino != st.st_ino)
+		{
+			modargvp[0] = followed;
+			modargvp[1] = interp;
+		}
 
 		path_to_exec = mldr_path;
 	} else if (is_macho) {

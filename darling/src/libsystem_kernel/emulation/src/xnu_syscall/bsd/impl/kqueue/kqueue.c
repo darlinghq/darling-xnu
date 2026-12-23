@@ -18,6 +18,16 @@ void kqueue_atfork(void)
 {
 }
 
+__attribute__((weak, visibility("default")))
+void kqueue_prefork(void)
+{
+}
+
+__attribute__((weak, visibility("default")))
+void kqueue_postfork(bool child)
+{
+}
+
 // libkqueue provides the kqueue whose descriptor stays in the internal range (libdispatch's own); without libkqueue
 // there is only the ordinary one
 __attribute__((weak, visibility("default")))
