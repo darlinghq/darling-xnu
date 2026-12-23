@@ -7,6 +7,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/process/wait4.h>
+#include <darling/emulation/conversion/process/rusage.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/ptrace.h>
@@ -61,6 +62,9 @@ restart:
 			return ret;
 	}
 	ret = LINUX_SYSCALL_C(cancelable, __NR_wait4, pid, status, linux_options, rusage);
+	// only Linux's wait4 writes rusage, and only when it reports a child
+	if (ret > 0)
+		rusage_linux_to_bsd(rusage);
 	if (ret == -LINUX_ECHILD)
 	{
 		// A process this one attached to with ptrace is not a Linux child,
