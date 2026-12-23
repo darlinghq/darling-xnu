@@ -255,6 +255,21 @@ extern int nd6_process_rti;
 
 #endif /* BSD_KERNEL_PRIVATE */
 
+/* Darling: removed by xnu-12377, but network_cmds rtsol still uses it. */
+#define DRLSTSIZ 10
+#define PRLSTSIZ 10
+
+struct  in6_drlist {
+	char ifname[IFNAMSIZ];
+	struct {
+		struct  in6_addr rtaddr;
+		u_char  flags;
+		u_short rtlifetime;
+		u_long  expire;
+		u_short if_index;
+	} defrouter[DRLSTSIZ];
+};
+
 /* valid values for stateflags */
 #define NDDRF_INSTALLED 0x01     /* installed in the routing table */
 #define NDDRF_IFSCOPE   0x02     /* installed as a scoped route */

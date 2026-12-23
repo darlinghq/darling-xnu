@@ -644,7 +644,8 @@ void in6_post_msg(struct ifnet *, u_int32_t, struct in6_ifaddr *,
 #define SIOCGIFPDSTADDR_IN6     _IOWR('i', 64, struct in6_ifreq)
 #define SIOCGIFAFLAG_IN6        _IOWR('i', 73, struct in6_ifreq)
 
-/* removed: #define SIOCGDRLST_IN6          _IOWR('i', 74, struct in6_drlist) */
+/* Darling: removed by xnu-12377, but network_cmds rtsol still uses it. */
+#define SIOCGDRLST_IN6          _IOWR('i', 74, struct in6_drlist)
 
 #define OSIOCGIFINFO_IN6        _IOWR('i', 108, struct in6_ondireq)
 #define SIOCGIFINFO_IN6         _IOWR('i', 76, struct in6_ondireq)

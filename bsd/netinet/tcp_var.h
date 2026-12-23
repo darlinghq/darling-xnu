@@ -1475,6 +1475,16 @@ struct  tcpstat {
 	/* RST compression statistics */
 	u_int64_t       tcps_rst_dup_suppressed;
 	u_int64_t       tcps_rst_not_suppressed;
+
+	/*
+	 * Darling: removed by xnu-12377, but network_cmds netstat still prints
+	 * them. Kept last so that Apple's members keep their offsets.
+	 */
+	u_int32_t       tcps_unnecessary_rxmt;
+	u_int32_t       tcps_nostretchack;
+	u_int32_t       tcps_dsack_disable;
+	u_int32_t       tcps_mp_sel_symtomsd;
+	u_int32_t       tcps_mp_sel_peer;
 };
 
 #ifdef PRIVATE
