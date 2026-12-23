@@ -67,7 +67,7 @@
 #ifndef _MACH_ARM_VM_TYPES_H_
 #define _MACH_ARM_VM_TYPES_H_
 
-#if defined (__arm__) || defined (__arm64__)
+#if defined (__arm__) || defined (__arm64__) || defined (__aarch64__)
 
 #ifndef ASSEMBLER
 
@@ -75,6 +75,11 @@
 #include <stdint.h>
 #include <Availability.h>
 #include <sys/cdefs.h>
+
+/* mldr and migcom are built for Linux, whose sys/cdefs.h has no such macro. */
+#ifndef __kernel_ptr_semantics
+#define __kernel_ptr_semantics
+#endif
 
 /*
  * natural_t and integer_t are Mach's legacy types for machine-
