@@ -1535,10 +1535,17 @@ static int bpf_ioctl(int fd, struct bpf_desc* d, unsigned int cmd, void* arg)
 			return 0;
 		}
 		case BIOCSHDRCOMP:
-			d->hdrcomp = *(int*) arg ? 1 : 0;
+		{
+			int hdrcomp = *(int*) arg;
+			// XNU cannot change the record layout once an interface is attached.
+			if ((hdrcomp != 0 && hdrcomp != 1) || d->bound)
+				return -EINVAL;
+			d->hdrcomp = hdrcomp;
 			return 0;
+		}
 		case BIOCGHDRCOMPON:
-			*(int*) arg = d->hdrcomp;
+			// Requested or not, records are never compressed.
+			*(int*) arg = 0;
 			return 0;
 
 		case BIOCGRSIG:
