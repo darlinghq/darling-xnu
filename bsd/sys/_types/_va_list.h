@@ -38,7 +38,7 @@
 #endif
 #define USE_CLANG_STDARG 0
 #else
-#if defined(__has_feature) && __has_feature(modules)
+#if defined(__has_feature) && __has_feature(modules) && !defined(DARLING)
 #define USE_CLANG_STDARG 1
 #else
 #define USE_CLANG_STDARG 0
