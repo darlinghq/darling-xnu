@@ -47,6 +47,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/access_extended.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getentropy.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/gethostuuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getlogin.h>
@@ -414,6 +415,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[274] = sys_sysctlbyname,
 	[282] = sys_chmod_extended,
 	[283] = sys_fchmod_extended,
+	[284] = sys_access_extended,
 	[285] = sys_settid,
 	[286] = sys_gettid,
 	[294] = sys_shared_region_check_np,
