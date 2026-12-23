@@ -52,14 +52,23 @@ struct proc_regionwithpathinfo {
 struct proc_regionpath { uint64_t prpo_addr, prpo_regionlength; char prpo_path[MAXPATHLEN]; };
 
 static char smaps[600];
+static char opened[100];
+static long bytes_read;
 
 static int sys_open_nocancel(const char* path, int flags, int mode)
 {
-	(void)path; (void)flags; (void)mode;
+	(void)flags; (void)mode;
+	snprintf(opened, sizeof(opened), "%s", path);
+	bytes_read = 0;
 	return open(smaps, O_RDONLY);
 }
 static void close_internal(int fd) { close(fd); }
-int sys_read_nocancel(int fd, void* buffer, int length) { return read(fd, buffer, length); }
+int sys_read_nocancel(int fd, void* buffer, int length)
+{
+	int rv = read(fd, buffer, length);
+	bytes_read += rv > 0 ? rv : 0;
+	return rv;
+}
 static unsigned long long __simple_atoi(const char* s, const char** end) { return strtoull(s, (char**)end, 10); }
 static unsigned long long __simple_atoi16(const char* s, const char** end) { return strtoull(s, (char**)end, 16); }
 
@@ -76,7 +85,7 @@ static void die(const char* what)
 	exit(2);
 }
 
-// a process whose one mapping, at 0x1000, has the smaps name `name`
+// a process whose one mapping, at 0x1000, has the maps name `name`
 static void mapping(const char* header, const char* name)
 {
 	FILE* f = fopen(smaps, "w");
@@ -166,6 +175,31 @@ static void check_anonymous(const char* prefix)
 	}
 }
 
+// A process can have thousands of mappings, and the kernel walks the page tables for every one in smaps:
+// a lookup reads maps, and only up to the mapping it answers.
+static void check_cost(void)
+{
+	FILE* f = fopen(smaps, "w");
+	if (!f)
+		die(smaps);
+	for (int i = 1; i <= 5000; i++)
+		fprintf(f, "%08x-%08x r--p 00000000 08:01 42 /opt/file\n", i * 0x1000, (i + 1) * 0x1000);
+	long size = ftell(f);
+	fclose(f);
+
+	struct proc_regionwithpathinfo ri;
+	struct proc_regionpath rp;
+	for (int flavor = 0; flavor < 3; flavor++)
+	{
+		long rv = flavor < 2 ? _proc_pidinfo_regionpathinfo(1, 0x1000, &ri, sizeof(ri), flavor) : _proc_pidinfo_regionpath(1, 0x1000, &rp, sizeof(rp));
+		if (rv <= 0 || strcmp(opened, "/proc/1/maps") != 0 || bytes_read > size / 10)
+		{
+			failures++;
+			printf("FAIL cost of flavor %d: rv=%ld, read %ld of %ld bytes of %s\n", flavor, rv, bytes_read, size, opened);
+		}
+	}
+}
+
 int main(void)
 {
 	const char* tmp = getenv("TMPDIR");
@@ -208,6 +242,7 @@ int main(void)
 	expect_with(HEADER, 0x1000, name, "", -ENAMETOOLONG);
 
 	check_anonymous(real);
+	check_cost();
 
 	unlink(smaps);
 	rmdir(real);
