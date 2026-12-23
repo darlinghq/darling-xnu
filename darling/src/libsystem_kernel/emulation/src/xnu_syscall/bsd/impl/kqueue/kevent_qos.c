@@ -85,10 +85,12 @@ static void apply_workq_changes(int kq, struct kevent_qos_s* events, int count)
 {
 	if (kq < 0 || count == 0)
 		return;
-	struct kevent64_s changes[KEVENT_STACK_BATCH];
+	struct kevent64_s changes[KEVENT_STACK_BATCH], errors[KEVENT_STACK_BATCH];
 	for (int i = 0; i < count; ++i)
 		kevent_qos_to_64(&events[i], &changes[i]);
-	sys_kevent64_qos(kq, changes, count, NULL, 0,
+	// Without room for errors, kevent stops at the first change that fails (a
+	// stale entry, say) and drops the ones after it.
+	sys_kevent64_qos(kq, changes, count, errors, count,
 		KEVENT_FLAG_ERROR_EVENTS, NULL, events, NULL);
 }
 

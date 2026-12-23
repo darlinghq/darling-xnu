@@ -22,7 +22,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
-#include <darling/emulation/xnu_syscall/bsd/impl/unistd/exit.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup2.h>
@@ -697,7 +696,8 @@ fail:
 		{
 			struct spawn_record record = { spawn_record_error, ret };
 			sys_write_nocancel(pipe[1], &record, sizeof(record));
-			sys_exit(127);
+			// not sys_exit(): it runs the exit handlers of the host libraries, and the parent waits for this child
+			LINUX_SYSCALL1(__NR_exit_group, 127);
 			__builtin_unreachable();
 		}
 	}
@@ -724,6 +724,7 @@ fail:
 
 		// records until execve() closes the pipe: the forked task's PID version, or an error
 		bool have_version = false;
+		bool child_failed = false;
 		int32_t forked_version = 0;
 		ret = 0;
 		for (;;)
@@ -743,6 +744,7 @@ fail:
 			if (record.kind == spawn_record_error)
 			{
 				ret = record.value;
+				child_failed = true;
 				break;
 			}
 			if (record.kind == spawn_record_version)
@@ -756,11 +758,11 @@ fail:
 		if (ret == 0 && have_version)
 			wait_for_exec_checkin(my_pid, forked_version);
 
-		if (ports_ticket && ret != 0) {
+		// As in XNU, a spawn that fails in the child leaves none to wait for, and *pid keeps its pid. Only the error record
+		// says that the child is exiting: after a failed read it may be running the new program.
+		if (child_failed) {
 			while (sys_wait4_nocancel(my_pid, NULL, 0, NULL) == -EINTR)
 				;
-			if (pid)
-				*pid = 0;
 		}
 
 		if (ret == 0 && desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_START_SUSPENDED))

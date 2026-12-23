@@ -31,6 +31,9 @@
 
 extern _libkernel_functions_t _libkernel_functions;
 
+extern void ksyn_block_signals(unsigned long long* old);
+extern void ksyn_restore_signals(const unsigned long long* old);
+
 #if defined(__x86_64__) || defined(__i386__)
 // The ___fork stub reserves stack space of its own before it enters
 // __darling_bsd_syscall, so this function is not entered with the stack
@@ -42,11 +45,16 @@ long sys_fork(void)
 	int ret;
 	int wdfd = get_perthread_wd();
 	unsigned long long psynch_sigmask;
+	unsigned long long kqueue_sigmask;
 	// The child may check in after this process has died, when the kernel already reports the container's
 	// reaper as its parent, so it names the process that forked it itself.
 	int forker_pid = (int)LINUX_SYSCALL0(__NR_getpid);
 	int forker_tid = (int)LINUX_SYSCALL0(__NR_gettid);
 
+	// A signal handler that closes a descriptor needs the locks kqueue_prefork() holds.
+	ksyn_block_signals(&kqueue_sigmask);
+	// Before psynch: libkqueue takes pthread mutexes, which psynch serves.
+	kqueue_prefork();
 	psynch_inproc_prefork(&psynch_sigmask);
 
 	// Fork through the host libc rather than with a raw syscall. Its fork()
@@ -57,7 +65,11 @@ long sys_fork(void)
 	// in the loader both use the host allocator.
 	ret = native_fork();
 	if (ret != 0)
+	{
 		psynch_inproc_postfork_parent(&psynch_sigmask);
+		kqueue_postfork(false);
+		ksyn_restore_signals(&kqueue_sigmask);
+	}
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
@@ -66,6 +78,8 @@ long sys_fork(void)
 		// in the child
 		dserver_ring_postfork_child();
 		psynch_inproc_postfork_child(&psynch_sigmask);
+		kqueue_postfork(true);
+		ksyn_restore_signals(&kqueue_sigmask);
 		mach_sq_postfork_child();
 
 		/* release the maximum-protection table lock if another, now-gone
