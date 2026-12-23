@@ -41,7 +41,8 @@
 #endif
 #define USE_CLANG_TYPES 0
 #else
-#if defined(__has_feature) && __has_feature(modules)
+/* DARLING: our build searches the SDK before clang's headers, and clang 21 has this feature in all of C++20 */
+#if defined(__has_feature) && __has_feature(modules) && !defined(DARLING)
 #define USE_CLANG_TYPES 1
 #else
 #define USE_CLANG_TYPES 0
