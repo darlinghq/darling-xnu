@@ -186,8 +186,16 @@ mach_init_doit(void)
 
 	if (vm_kernel_page_shift == 0) {
 #if defined(__ppc__)
-		// 32-bit PowerPC has 4 KB pages and no commpage to ask
-		vm_kernel_page_shift = 12;
+		// real PowerPC hardware and older mldr have 4 KB pages and no page shift in the commpage
+		if (COMM_PAGE_READ(uint16_t, VERSION) >= COMM_PAGE_KERNEL_PAGE_SHIFT_MIN_VERSION) {
+			vm_kernel_page_shift = COMM_PAGE_READ(uint8_t, KERNEL_PAGE_SHIFT);
+			// a larger page than PAGE_MAX_SIZE overruns the pad libmalloc sized by it, so refuse it
+			if (vm_kernel_page_shift < 12 || vm_kernel_page_shift > PAGE_MAX_SHIFT) {
+				__builtin_trap();
+			}
+		} else {
+			vm_kernel_page_shift = 12;
+		}
 #elif defined(__x86_64__) || defined(__i386__)
 		if (COMM_PAGE_READ(uint16_t, VERSION) >= COMM_PAGE_KERNEL_PAGE_SHIFT_MIN_VERSION) {
 			vm_kernel_page_shift = COMM_PAGE_READ(uint8_t, KERNEL_PAGE_SHIFT);
