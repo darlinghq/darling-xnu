@@ -217,6 +217,37 @@ mach_msg_size_t rcv_scatter_size;
 #define MSG2_AUX_HEADER_SIZE 8
 #define MSG2_MAX_AUX_SIZE 1024
 
+/* a failure of the send half: a MACH_SEND_* code, with any MACH_MSG_* bits of the pseudo-receive */
+static boolean_t
+mach_msg2_send_error(mach_msg_return_t mr)
+{
+	return ((mr & ~MACH_MSG_MASK) & 0xfffff000) == (MACH_SEND_IN_PROGRESS & 0xfffff000);
+}
+
+/*
+ * Whether a send changed the copy it was given: the header built from the registers (and, in a complex message, the
+ * descriptor count), followed by the rest of the caller's message.
+ */
+static boolean_t
+mach_msg2_rewritten(const mach_msg_header_t *copy, const void *msg, mach_msg_size_t send_size, mach_msg_bits_t bits,
+	uint64_t remote_and_local, uint64_t voucher_and_id)
+{
+	mach_msg_size_t skip = sizeof(mach_msg_header_t);
+
+	if (copy->msgh_bits != bits || copy->msgh_size != send_size ||
+	    copy->msgh_remote_port != (mach_port_t)remote_and_local ||
+	    copy->msgh_local_port != (mach_port_t)(remote_and_local >> 32) ||
+	    copy->msgh_voucher_port != (mach_port_name_t)voucher_and_id ||
+	    copy->msgh_id != (mach_msg_id_t)(voucher_and_id >> 32)) {
+		return TRUE;
+	}
+	if (bits & MACH_MSGH_BITS_COMPLEX) {
+		/* the count is the same in the copy as before the send: a send never changes it */
+		skip = sizeof(mach_msg_base_t);
+	}
+	return __builtin_memcmp((const char *)copy + skip, (const char *)msg + skip, send_size - skip) != 0;
+}
+
 static mach_msg_return_t
 mach_msg2_overwrite(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size,
 	mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout,
@@ -404,6 +435,18 @@ mach_msg2_internal(
 		    rcv_name, timeout32, priority, rcv_buf, auxiliary);
 		if (mr == MACH_MSG_SUCCESS) {
 			mr = rcv_err;
+		}
+
+		/*
+		 * A send that fails after its rights were copied in (it timed out, or was interrupted) leaves the
+		 * message pseudo-received in the copy: the header dispositions are what the rights became, and the
+		 * rights the message moved are back in this task, possibly under new names. mach_msg2_trap writes that
+		 * message to the caller's buffer, which the caller may send again. A send refused before the copyin
+		 * leaves the copy as it was built, and the caller's buffer is not written.
+		 */
+		if (msg != NULL && mach_msg2_send_error(mr) &&
+		    mach_msg2_rewritten(hdr, msg, send_size, bits, msgh_remote_and_local_port, msgh_voucher_and_id)) {
+			__builtin_memcpy(msg, hdr, send_size);
 		}
 
 		if (heap_buf != 0) {
