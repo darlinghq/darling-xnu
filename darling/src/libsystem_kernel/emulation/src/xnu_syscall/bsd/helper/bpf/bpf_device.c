@@ -61,6 +61,8 @@
 #include <libsimple/lock.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
@@ -307,6 +309,7 @@ struct bpf_desc {
 
 	// Interface (BIOCSETIF)
 	int bound;
+	int loopback_tx;     // socket for writes on loopback; -1 until the first one
 	int ifindex;
 	char ifname[IFNAMSIZ];
 	uint16_t hatype;
@@ -431,6 +434,7 @@ static struct bpf_desc* desc_alloc(void)
 	memset(d, 0, sizeof(*d));
 	libsimple_lock_init(&d->lock);
 	d->refs = 1;
+	d->loopback_tx = -1;
 	return d;
 }
 
@@ -450,6 +454,11 @@ static void desc_release(struct bpf_desc* d)
 		sys_munmap(d->filter, d->filter_alloc);
 	if (d->scratch)
 		sys_munmap(d->scratch, d->bufs_alloc);
+	if (d->loopback_tx >= 0)
+	{
+		guard_table_remove(d->loopback_tx);
+		close_internal(d->loopback_tx);
+	}
 	sys_munmap(d, sizeof(*d));
 }
 
@@ -1233,6 +1242,28 @@ static long bpf_read(int fd, struct bpf_desc* d, uint8_t* buf, uint32_t len)
 
 // --- write ----------------------------------------------------------------
 
+// Linux hides a socket's own transmissions from it, and on loopback only the
+// outgoing copy is captured, so writes there go through a socket of their own.
+static int loopback_tx_locked(struct bpf_desc* d)
+{
+	if (d->loopback_tx < 0)
+	{
+		long tx = l_socket(LINUX_AF_PACKET, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, 0);
+		if (tx < 0)
+			return errno_linux_to_bsd(tx);
+		tx = darling_internal_fd(tx);
+		// Kept because closing a packet socket takes milliseconds.
+		int rv = guard_table_add(tx, guard_flag_prevent_close, NULL);
+		if (rv < 0)
+		{
+			close_internal(tx);
+			return rv;
+		}
+		d->loopback_tx = tx;
+	}
+	return d->loopback_tx;
+}
+
 static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t len)
 {
 	if ((d->oflags & O_ACCMODE) == O_RDONLY)
@@ -1245,12 +1276,15 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	int hdrcmplt = d->hdrcmplt;
 	uint8_t hwaddr[6];
 	memcpy(hwaddr, d->hwaddr, sizeof(hwaddr));
+	int tx = bound && len != 0 && dlt == DLT_NULL ? loopback_tx_locked(d) : fd;
 	libsimple_lock_unlock(&d->lock);
 
 	if (!bound)
 		return -ENXIO;
 	if (len == 0)
 		return 0;
+	if (tx < 0)
+		return tx;
 
 	struct linux_sockaddr_ll to;
 	memset(&to, 0, sizeof(to));
@@ -1337,18 +1371,7 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	msg.msg_iov = iov;
 	msg.msg_iovlen = iovcnt;
 
-	// Linux hides a socket's own transmissions from it, and on loopback only
-	// the outgoing copy is captured, so send from a socket of its own.
-	long tx = fd;
-	if (dlt == DLT_NULL)
-	{
-		tx = l_socket(LINUX_AF_PACKET, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, 0);
-		if (tx < 0)
-			return errno_linux_to_bsd(tx);
-	}
 	long rv = l_sendmsg(tx, &msg, 0);
-	if (tx != fd)
-		close_internal(tx);
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 	return len;
