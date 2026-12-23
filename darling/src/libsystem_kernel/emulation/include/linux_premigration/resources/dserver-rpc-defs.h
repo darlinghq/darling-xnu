@@ -15,6 +15,8 @@
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/conversion/mman/duct_mman.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 
 #include <darlingserver/rpc-supplement.h>
 
@@ -261,6 +263,10 @@ retry:
 						__simple_printf("Bad S2C call: invalid FD number");
 						__simple_abort();
 					}
+
+					// the server records a shared file mapping it makes as shared memory of the process (mman.h)
+					if (mmap_call->fd >= 0 && (mmap_call->flags & LINUX_MAP_SHARED))
+						__darling_note_shared_memory();
 
 					// through uintptr_t: GCC sign-extends a 32-bit pointer converted to a 64-bit integer (ppc), and the server
 					// would write to the wrong address
