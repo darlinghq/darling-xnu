@@ -4,6 +4,7 @@
 
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/birthtime.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
@@ -46,6 +47,7 @@ long sys_lstat(const char* path, struct stat* stat)
 		return errno_linux_to_bsd(ret);
 
 	stat_linux_to_bsd(&lstat, stat);
+	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 #if defined(__aarch64__) || defined(__arm64__)
 	struct darling_birthtime birth;
 	darling_birthtime_at(LINUX_AT_FDCWD, vc.path, LINUX_AT_SYMLINK_NOFOLLOW, &birth);
@@ -91,6 +93,7 @@ long sys_lstat64(const char* path, darling_stat64_t* stat)
 		return errno_linux_to_bsd(ret);
 
 	stat_linux_to_bsd64(&lstat, stat);
+	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 	struct darling_birthtime birth;
 	darling_birthtime_at(LINUX_AT_FDCWD, vc.path, LINUX_AT_SYMLINK_NOFOLLOW, &birth);
 	stat_set_birthtime64(stat, birth.seconds, birth.nanoseconds);
