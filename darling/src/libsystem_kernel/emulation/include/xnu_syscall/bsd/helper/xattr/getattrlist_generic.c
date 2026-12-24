@@ -94,6 +94,9 @@
 // Linux FICLONE, ALLOCATE follows F_PREALLOCATE through fallocate(), and the
 // rename variants follow renameatx_np() through renameat2(). An individual
 // host filesystem can still reject an operation with ENOTSUP.
+#define VOL_CAP_FMT_PERSISTENTOBJECTIDS 0x00000001
+#define VOL_CAP_FMT_SYMBOLICLINKS       0x00000002
+#define VOL_CAP_FMT_HARDLINKS           0x00000004
 #define VOL_CAP_FMT_SPARSE_FILES        0x00000040
 #define VOL_CAP_FMT_CASE_SENSITIVE      0x00000100
 #define VOL_CAP_FMT_CASE_PRESERVING     0x00000200
@@ -110,9 +113,11 @@
 #define VOL_CAP_INT_RENAME_SWAP         0x00040000
 #define VOL_CAP_INT_RENAME_EXCL         0x00080000
 
+extern int strcmp(const char* a, const char* b);
+
 // Fills the eight words of struct vol_capabilities_attr: capabilities[4] and
 // valid[4]. Only bits we actually answer are marked valid.
-static void volume_capabilities(uint32_t caps[8])
+static void volume_capabilities(uint32_t caps[8], const char* fstype)
 {
 	uint32_t format = VOL_CAP_FMT_SPARSE_FILES | VOL_CAP_FMT_CASE_SENSITIVE |
 		VOL_CAP_FMT_CASE_PRESERVING | VOL_CAP_FMT_FAST_STATFS |
@@ -120,6 +125,10 @@ static void volume_capabilities(uint32_t caps[8])
 	uint32_t interfaces = VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_ADVLOCK |
 		VOL_CAP_INT_FLOCK | VOL_CAP_INT_USERACCESS | VOL_CAP_INT_EXTENDED_ATTR |
 		VOL_CAP_INT_CLONE | VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL;
+
+	// the object IDs (inode numbers), symbolic and hard links of an APFS or HFS+ volume
+	if (strcmp(fstype, "apfs") == 0 || strcmp(fstype, "hfs") == 0)
+		format |= VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_SYMBOLICLINKS | VOL_CAP_FMT_HARDLINKS;
 
 	caps[0] = format;
 	caps[1] = interfaces;
@@ -363,7 +372,7 @@ static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t s
 struct volume_attrs {
 	const char* name;               // ATTR_VOL_NAME, with the length including the NUL
 	__SIZE_TYPE__ nameLength;
-	const struct bsd_statfs64* fs;  // the attributes taken from statfs (see VOLUME_STATFS_ATTRS)
+	const struct bsd_statfs64* fs;  // the attributes taken from statfs (VOLUME_STATFS_ATTRS, and the capabilities of the file system)
 	uint64_t device;                // for ATTR_VOL_UUID
 };
 
@@ -439,7 +448,7 @@ static char* volume_pack(uint32_t packed, const struct volume_attrs* volume, cha
 				volume_pack_string(next, variable, volume->fs->f_mntfromname);
 				break;
 			case ATTR_VOL_CAPABILITIES:
-				volume_capabilities((uint32_t*)next);
+				volume_capabilities((uint32_t*)next, volume->fs->f_fstypename);
 				break;
 			case ATTR_VOL_UUID:
 				attribute_volume_uuid(volume->device, (unsigned char*)next);
@@ -843,7 +852,7 @@ int bulk)
 
 	// The volume attributes describe the volume that holds the object (the caller passes the volume root, but any
 	// object names its volume). Its mount is found by the host path of the object, as statfs does.
-	if (alist->volattr & (ATTR_VOL_NAME | VOLUME_STATFS_ATTRS)) {
+	if (alist->volattr & (ATTR_VOL_NAME | VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES)) {
 		char hostPath[4096];
 #if HAS_PATH
 		int pathfd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path,
@@ -860,7 +869,7 @@ int bulk)
 			rv = guest_mount_volume_name(hostPath, volumeName, sizeof(volumeName));
 		if (rv >= 0 && (alist->volattr & ATTR_VOL_NAME))
 			volume.nameLength = strlen(volumeName) + 1;
-		if (rv >= 0 && (alist->volattr & VOLUME_STATFS_ATTRS))
+		if (rv >= 0 && (alist->volattr & (VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES)))
 			rv = guest_mount_statfs(hostPath, &volumeFs);
 		if (rv < 0)
 			return rv;
