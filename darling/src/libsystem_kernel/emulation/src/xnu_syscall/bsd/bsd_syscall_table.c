@@ -50,6 +50,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getentropy.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/gethostuuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getlogin.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/persona.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrusage.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/iopolicysys.h>
@@ -478,6 +479,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[480] = sys_recvmsg_x,
 	[481] = sys_sendmsg_x,
 	[488] = sys_renameatx_np,
+	[494] = sys_persona,
 	[496] = sys_mach_eventlink_signal,
 	[497] = sys_mach_eventlink_wait_until,
 	[498] = sys_mach_eventlink_signal_wait_until,
