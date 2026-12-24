@@ -105,6 +105,7 @@
 #define VOL_CAP_FMT_CASE_PRESERVING     0x00000200
 #define VOL_CAP_FMT_FAST_STATFS         0x00000400
 #define VOL_CAP_FMT_2TB_FILESIZE        0x00000800
+#define VOL_CAP_FMT_PATH_FROM_ID        0x00004000
 #define VOL_CAP_FMT_64BIT_OBJECT_IDS    0x00020000
 #define VOL_CAP_INT_ATTRLIST            0x00000002
 #define VOL_CAP_INT_ALLOCATE            0x00000040
@@ -120,11 +121,14 @@ extern int strcmp(const char* a, const char* b);
 
 // Fills the eight words of struct vol_capabilities_attr: capabilities[4] and
 // valid[4]. Only bits we actually answer are marked valid.
+// PATH_FROM_ID: fsgetpath() and openbyid_np() find an object by its volume and object ID on every volume (fsgetpath.c,
+// with the limits described there), so every volume reports it, as APFS and HFS Plus volumes do on macOS.
+// Test: darling/tests/getattrlist-volume-path-from-id.c
 static void volume_capabilities(uint32_t caps[8], const char* fstype)
 {
 	uint32_t format = VOL_CAP_FMT_SPARSE_FILES | VOL_CAP_FMT_CASE_SENSITIVE |
 		VOL_CAP_FMT_CASE_PRESERVING | VOL_CAP_FMT_FAST_STATFS |
-		VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_64BIT_OBJECT_IDS;
+		VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_64BIT_OBJECT_IDS | VOL_CAP_FMT_PATH_FROM_ID;
 	uint32_t interfaces = VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_ADVLOCK |
 		VOL_CAP_INT_FLOCK | VOL_CAP_INT_USERACCESS | VOL_CAP_INT_EXTENDED_ATTR |
 		VOL_CAP_INT_CLONE | VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL;
