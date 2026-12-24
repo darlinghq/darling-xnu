@@ -11,7 +11,8 @@
 // darlingserver reads and writes the parts of a Mach message that the kernel interprets (the header, the descriptors,
 // the port names of out-of-line port arrays and the trailer) in its own byte order, little-endian. A big-endian task
 // converts them in its buffer before a send, back after it, and after a receive. The body is left as it is: MIG
-// tells the order of its data with the NDR record.
+// tells the order of its data with the NDR record. The exception is the kernel's own notifications, which receivers
+// read directly: their scalar word is converted after a receive.
 
 // The message the task sends, of send_size bytes: from the task's order to the server's
 void mach_msg_order_send(mach_msg_header_t* msg, mach_msg_size_t send_size);
