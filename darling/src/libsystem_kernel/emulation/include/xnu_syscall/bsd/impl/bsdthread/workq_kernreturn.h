@@ -8,6 +8,8 @@
 #define WQOPS_QUEUE_REQTHREAD_FOR_KEVENT  0x100020
 
 #define WQ_MAX_THREADS 512
+// workers that may serve constrained (non-overcommit) requests at a time
+#define WQ_MAX_CONSTRAINED 64
 
 // A kevent delivery handed to a workqueue thread. A synchronous caller owns
 // it until `sem` is posted. An asynchronous caller gives it a completion callback.

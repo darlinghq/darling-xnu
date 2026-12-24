@@ -6,6 +6,7 @@
 
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
 #include <darling/emulation/linux_premigration/ext/sysinfo.h>
 #include <darling/emulation/linux_premigration/ext/syslog.h>
 #include <darling/emulation/linux_premigration/ext/sys/utsname.h>
@@ -31,6 +32,8 @@
 #define _KERN_BOOTSESSIONUUID 1100
 // the number macOS 26.7.3 gives kern.iossupportversion
 #define _KERN_IOSSUPPORTVERSION 142
+// the number of threads of a task that macOS 10.14.4 reports
+#define NUM_TASKTHREADS 2048
 
 enum {
 	_KERN_MSGBUF = 1000,
@@ -43,6 +46,9 @@ enum {
 	_KERN_OSRELEASETYPE,
 	_KERN_BOOTARGS,
 	_KERN_MAX_TASK_PMEM,
+	_KERN_NUM_TASKTHREADS,
+	_KERN_WQ_MAX_THREADS,
+	_KERN_WQ_MAX_CONSTRAINED_THREADS,
 
 	_KERN_SEMMNS = 1000,
 };
@@ -61,6 +67,9 @@ static sysctl_handler(handle_version);
 static sysctl_handler(handle_osversion);
 static sysctl_handler(handle_maxproc);
 static sysctl_handler(handle_maxprocperuid);
+static sysctl_handler(handle_num_taskthreads);
+static sysctl_handler(handle_wq_max_threads);
+static sysctl_handler(handle_wq_max_constrained_threads);
 static sysctl_handler(handle_memorystatus_level);
 static sysctl_handler(handle_max_task_pmem);
 static sysctl_handler(handle_maxfiles);
@@ -101,6 +110,9 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = KERN_MAXPROCPERUID, .type = CTLTYPE_INT, .exttype = "I", .name = "maxprocperuid", .handler = handle_maxprocperuid },
 	{ .oid = KERN_MAXFILES, .type = CTLTYPE_INT, .exttype = "I", .name = "maxfiles", .handler = handle_maxfiles },
 	{ .oid = KERN_MAXFILESPERPROC, .type = CTLTYPE_INT, .exttype = "I", .name = "maxfilesperproc", .handler = handle_maxfilesperproc },
+	{ .oid = _KERN_NUM_TASKTHREADS, .type = CTLTYPE_INT, .exttype = "I", .name = "num_taskthreads", .handler = handle_num_taskthreads },
+	{ .oid = _KERN_WQ_MAX_THREADS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_max_threads", .handler = handle_wq_max_threads },
+	{ .oid = _KERN_WQ_MAX_CONSTRAINED_THREADS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_max_constrained_threads", .handler = handle_wq_max_constrained_threads },
 	{ .oid = _KERN_NUM_FILES, .type = CTLTYPE_INT, .exttype = "I", .name = "num_files", .handler = handle_num_files },
 	{ .oid = KERN_NETBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "netboot", .handler = handle_netboot },
 	{ .oid = KERN_SAFEBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "safeboot", .handler = handle_safeboot },
@@ -446,6 +458,38 @@ sysctl_handler(handle_maxprocperuid)
 	*(int*)old = ceiling;
 	*oldlen = sizeof(int);
 	return 0;
+}
+
+// a fixed int that cannot be set
+static long copyout_int(int value, void* old, unsigned long* oldlen, const void* _new)
+{
+	if (_new != NULL)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	if (old != NULL)
+	{
+		if (*oldlen < sizeof(int))
+			return -ENOMEM;
+		*(int*) old = value;
+	}
+	*oldlen = sizeof(int);
+	return 0;
+}
+
+sysctl_handler(handle_num_taskthreads)
+{
+	return copyout_int(NUM_TASKTHREADS, old, oldlen, _new);
+}
+
+sysctl_handler(handle_wq_max_threads)
+{
+	return copyout_int(WQ_MAX_THREADS, old, oldlen, _new);
+}
+
+sysctl_handler(handle_wq_max_constrained_threads)
+{
+	return copyout_int(WQ_MAX_CONSTRAINED, old, oldlen, _new);
 }
 
 sysctl_handler(handle_netboot)
