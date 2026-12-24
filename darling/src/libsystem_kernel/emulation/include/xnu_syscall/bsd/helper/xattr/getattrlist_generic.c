@@ -18,6 +18,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 
@@ -86,6 +87,8 @@
 #define ATTR_CMN_BKUPTIME 0x00002000
 #define ATTR_CMN_PARENTID 0x04000000
 #define ATTR_CMN_ADDEDTIME 0x10000000
+// DEVID, FSID, OBJID, OBJPERMANENTID, FILEID and PARENTID: what names an object to fsgetpath()
+#define ATTR_CMN_IDS (0x00000002 | 0x00000004 | ATTR_CMN_OBJID | 0x00000040 | 0x02000000 | ATTR_CMN_PARENTID)
 #define ATTR_CMN_DATA_PROTECT_FLAGS 0x40000000
 #define ATTR_DIR_ENTRYCOUNT 0x00000002
 
@@ -680,6 +683,17 @@ int bulk)
 		rv = attribute_validate_request_for_kind(alist, options, S_ISDIR(fileStat.st_mode));
 		if (rv < 0)
 			return rv;
+	}
+
+	// the caller learns the object's IDs: remember where it is, for fsgetpath()
+	if (alist->commonattr & ATTR_CMN_IDS) {
+#if HAS_PATH
+		darling_id_paths_note(fileStat.st_dev, fileStat.st_ino, vc.path);
+#else
+		char hostPath[DARLING_ID_PATH_MAX];
+		if (attribute_host_fdpath(fd, hostPath, sizeof(hostPath)) >= 0)
+			darling_id_paths_note(fileStat.st_dev, fileStat.st_ino, hostPath);
+#endif
 	}
 
 	returnSupportedAttributes = (alist->commonattr & ATTR_CMN_RETURNED_ATTRS) != 0;

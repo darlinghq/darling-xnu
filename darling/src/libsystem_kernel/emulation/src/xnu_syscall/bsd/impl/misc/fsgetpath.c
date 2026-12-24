@@ -26,6 +26,7 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/dirent/getdirentries.h>
 #include <darling/emulation/conversion/fcntl/open.h>
@@ -34,6 +35,7 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/lstat.h>
@@ -45,15 +47,24 @@ extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ n);
 extern void* malloc(__SIZE_TYPE__ len);
 extern void free(void* ptr);
 
-// XNU's fsgetpath() looks the object up by ID in the volume (VFS_VGET) and builds its path. The Linux file systems
-// below Darling can't be searched by inode number, so the objects whose paths can be found are the ones the
-// process can name otherwise: its open descriptors, its file mappings (a mapped file stays mapped after its
-// descriptor is closed, as dyld does with its shared cache), and the roots of the volumes the guest sees.
-// An object found nowhere is ENOENT on a volume the guest sees, ENOTSUP otherwise (XNU's answer for an unknown
+// XNU's fsgetpath() looks the object up by ID in the volume (VFS_VGET) and builds its path. Linux can't look a file up
+// by inode number without privileges (open_by_handle_at() needs CAP_DAC_READ_SEARCH and a handle, not a number), and
+// a search of the volume would take seconds on every ID that is gone. So only objects the process can name are found:
+//  - those whose IDs stat(), lstat(), fstatat(), getattrlist(), fgetattrlist() or getattrlistbulk() gave it, at the
+//    path they had then (see id_paths.c), also after it renamed them;
+//  - one of those that was since given another name in the same directory, by reading that directory;
+//  - its open descriptors and file mappings (a mapped file stays mapped after its descriptor is closed, as dyld does
+//    with its shared cache), and the roots of the volumes the guest sees.
+// Limits: an ID that the process got in another way (from readdir(), from fstat() of a descriptor closed since, or
+// from another process) is not found. The remembered paths are the 1024 or so used last (fewer where they collide),
+// of host paths shorter than DARLING_ID_PATH_MAX. At most FSGETPATH_DIR_LIMIT entries of a directory are read. An
+// object moved to another directory, or with a renamed parent, by another process is not found.
+// An object not found is ENOENT on a volume the guest sees, ENOTSUP otherwise (XNU's answer for an unknown
 // volume).
 
 #define FSGETPATH_OBJID_ROOT 2 // a volume's root directory, whatever the file system numbers it
 #define FSGETPATH_PAGE_SIZE 4096
+#define FSGETPATH_DIR_LIMIT 4096
 
 #ifndef FSOPT_NOFIRMLINKPATH
 #define FSOPT_NOFIRMLINKPATH 0x00000080
@@ -86,6 +97,80 @@ static bool fsgetpath_try_path(struct fsgetpath_query* q, const char* path)
 
 	strcpy(q->path, path);
 	return true;
+}
+
+static bool fsgetpath_try_host_path(struct fsgetpath_query* q, const char* host_path, const char* name)
+{
+	struct vchroot_unexpand_args* args;
+	unsigned long len, name_len = strlen(name);
+	bool found = false;
+
+	args = (struct vchroot_unexpand_args*) malloc(sizeof(*args));
+	if (args == NULL)
+		return false;
+
+	strcpy(args->path, host_path);
+	if (vchroot_unexpand(args) == 0)
+	{
+		len = strlen(args->path);
+		if (len + name_len + 2 <= sizeof(args->path))
+		{
+			if (name_len)
+			{
+				if (args->path[len - 1] != '/')
+					args->path[len++] = '/';
+				memcpy(args->path + len, name, name_len + 1);
+			}
+			found = fsgetpath_try_path(q, args->path);
+		}
+	}
+
+	free(args);
+	return found;
+}
+
+// The path remembered for the ID; when that no longer names the object, the other names in the same directory
+static bool fsgetpath_from_id_paths(struct fsgetpath_query* q)
+{
+	char path[DARLING_ID_PATH_MAX];
+	char dirents[4096];
+	bool found = false;
+	long fd, len;
+	int slash = 0, read = 0;
+
+	if (!darling_id_paths_get(q->fsid, q->objid, path))
+		return false;
+	if (fsgetpath_try_host_path(q, path, ""))
+		return true;
+
+	for (int i = 1; path[i]; i++)
+	{
+		if (path[i] == '/')
+			slash = i;
+	}
+	path[slash ? slash : 1] = 0;
+
+	fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, path,
+		LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_NOFOLLOW | LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return false;
+
+	while (!found && read < FSGETPATH_DIR_LIMIT
+		&& (len = LINUX_SYSCALL(__NR_getdents64, fd, dirents, sizeof(dirents))) > 0)
+	{
+		for (long pos = 0; !found && read < FSGETPATH_DIR_LIMIT && pos < len; read++)
+		{
+			struct linux_dirent64* de = (struct linux_dirent64*) &dirents[pos];
+			const char* name = de->d_name;
+
+			pos += de->d_reclen;
+			if (de->d_ino == q->objid && !(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))))
+				found = fsgetpath_try_host_path(q, path, name);
+		}
+	}
+
+	close_internal(fd);
+	return found;
 }
 
 static bool fsgetpath_from_descriptors(struct fsgetpath_query* q)
@@ -251,7 +336,8 @@ static long fsgetpath_common(char* buf, unsigned long size, const void* fsid, un
 	q->fsid = ((const uint32_t*) fsid)[0];
 	q->objid = objid;
 
-	if (objid != FSGETPATH_OBJID_ROOT && (fsgetpath_from_descriptors(q) || fsgetpath_from_mappings(q)))
+	if (objid != FSGETPATH_OBJID_ROOT
+		&& (fsgetpath_from_id_paths(q) || fsgetpath_from_descriptors(q) || fsgetpath_from_mappings(q)))
 		result = 1;
 	else
 	{
