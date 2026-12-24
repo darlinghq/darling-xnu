@@ -207,7 +207,9 @@ static const struct attr_width dir_attr_widths[] = {
 
 // In packing order, which is the order getattrlist(2) describes them in, not always the order of the bits:
 // ATTR_VOL_SPACEUSED (0x00800000) comes right after ATTR_VOL_SPACEAVAIL (getattrlist(2) of macOS 26.7.3, and observed
-// there). Test: darling/tests/getattrlist-volume-sizes.c
+// there), and ATTR_VOL_FSTYPENAME, ATTR_VOL_FSSUBTYPE and ATTR_VOL_OWNER come after ATTR_VOL_ATTRIBUTES, while
+// ATTR_VOL_MOUNTEXTFLAGS, ATTR_VOL_QUOTA_SIZE and ATTR_VOL_RESERVED_SIZE come before it (observed on macOS 26.7.3).
+// Tests: darling/tests/getattrlist-volume-sizes.c, darling/tests/getattrlist-volume-order.c
 static const struct attr_width volume_attr_widths[] = {
 	{ 0x00000001, 4 }, { 0x00000002, 4 }, { 0x00000004, 8 },
 	{ 0x00000008, 8 }, { 0x00000010, 8 }, { 0x00800000, 8 }, { 0x00000020, 8 },
@@ -215,9 +217,9 @@ static const struct attr_width volume_attr_widths[] = {
 	{ 0x00000200, 4 }, { 0x00000400, 4 }, { 0x00000800, 4 },
 	{ 0x00001000, 8 }, { 0x00002000, 8 }, { 0x00004000, 4 },
 	{ 0x00008000, 8 }, { 0x00010000, 8 }, { ATTR_VOL_CAPABILITIES, 32 },
-	{ ATTR_VOL_UUID, 16 }, { ATTR_VOL_MOUNTEXTFLAGS, 4 }, { ATTR_VOL_FSTYPENAME, 8 }, { ATTR_VOL_FSSUBTYPE, 4 },
-	{ ATTR_VOL_OWNER, 4 }, { 0x10000000, 8 }, { 0x20000000, 8 },
-	{ ATTR_VOL_ATTRIBUTES, 40 }, { ATTR_VOL_INFO, 0 }, { 0, 0 },
+	{ ATTR_VOL_UUID, 16 }, { ATTR_VOL_MOUNTEXTFLAGS, 4 }, { 0x10000000, 8 }, { 0x20000000, 8 },
+	{ ATTR_VOL_ATTRIBUTES, 40 }, { ATTR_VOL_FSTYPENAME, 8 }, { ATTR_VOL_FSSUBTYPE, 4 }, { ATTR_VOL_OWNER, 4 },
+	{ ATTR_VOL_INFO, 0 }, { 0, 0 },
 };
 
 static const struct attr_width file_attr_widths[] = {
