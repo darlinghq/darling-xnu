@@ -1111,9 +1111,10 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 	return code;
 }
 
-// The leeway only says how late the timer may fire, and the flags only say how urgent it is; the
-// timer fires at its expiry time, which is within both. Everything else is as for mk_timer_arm.
-kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t expire_time, uint64_t leeway, uint64_t flags)
+// The arguments come in the order of <mach/mk_timer.h>: name, flags, expiry time, leeway. The leeway only says
+// how late the timer may fire, and the flags only say how urgent it is; the timer fires at its expiry time, which
+// is within both. Everything else is as for mk_timer_arm.
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t flags, uint64_t expire_time, uint64_t leeway)
 {
 	return mk_timer_arm_impl(name, expire_time);
 }
