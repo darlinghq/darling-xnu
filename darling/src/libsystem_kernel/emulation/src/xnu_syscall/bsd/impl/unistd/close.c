@@ -9,6 +9,7 @@
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/select/select.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
@@ -42,6 +43,7 @@ long sys_close_nocancel(int fd)
 	// another thread right after the close is not taken for the device.
 	bpf_device_close(fd);
 	nosigpipe_close(fd);
+	route_socket_close(fd);
 	select_fd_closed(fd);
 	sockopt_extra_closed(fd);
 
@@ -57,6 +59,7 @@ long close_internal(int fd)
 	int ret;
 
 	nosigpipe_close(fd);
+	route_socket_close(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
