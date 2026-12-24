@@ -17,6 +17,12 @@ extern void* memset(void* dest, int c, __SIZE_TYPE__ n);
 #define L_AF_INET 2
 #define L_AF_INET6 10
 #define L_IP_PKTINFO 8
+#define L_IP_MTU_DISCOVER 10
+#define L_IP_PMTUDISC_WANT 1
+#define L_IP_PMTUDISC_DO 2
+#define L_IP_PMTUDISC_PROBE 3
+#define L_IPPROTO_IPV6 41
+#define L_IPV6_DONTFRAG 62
 #define L_SYS_GETSOCKOPT 15
 #define L_SYS_SETSOCKOPT 14
 
@@ -140,6 +146,69 @@ long sockopt_extra_get_tc(int fd, int optname, void* optval, int* optlen)
 			v = tc_class[fd];
 	}
 	return tc_option_value(v, optval, optlen);
+}
+
+// Whether the option is set, or a negative error. IPv6 has the same option on Linux. For IPv4, "don't fragment" is
+// the path MTU discovery mode that sets DF and refuses what does not fit; XNU has the option on IPv4 sockets only.
+static long dontfrag_get(int fd, int level)
+{
+	int value = 0;
+	unsigned int len = sizeof(value);
+	long r = l_getsockopt(fd, L_SOL_SOCKET, L_SO_DOMAIN, &value, &len);
+	if (r < 0)
+		return errno_linux_to_bsd(r);
+	if (value != (level == L_IPPROTO_IPV6 ? L_AF_INET6 : L_AF_INET))
+		return -EINVAL;
+
+	r = l_getsockopt(fd, level, level == L_IPPROTO_IPV6 ? L_IPV6_DONTFRAG : L_IP_MTU_DISCOVER, &value, &len);
+	if (r < 0)
+		return errno_linux_to_bsd(r);
+	return level == L_IPPROTO_IPV6 ? value != 0 : value == L_IP_PMTUDISC_DO || value == L_IP_PMTUDISC_PROBE;
+}
+
+long sockopt_extra_set_dontfrag(int fd, int level, const void* optval, int optlen)
+{
+	if (optval == NULL && optlen != 0)
+		return -EFAULT;
+	long was_on = dontfrag_get(fd, level);
+	if (was_on < 0)
+		return was_on;
+	// XNU accepts a longer value for the IPv4 option only
+	if (optlen < (int)sizeof(int) || (level == L_IPPROTO_IPV6 && optlen != sizeof(int)))
+		return -EINVAL;
+
+	int value = *(const int*)optval != 0;
+	if (value == was_on)
+		return 0;
+	int name = L_IPV6_DONTFRAG;
+	if (level != L_IPPROTO_IPV6)
+	{
+		name = L_IP_MTU_DISCOVER;
+		value = value ? L_IP_PMTUDISC_DO : L_IP_PMTUDISC_WANT;
+	}
+	return errno_linux_to_bsd(l_setsockopt(fd, level, name, &value, sizeof(value)));
+}
+
+long sockopt_extra_get_dontfrag(int fd, int level, void* optval, int* optlen)
+{
+	long on = dontfrag_get(fd, level);
+	if (on < 0)
+		return on;
+	if (optlen == NULL)
+		return -EFAULT;
+	if (optval == NULL)
+	{
+		*optlen = 0;
+		return 0;
+	}
+	if (*optlen < 0)
+		return -EINVAL;
+	// A shorter buffer gets the leading bytes, as for any int option.
+	int value = (int)on;
+	if (*optlen > (int)sizeof(value))
+		*optlen = sizeof(value);
+	memcpy(optval, &value, *optlen);
+	return 0;
 }
 
 static unsigned char anyif_flags[EXTRA_FDS / 8], recvif_flags[EXTRA_FDS / 8], recvdst_flags[EXTRA_FDS / 8],

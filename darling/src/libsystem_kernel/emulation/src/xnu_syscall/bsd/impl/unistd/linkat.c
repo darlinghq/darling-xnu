@@ -59,6 +59,7 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 	int linux_flags;
 
 	vc.flags = (flag & BSD_AT_SYMLINK_FOLLOW) ? VCHROOT_FOLLOW : 0;
+	vc.flags |= atflags_bsd_to_vchroot(flag); // as XNU, for the source path only
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, path);
@@ -70,13 +71,15 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	ret = vchroot_expand(&vc2);
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
-	linux_flags = atflags_bsd_to_linux(flag);
+	// Linux linkat() rejects AT_SYMLINK_NOFOLLOW; the lookup has dealt with NOFOLLOW_ANY
+	linux_flags = atflags_bsd_to_linux(flag & ~BSD_AT_SYMLINK_NOFOLLOW_ANY);
 	if (linux_flags == LINUX_AT_INVALID)
 		return -EINVAL;
 

@@ -306,6 +306,11 @@ static long ptrace_continue(int pid, void* addr, int data)
 	if ((unsigned) data >= NSIG || (data != 0 && signum_bsd_to_linux(data) == 0))
 		return -EINVAL;
 
+	// a stop that nobody waited for is over: wait4() must not report it after this
+	int32_t stop_signal = 0;
+	if (attached)
+		dserver_rpc_take_sigexc_stop(pid, &stop_signal);
+
 	// resume first: a stop signal passed in `data` must stop the target again, not be cancelled by the SIGCONT
 	ret = sys_kill(pid, SIGCONT, 1);
 	if (ret >= 0 && data != 0)

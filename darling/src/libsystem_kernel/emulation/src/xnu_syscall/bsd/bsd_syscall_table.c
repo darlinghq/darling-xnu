@@ -47,12 +47,16 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/openbyid_np.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/access_extended.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getentropy.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/gethostuuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getlogin.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/persona.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrusage.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/iopolicysys.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/memorystatus_control.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/kdebug_trace.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/mac_syscall.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/os_fault_with_payload.h>
@@ -374,7 +378,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[204] = sys_munlock,
 	[216] = sys_open_dprotected_np,
 	[218] = sys_openat_dprotected_np,
-	[217] = sys_statv,
+	[217] = sys_fsgetpath_ext,
 	[219] = sys_fstatv,
 	[220] = sys_getattrlist,
 	[221] = sys_setattrlist,
@@ -412,6 +416,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[274] = sys_sysctlbyname,
 	[282] = sys_chmod_extended,
 	[283] = sys_fchmod_extended,
+	[284] = sys_access_extended,
 	[285] = sys_settid,
 	[286] = sys_gettid,
 	[294] = sys_shared_region_check_np,
@@ -477,6 +482,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[480] = sys_recvmsg_x,
 	[481] = sys_sendmsg_x,
 	[488] = sys_renameatx_np,
+	[494] = sys_persona,
 	[496] = sys_mach_eventlink_signal,
 	[497] = sys_mach_eventlink_wait_until,
 	[498] = sys_mach_eventlink_signal_wait_until,
@@ -514,6 +520,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[430] = sys_fileport_makeport,
 	[431] = sys_fileport_makefd,
 	[432] = sys_audit_session_port,
+	[440] = sys_memorystatus_control,
 	[441] = sys_guarded_open_np,
 	[442] = sys_guarded_close_np,
 	[443] = sys_guarded_kqueue_np,
@@ -537,6 +544,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[475] = sys_mkdirat,
 	[476] = sys_getattrlistat,
 	[478] = sys_bsdthread_ctl,
+	[479] = sys_openbyid_np,
 	[482] = sys_thread_selfusage,
 	[483] = sys_csrctl,
 	[499] = sys_work_interval_ctl,

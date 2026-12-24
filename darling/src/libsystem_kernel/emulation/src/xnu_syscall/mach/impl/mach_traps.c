@@ -464,6 +464,20 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 		return KERN_SUCCESS;
 	}
 
+	/* As in XNU's mach_vm_protect(), an empty range succeeds, a range that
+	 * wraps around is refused, and the change covers every page the range
+	 * touches: the start need not be page aligned (mprotect() refuses an
+	 * unaligned start with EINVAL). */
+	if (size == 0)
+		return KERN_SUCCESS;
+	if (address + size < address)
+		return KERN_INVALID_ARGUMENT;
+	const mach_vm_address_t page_mask = (mach_vm_address_t) vm_page_size - 1;
+	const mach_vm_address_t first_page = address & ~page_mask;
+	const mach_vm_address_t pages_end = (address + size + page_mask) & ~page_mask;
+	if (pages_end < first_page)
+		return KERN_INVALID_ARGUMENT;
+
 	/* VM_PROT_COPY asks for a private copy, so the range's maximum becomes
 	 * everything again and the new protection may exceed the old maximum. The
 	 * cap is dropped before the change (mprotect itself enforces the cap), but
@@ -492,7 +506,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 	if (new_protection & VM_PROT_EXECUTE)
 		prot |= PROT_EXEC;
 
-	ret = mprotect((void*)address, size, prot);
+	ret = mprotect((void*)first_page, pages_end - first_page, prot);
 	if (ret == -1) {
 		const int error = errno;
 		if (copy) {
@@ -1097,9 +1111,10 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 	return code;
 }
 
-// The leeway only says how late the timer may fire, and the flags only say how urgent it is; the
-// timer fires at its expiry time, which is within both. Everything else is as for mk_timer_arm.
-kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t expire_time, uint64_t leeway, uint64_t flags)
+// The arguments come in the order of <mach/mk_timer.h>: name, flags, expiry time, leeway. The leeway only says
+// how late the timer may fire, and the flags only say how urgent it is; the timer fires at its expiry time, which
+// is within both. Everything else is as for mk_timer_arm.
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t flags, uint64_t expire_time, uint64_t leeway)
 {
 	return mk_timer_arm_impl(name, expire_time);
 }

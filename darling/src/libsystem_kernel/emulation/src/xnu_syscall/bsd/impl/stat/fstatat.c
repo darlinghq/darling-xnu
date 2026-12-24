@@ -5,6 +5,7 @@
 
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/birthtime.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
@@ -25,6 +26,7 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
 
 	struct vchroot_expand_args vc;
 	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags |= atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 
 	/* Match openat/mkdirat: reject overlong paths before copying to the stack. */
@@ -34,7 +36,8 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
 	memcpy(vc.path, path, length + 1);
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)
@@ -50,6 +53,7 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
 		return errno_linux_to_bsd(ret);
 
 	stat_linux_to_bsd(&lstat, stat);
+	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 #if defined(__aarch64__) || defined(__arm64__)
 	struct darling_birthtime birth;
 	darling_birthtime_at(vc.dfd, vc.path, linux_flags & LINUX_AT_SYMLINK_NOFOLLOW, &birth);
@@ -72,6 +76,7 @@ long sys_fstatat64(int fd, const char* path, darling_stat64_t* stat, int flag)
 
 	struct vchroot_expand_args vc;
 	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags |= atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 
 	size_t length = strnlen(path, sizeof(vc.path));
@@ -80,7 +85,8 @@ long sys_fstatat64(int fd, const char* path, darling_stat64_t* stat, int flag)
 	memcpy(vc.path, path, length + 1);
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)
@@ -96,6 +102,7 @@ long sys_fstatat64(int fd, const char* path, darling_stat64_t* stat, int flag)
 		return errno_linux_to_bsd(ret);
 
 	stat_linux_to_bsd64(&lstat, stat);
+	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 	struct darling_birthtime birth;
 	darling_birthtime_at(vc.dfd, vc.path, linux_flags & LINUX_AT_SYMLINK_NOFOLLOW, &birth);
 	stat_set_birthtime64(stat, birth.seconds, birth.nanoseconds);

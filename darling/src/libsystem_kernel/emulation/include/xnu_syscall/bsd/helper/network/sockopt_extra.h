@@ -10,12 +10,18 @@
 #define BSD_SO_RECV_ANYIF 0x1104
 #define BSD_IP_RECVIF 20
 #define BSD_IP_RECVDSTADDR_OPT 7
+#define BSD_IP_DONTFRAG 28
+#define BSD_IPV6_DONTFRAG 62
 
 long sockopt_extra_set_tc(int fd, int optname, const void* optval, int optlen);
 long sockopt_extra_get_tc(int fd, int optname, void* optval, int* optlen);
 
 long sockopt_extra_set_flag(int fd, int level, int optname, const void* optval, int optlen);
 long sockopt_extra_get_flag(int fd, int level, int optname, void* optval, int* optlen);
+
+// IP_DONTFRAG (level 0) and IPV6_DONTFRAG (level 41)
+long sockopt_extra_set_dontfrag(int fd, int level, const void* optval, int optlen);
+long sockopt_extra_get_dontfrag(int fd, int level, void* optval, int* optlen);
 
 // Track the program's own IP_PKTINFO separately from the one enabled for IP_RECVIF/IP_RECVDSTADDR.
 void sockopt_extra_note_pktinfo(int fd, int on);

@@ -280,6 +280,19 @@ int __darling_maxprot_save(unsigned long addr, unsigned long len, struct dc_maxp
 	return n;
 }
 
+int __darling_shared_memory_possible = 0;
+
+// Tells darlingserver that [addr, addr + len) no longer maps what it had recorded as shared there. A process that never
+// mapped such memory has no records, and most processes never do; they unmap pages all the time, so the call is skipped.
+static void forget_shared_memory(void* addr, unsigned long len)
+{
+	unsigned long page_mask = dc_page_size() - 1;
+
+	if (!__atomic_load_n(&__darling_shared_memory_possible, __ATOMIC_ACQUIRE) || len > ~0ul - page_mask)
+		return;
+	dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr, (len + page_mask) & ~page_mask);
+}
+
 /* Re-record saved caps (after __darling_maxprot_save + a failed change). */
 void __darling_maxprot_load(const struct dc_maxprot_save* in, int count)
 {
@@ -532,8 +545,8 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 		ret = (void*)(long) errno_linux_to_bsd((int) ret);
 	} else if (shared_anonymous_fd >= 0) {
 		if (flags & MAP_FIXED)
-			dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)ret,
-				shared_anonymous_size);
+			forget_shared_memory(ret, shared_anonymous_size);
+		__darling_note_shared_memory();
 		int registered = dserver_rpc_register_shared_memory(shared_anonymous_fd,
 			(uint64_t)(uintptr_t)ret, shared_anonymous_size);
 		LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
@@ -544,12 +557,8 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 			__darling_maxprot_forget((unsigned long) ret, len);
 		}
 	} else {
-		if (flags & MAP_FIXED) {
-			unsigned long page_mask = dc_page_size() - 1;
-			if (len <= ~0ul - page_mask)
-				dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)ret,
-					(len + page_mask) & ~page_mask);
-		}
+		if (flags & MAP_FIXED)
+			forget_shared_memory(ret, len);
 		__darling_maxprot_forget((unsigned long) ret, len); /* a new mapping has the full maximum */
 	}
 
@@ -564,10 +573,7 @@ long sys_munmap(void* addr, unsigned long len)
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else {
-		unsigned long page_mask = dc_page_size() - 1;
-		if (len <= ~0ul - page_mask)
-			dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr,
-				(len + page_mask) & ~page_mask);
+		forget_shared_memory(addr, len);
 		__darling_maxprot_forget((unsigned long) addr, len);
 	}
 
@@ -689,7 +695,7 @@ int __darling_mseal_range(void* addr, unsigned long len, int prot)
 		ret = errno_linux_to_bsd(ret);
 		goto fail;
 	}
-	dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr, len);
+	forget_shared_memory(addr, len);
 
 	ret = LINUX_SYSCALL(__NR_mseal, addr, len, 0);
 	if (ret < 0)
