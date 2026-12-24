@@ -3,7 +3,7 @@
 
 struct rdline_buffer
 {
-	// room for an smaps header and a MAXPATHLEN path; a longer line is cut and fills the buffer
+	// room for a maps header and a MAXPATHLEN path; a longer line is cut and fills the buffer
 	char buffer[1200];
 	unsigned int usage, next;
 };
