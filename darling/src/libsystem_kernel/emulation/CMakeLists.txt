@@ -208,6 +208,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.c
 	src/xnu_syscall/bsd/impl/misc/fsctl.c
 	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+	src/xnu_syscall/bsd/impl/misc/openbyid_np.c
 	src/xnu_syscall/bsd/impl/misc/getentropy.c
 	src/xnu_syscall/bsd/impl/misc/gethostuuid.c
 	src/xnu_syscall/bsd/impl/misc/getlogin.c
@@ -330,6 +331,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/unistd/dup2.c
 	src/xnu_syscall/bsd/impl/unistd/exit.c
 	src/xnu_syscall/bsd/impl/unistd/faccessat.c
+	src/xnu_syscall/bsd/impl/unistd/access_extended.c
 	src/xnu_syscall/bsd/impl/unistd/fchdir.c
 	src/xnu_syscall/bsd/impl/unistd/fchflags.c
 	src/xnu_syscall/bsd/impl/unistd/fchmod.c
