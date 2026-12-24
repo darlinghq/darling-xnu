@@ -29,6 +29,8 @@
 #include <darling-config.h>
 
 #define _KERN_BOOTSESSIONUUID 1100
+// the number macOS 26.7.3 gives kern.iossupportversion
+#define _KERN_IOSSUPPORTVERSION 142
 
 enum {
 	_KERN_MSGBUF = 1000,
@@ -54,6 +56,7 @@ static sysctl_handler(handle_ostype);
 static sysctl_handler(handle_hostname);
 static sysctl_handler(handle_domainname);
 static sysctl_handler(handle_osrelease);
+static sysctl_handler(handle_iossupportversion);
 static sysctl_handler(handle_version);
 static sysctl_handler(handle_osversion);
 static sysctl_handler(handle_maxproc);
@@ -111,6 +114,7 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = KERN_USRSTACK32, .type = CTLTYPE_INT, .exttype = "I", .name = "usrstack", .handler = handle_usrstack32 },
 	{ .oid = KERN_USRSTACK64, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "usrstack64", .handler = handle_usrstack64 },
 	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osproductversion", .handler = handle_osproductversion },
+	{ .oid = _KERN_IOSSUPPORTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "iossupportversion", .handler = handle_iossupportversion },
 	{ .oid = KERN_OSREV, .type = CTLTYPE_INT, .exttype = "I", .name = "osrevision", .handler = handle_osrevision },
 	{ .oid = _KERN_HV_VMM_PRESENT, .type = CTLTYPE_INT, .exttype = "I", .name = "hv_vmm_present", .handler = handle_hv_vmm_present },
 	{ .oid = _KERN_OSVARIANT_STATUS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "osvariant_status", .handler = handle_osvariant_status },
@@ -506,6 +510,33 @@ static sysctl_handler(handle_osproductversion) {
 		s = identity->os_product_version;
 
 	return copyout_string(s, (char*)old, oldlen);
+}
+
+// The iOSSupportVersion of SystemVersion.plist, which the build fills with the product version. macOS 26.7.3 answers
+// "26.7" for release 26.7.3 (major.minor); macOS 10.14.4, which has no iOS support, has no such sysctl (ENOENT).
+// Versions 10.x are answered like that.
+static sysctl_handler(handle_iossupportversion) {
+	const char* s = EMULATED_OSPRODUCTVERSION;
+	const dserver_platform_identity_t* identity = platform_identity();
+	if (identity != NULL && identity->os_product_version[0] != '\0')
+		s = identity->os_product_version;
+
+	if (s[0] == '1' && s[1] == '0' && s[2] == '.')
+		return -ENOENT;
+
+	char version[32];
+	int dots = 0;
+	unsigned int len = 0;
+
+	// major.minor
+	while (len < sizeof(version) - 1 && s[len] != '\0' && !(s[len] == '.' && ++dots == 2))
+	{
+		version[len] = s[len];
+		len++;
+	}
+	version[len] = '\0';
+
+	return copyout_string(version, (char*)old, oldlen);
 }
 
 // Apple no longer changes this value
