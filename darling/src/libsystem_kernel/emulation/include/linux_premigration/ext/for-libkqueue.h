@@ -29,4 +29,9 @@ void _signal_unwatch_4libkqueue(int signum, int eventfd);
 VISIBLE
 int _tcp_state_4libkqueue(int fd);
 
+// Whether this side of a stream socket can no longer send (EVFILT_WRITE's
+// EV_EOF). Sends nothing. Returns 0 for other descriptors and when unsure.
+VISIBLE
+int _socket_write_closed_4libkqueue(int fd);
+
 #endif // _DARLING_EMULATION_FOR_LIBKQUEUE_H_
