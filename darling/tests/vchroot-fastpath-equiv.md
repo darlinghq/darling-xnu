@@ -30,7 +30,9 @@ cover:
 - `/proc` and `/dev`: `/proc/self/...`, `/proc/<pid>/<file>` for stat, cmdline, status, statm, comm, environ and auxv
   with the file of the procfs mounted on the prefix, or the host's file when the prefix's `/proc` is a link,
   `/dev/null`, `/dev/stdin`;
-- the `/.nofollow/` prefix.
+- the `/.nofollow/` prefix;
+- relative paths through links into `/proc` and `/Volumes/SystemRoot`, where the fast path resolves the path and then
+  leaves it to the walk, which must start from the unchanged directory.
 
 It also requires the fast path to answer the common cases (an existing deep path, a path through a link, a path
 outside the prefix); otherwise the comparison would prove nothing.

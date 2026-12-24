@@ -98,6 +98,39 @@ static int guest_mount_kind(const char* mnton, char* fstype, size_t fstype_size)
 	return 1;
 }
 
+// The name macOS has for a kind of file system. Programs look at f_fstypename to tell the startup volume (apfs, or hfs
+// before macOS 10.13) from a network or foreign one; a Linux name means nothing to them. The Linux disk file systems
+// that can carry a Unix tree are named apfs, the others after their macOS counterpart. A type without one keeps its
+// Linux name, except for the root volume, which is apfs as a Mac's startup volume is (observed on macOS 10.14.4 and
+// 26.7.3). The type that the Linux statfs returns in f_type is not changed.
+static void guest_mount_macos_kind(char* fstype, size_t fstype_size, int is_root)
+{
+	static const struct
+	{
+		const char* linux_name; // as much of it as f_fstypename holds
+		const char* macos_name;
+	} kinds[] = {
+		{ "ext2", "apfs" }, { "ext3", "apfs" }, { "ext4", "apfs" }, { "btrfs", "apfs" }, { "xfs", "apfs" },
+		{ "f2fs", "apfs" }, { "bcachefs", "apfs" }, { "zfs", "apfs" }, { "jfs", "apfs" }, { "reiserfs", "apfs" },
+		{ "overlay", "apfs" }, { "fuse.fuse-overl", "apfs" },
+		{ "vfat", "msdos" }, { "ntfs3", "ntfs" }, { "hfsplus", "hfs" }, { "iso9660", "cd9660" },
+		{ "nfs4", "nfs" }, { "cifs", "smbfs" }, { "smb3", "smbfs" }, { "devtmpfs", "devfs" },
+	};
+
+	for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+	{
+		if (strcmp(fstype, kinds[i].linux_name) == 0)
+		{
+			strlcpy(fstype, kinds[i].macos_name, fstype_size);
+			return;
+		}
+	}
+	// a network file system stays what it is, also as the root
+	if (is_root && strcmp(fstype, "nfs") != 0 && strcmp(fstype, "exfat") != 0 && strcmp(fstype, "ntfs") != 0
+		&& strcmp(fstype, "msdos") != 0 && strcmp(fstype, "9p") != 0 && strcmp(fstype, "ceph") != 0)
+		strlcpy(fstype, "apfs", fstype_size);
+}
+
 // The mount flags macOS gives a volume and Linux has no counterpart for:
 // - MNT_LOCAL for every volume that is not a network file system;
 // - MNT_ROOTFS for the root volume;
@@ -251,8 +284,10 @@ long guest_mount_describe(const char* host_path, unsigned long long fsid, struct
 			buf->f_owner = guest_mount_owner(fstype, options);
 		guest_mount_name(&root, mnton, buf->f_mntonname, sizeof(buf->f_mntonname), &listed);
 		strlcpy(fstype, buf->f_fstypename, sizeof(fstype));
-		buf->f_flags |= guest_mount_flags(&root, mnton, buf->f_mntonname, fstype,
-			guest_mount_kind(mnton, buf->f_fstypename, sizeof(buf->f_fstypename)));
+		int has_kind = guest_mount_kind(mnton, buf->f_fstypename, sizeof(buf->f_fstypename));
+		buf->f_flags |= guest_mount_flags(&root, mnton, buf->f_mntonname, fstype, has_kind);
+		if (!has_kind)
+			guest_mount_macos_kind(buf->f_fstypename, sizeof(buf->f_fstypename), strcmp(mnton, root.volume) == 0);
 		guest_mount_set_subtype(buf);
 	}
 	else
@@ -322,8 +357,10 @@ static long list_visit(void* context, const char* mnton, const char* fstype, con
 		statfs_linux_to_bsd64(&lbuf, entry);
 		strlcpy(entry->f_mntonname, name, sizeof(entry->f_mntonname));
 		strlcpy(entry->f_fstypename, fstype, sizeof(entry->f_fstypename));
-		entry->f_flags |= guest_mount_flags(state->root, mnton, name, fstype,
-			guest_mount_kind(mnton, entry->f_fstypename, sizeof(entry->f_fstypename)));
+		int has_kind = guest_mount_kind(mnton, entry->f_fstypename, sizeof(entry->f_fstypename));
+		entry->f_flags |= guest_mount_flags(state->root, mnton, name, fstype, has_kind);
+		if (!has_kind)
+			guest_mount_macos_kind(entry->f_fstypename, sizeof(entry->f_fstypename), is_root);
 		strlcpy(entry->f_mntfromname, mntfrom, sizeof(entry->f_mntfromname));
 		entry->f_owner = guest_mount_owner(fstype, options);
 		guest_mount_set_subtype(entry);

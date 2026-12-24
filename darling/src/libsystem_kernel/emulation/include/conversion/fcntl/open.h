@@ -41,11 +41,14 @@
 #define BSD_O_CREAT 0x200
 #define BSD_O_TRUNC 0x400
 #define BSD_O_EXCL 0x800
+#define BSD_O_RESOLVE_BENEATH 0x1000
 #define BSD_O_NOCTTY 0x20000
 #define BSD_O_DIRECTORY 0x100000
 #define BSD_O_SYMLINK 0x200000
 #define BSD_O_DSYNC 0x400000
 #define BSD_O_CLOEXEC 0x1000000
+#define BSD_O_NOFOLLOW_ANY 0x20000000
+#define BSD_O_EXEC 0x40000000 // O_SEARCH is O_EXEC | O_DIRECTORY
 
 int oflags_bsd_to_linux(int flags);
 int setfl_bsd_to_linux(int flags);

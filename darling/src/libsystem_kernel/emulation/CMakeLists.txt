@@ -133,6 +133,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/bpf/bpf_program.c
 
 	src/xnu_syscall/bsd/helper/stat/guest_mount.c
+	src/xnu_syscall/bsd/helper/stat/id_paths.c
 	src/xnu_syscall/bsd/helper/stat/mount_options.c
 	src/xnu_syscall/bsd/helper/xattr/appledouble.c
 	src/xnu_syscall/bsd/helper/xattr/xattr_store.c
@@ -208,9 +209,11 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.c
 	src/xnu_syscall/bsd/impl/misc/fsctl.c
 	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+	src/xnu_syscall/bsd/impl/misc/openbyid_np.c
 	src/xnu_syscall/bsd/impl/misc/getentropy.c
 	src/xnu_syscall/bsd/impl/misc/gethostuuid.c
 	src/xnu_syscall/bsd/impl/misc/getlogin.c
+	src/xnu_syscall/bsd/impl/misc/persona.c
 	src/xnu_syscall/bsd/impl/misc/getrlimit.c
 	src/xnu_syscall/bsd/impl/misc/getrusage.c
 	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
@@ -329,6 +332,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/unistd/dup2.c
 	src/xnu_syscall/bsd/impl/unistd/exit.c
 	src/xnu_syscall/bsd/impl/unistd/faccessat.c
+	src/xnu_syscall/bsd/impl/unistd/access_extended.c
 	src/xnu_syscall/bsd/impl/unistd/fchdir.c
 	src/xnu_syscall/bsd/impl/unistd/fchflags.c
 	src/xnu_syscall/bsd/impl/unistd/fchmod.c

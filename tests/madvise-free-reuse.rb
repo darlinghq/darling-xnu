@@ -18,7 +18,8 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
     #define __NR_madvise fake_madvise
     #define __NR_mincore fake_mincore
     #define LINUX_SYSCALL(n, addr, len, arg) n((void *)(addr), (len), (arg))
-    static int old_kernel, calls, probes, last_advice, next_error, huge_pages, hole;
+    static int old_kernel, calls, probes, last_advice, next_error, huge_pages;
+    static unsigned long hole; /* address of an unmapped page, 0 for none */
     static void *last_addr;
     static unsigned long last_len;
     static int fake_madvise(void *addr, unsigned long len, int advice) {
@@ -30,7 +31,8 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       return e;
     }
     static int fake_mincore(void *addr, unsigned long len, unsigned char *vec) {
-      return hole && len ? -LINUX_ENOMEM : 0;
+      if ((unsigned long)addr & 4095) return -LINUX_EINVAL;
+      return hole - (unsigned long)addr < len ? -LINUX_ENOMEM : 0;
     }
     /* huge_pages: the policy is "always" and the size file is unreadable (2 MiB then);
        otherwise there is no policy to read and ranges are passed on whole */
@@ -50,16 +52,22 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
         huge_pages = 1;
         /* No whole huge page: nothing is freed, but the range must be mapped. */
         assert(CALL(5)==0 && calls==0);
-        hole = 1;
-        assert(CALL(5)==-BSD_ENOMEM && calls==0);
+        hole = 0x12000;
+        assert(CALL(5)==-EINVAL && calls==0);
         /* One whole huge page inside: it is freed, a hole beside it still fails. */
         hole = 0;
         calls = 0;
         assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==0);
         assert(calls==1 && last_advice==8 && last_addr==(void *)0x200000 && last_len==0x200000);
-        hole = 1;
+        hole = 0x1ff000;
         calls = 0;
-        assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==-BSD_ENOMEM && calls==1);
+        assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==-EINVAL && calls==1);
+        /* also when Linux cannot lazily free the huge page */
+        next_error=-LINUX_EINVAL;
+        assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==-EINVAL);
+        hole = 0;
+        next_error=-LINUX_EINVAL;
+        assert(sys_madvise((void *)0x1ff000, 0x202000, 5)==0);
         return 0;
       }
 
@@ -69,7 +77,12 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
       next_error=-LINUX_EINVAL;
       assert(CALL(5)==0 && calls==1);
       next_error=-LINUX_ENOMEM;
-      assert(CALL(5)==-BSD_ENOMEM);
+      assert(CALL(5)==-EINVAL);
+      /* Linux may stop at such a mapping before it reaches a hole. */
+      hole = 0x13000;
+      next_error=-LINUX_EINVAL;
+      assert(CALL(5)==-EINVAL);
+      hole = 0;
 
       if (!old_kernel) {
         /* REUSABLE (7) -> MADV_FREE, REUSE (8) -> MADV_POPULATE_WRITE (23). */
@@ -78,19 +91,54 @@ Dir.mktmpdir('madvise-free-reuse-') do |dir|
         /* XNU's reuse does not populate, so populate failures other than a hole are not errors. */
         next_error=-LINUX_EFAULT;
         assert(CALL(8)==0);
-        /* a hole is EINVAL on macOS, where Linux says ENOMEM */
+        next_error=-LINUX_ENOMEM;
+        assert(CALL(8)==0);
+        /* a hole is EINVAL on macOS, where Linux says ENOMEM or stops at an earlier error */
+        hole = 0x13000;
         next_error=-LINUX_ENOMEM;
         assert(CALL(8)==-EINVAL);
+        next_error=-LINUX_EFAULT;
+        assert(CALL(8)==-EINVAL);
+        hole = 0;
       } else {
         /* No way to cancel a lazy free: REUSABLE and REUSE stay no-ops. */
         assert(CALL(7)==0 && calls==0);
         assert(CALL(8)==0 && calls==0);
+        hole = 0x13000;
+        assert(CALL(7)==-EINVAL && calls==0);
+        assert(CALL(8)==-EINVAL && calls==0);
+        hole = 0;
       }
 
       /* Shared advice values still pass through; other Darwin-only ones are ignored. */
       assert(CALL(3)==0 && calls==1 && last_advice==3);
       assert(CALL(6)==0 && calls==0);
       assert(CALL(9)==0 && calls==0);
+      assert(CALL(10)==-ENOTSUP && calls==0);
+      assert(CALL(12)==-EINVAL && calls==0);
+      assert(CALL(-1)==-EINVAL && calls==0);
+      assert(sys_madvise((void *)0x10001, 0, 3)==0 && calls==0);
+
+      /* A hole is EINVAL for them as well. */
+      next_error=-LINUX_ENOMEM;
+      assert(CALL(3)==-EINVAL);
+      hole = 0x10000;
+      assert(CALL(6)==-EINVAL && calls==0);
+      assert(CALL(9)==-EINVAL && calls==0);
+      /* past the first 2 MiB that are checked at once */
+      hole = 0x310000;
+      assert(sys_madvise((void *)0x10000, 0x300000, 9)==0);
+      assert(sys_madvise((void *)0x10000, 0x301000, 9)==-EINVAL);
+      hole = 0;
+      /* A length that wraps around. */
+      assert(sys_madvise((void *)0x10001, -1UL, 9)==-EINVAL);
+      assert(sys_madvise((void *)0x10000, -1UL, 3)==-EINVAL);
+      /* The first page and addresses above the user's are ENOMEM. */
+      hole = 0x800000000000;
+      assert(sys_madvise((void *)hole, 0x1000, 9)==-ENOMEM);
+      hole = 0;
+      next_error=-LINUX_ENOMEM;
+      assert(sys_madvise(NULL, 0x1000, 3)==-ENOMEM);
 
       /* The kernel-support probe runs once per process, not per call. */
       assert(probes==1);

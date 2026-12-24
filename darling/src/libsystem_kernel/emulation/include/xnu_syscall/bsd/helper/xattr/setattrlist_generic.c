@@ -33,9 +33,12 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 // as chflags(2) keeps them, see bsdflags.h), the data protection class (accepted
 // and not kept: Linux files have no protection class, and nothing is protected by one here), and the file's ACL and
 // owner/group GUIDs as far as there is nothing to set: Linux files here have no ACL and no GUIDs of their own, so
-// "no ACL" and "no GUID" are already what the file has (see setattrlist_check_security()). The other attributes macOS
-// can set (creation time, change time, backup time, Finder info) are not applied.
-#define COMMON_SUPPORTED (ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_OWNERID|ATTR_CMN_GRPID|ATTR_CMN_ACCESSMASK|\
+// "no ACL" and "no GUID" are already what the file has (see setattrlist_check_security()).
+// The creation time is accepted and not kept, as XNU does on a file system that cannot store one: its vnode_setattr()
+// leaves an attribute the file system does not support unset and still succeeds (only the extended security items
+// have a fallback). Linux cannot set a file's birth time, so stat and getattrlist keep reporting the one it has.
+// The other attributes macOS can set (change time, backup time, Finder info) are not applied.
+#define COMMON_SUPPORTED (ATTR_CMN_CRTIME|ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_OWNERID|ATTR_CMN_GRPID|ATTR_CMN_ACCESSMASK|\
 	ATTR_CMN_FLAGS|ATTR_CMN_EXTENDED_SECURITY|ATTR_CMN_UUID|ATTR_CMN_GRPUUID|ATTR_CMN_DATA_PROTECT_FLAGS)
 #define VOLUME_SUPPORTED 0
 #define DIR_SUPPORTED 0
@@ -158,6 +161,8 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	// order of their bits; the ones that are applied come first.
 	{
 		const char* value = next;
+		if (alist->commonattr & ATTR_CMN_CRTIME)
+			value += sizeof(struct timespec);
 		if (alist->commonattr & ATTR_CMN_MODTIME)
 			value += sizeof(struct timespec);
 		if (alist->commonattr & ATTR_CMN_ACCTIME)
@@ -208,7 +213,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 
 	if (alist->commonattr & ATTR_CMN_CRTIME)
 	{
-		struct timespec* ts = (struct timespec*) next;
+		// not kept (see COMMON_SUPPORTED)
 		next += sizeof(struct timespec);
 	}
     if (alist->commonattr & ATTR_CMN_MODTIME)

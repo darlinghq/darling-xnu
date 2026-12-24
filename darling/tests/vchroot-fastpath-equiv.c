@@ -129,6 +129,14 @@ static void populate_lower(const char* b)
 	mkf(b, "/a/b");
 	mkd(b, "/CaseDir");
 	mkf(b, "/CaseDir/Inner.TXT");
+	// openat2() resolves these into /proc or /Volumes/SystemRoot, which the fast path then leaves to the walk
+	mkd(b, "/f"); // shorter than the link targets, so their resolved paths overrun it
+	mkl(b, "/f/absproc", "/proc");
+	mkl(b, "/f/relproc", "../proc");
+	mkl(b, "/f/absexit", "/Volumes/SystemRoot");
+	mkl(b, "/f/relexit", "../Volumes/SystemRoot");
+	// resolves shorter than its start directory: the result must end where it says
+	mkl(b, "/usr/lib/sub/deep/short", "/a");
 }
 
 static void populate_outside(void)
@@ -336,6 +344,35 @@ static void run_all(const char* label)
 		die("chdir /");
 }
 
+// relative paths whose fast path attempt falls back after it has resolved them: the walk must still start from the
+// same directory
+static void run_fallbacks(const char* label)
+{
+	static const char* const paths[] = {
+		"absproc", "relproc", "absexit", "relexit", "../f/absproc", "./relexit",
+		"absproc/nope", "relproc/nope", "absexit/nope", "relexit/nope", "absproc/..", "relexit/../x", "nope",
+	};
+	char host[1400];
+	snprintf(host, sizeof(host), "%s/f", P);
+	if (chdir(host))
+		die(host);
+	int dfd = open(host, O_RDONLY | O_DIRECTORY);
+	for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+		for (unsigned fl = 0; fl < 2; fl++)
+		{
+			compare(label, paths[i], fl, -100);
+			compare(label, paths[i], fl, dfd);
+		}
+	close(dfd);
+
+	snprintf(host, sizeof(host), "%s/usr/lib/sub/deep", P);
+	if (chdir(host))
+		die(host);
+	compare(label, "short", 1, -100);
+	if (chdir("/"))
+		die("chdir /");
+}
+
 // /proc/<pid>/<file> reaches the right file in both layouts of the prefix's /proc: the procfs mounted on it (the file
 // below the prefix) and, without a PID namespace of its own, a link to the host's /proc (the host's file)
 static void check_proc_files(bool proc_is_link, bool proc_is_mount)
@@ -484,6 +521,7 @@ int main(int argc, char** argv)
 	char label[64];
 	snprintf(label, sizeof(label), "[%s%s%s%s]", overlay ? "overlay" : "plain", procmount ? "+procfs" : "", procsym ? "+proc-link" : "", devmount ? "+dev" : "");
 	run_all(label);
+	run_fallbacks(label);
 	check_proc_files(procsym, procmount);
 	expect_engaged_minimum();
 
