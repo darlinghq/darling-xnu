@@ -82,16 +82,6 @@ _Static_assert(sizeof(struct sigexc_thread_state) <= SIGEXC_STATE_SIZE, "state m
 // the low bits of the slot hold the guard's signal number (1-31), the rest the state's address
 #define SIGEXC_SLOT_SIGNAL_MASK ((uintptr_t) (SIGEXC_STATE_SIZE - 1))
 
-#if SIGALTSTACK_GUARD
-// The guard is one page, and mprotect needs its address page-aligned. A static array's
-// alignment is fixed at compile time, so reserve the largest page we cater for and take
-// vm_page_size within it.
-#define SIGEXC_GUARD_RESERVE (16ULL * 1024ULL)
-static char sigexc_altstack[SIGEXC_GUARD_RESERVE + SIGEXC_STATE_SIZE + SIGEXC_STACK_SIZE]
-		__attribute__((aligned(SIGEXC_GUARD_RESERVE)));
-#else
-static char sigexc_altstack[SIGEXC_STATE_SIZE + SIGEXC_STACK_SIZE] __attribute__((aligned(SIGEXC_STATE_SIZE)));
-#endif
 size_t default_sigaltstack_size = SIGEXC_STACK_SIZE;
 
 static uintptr_t sigexc_slot(void)
@@ -699,34 +689,9 @@ void darling_sigexc_self(void)
 		install_sigexc_handler(i, true, true);
 	}
 
-#if SIGALTSTACK_GUARD
-	// mprotect needs a page-aligned address, and aligned(4096) is not page-aligned on a
-	// 16K-page host. vm_page_size must match the kernel's granularity: mprotect rounds
-	// the length up, so a smaller value would protect into the stack.
-	unsigned long guard = vm_page_size;
-
-	if (guard > SIGEXC_GUARD_RESERVE) {
-		// Rounding up from the reserve would PROT_NONE the whole stack instead.
-		__simple_kprintf("sigexc: page size %lu exceeds the guard reserve, alt stack unguarded\n", guard);
-		guard = 0;
-	}
-	else if (sys_mprotect(sigexc_altstack, guard, PROT_NONE) < 0) {
-		__simple_kprintf("sigexc: could not protect the alt stack guard page\n");
-	}
-#endif
-
-	// the thread's state (sigexc_thread_state) goes right below the stack
-	struct linux_stack newstack = {
-#if SIGALTSTACK_GUARD
-		.ss_sp = sigexc_altstack + guard + SIGEXC_STATE_SIZE,
-#else
-		.ss_sp = sigexc_altstack + SIGEXC_STATE_SIZE,
-#endif
-		.ss_flags = 0,
-		.ss_size = SIGEXC_STACK_SIZE
-	};
-	// not sys_sigaltstack(): that is the application's, and records the stack it replaces
-	LINUX_SYSCALL(__NR_sigaltstack, &newstack, NULL);
+	// Mapped like every other thread's: a guard page inside this image's own data would make a data segment that
+	// cannot be read as a whole, which conservative garbage collectors do with every loaded image.
+	sigexc_thread_setup();
 }
 
 
