@@ -11,18 +11,29 @@ long sys_fchmod_extended(int fd, int uid, int gid, int mode, void* xsec)
 {
 	int ret;
 
-	// apparently, these are supposed to go through successfully
-	if (uid == KAUTH_UID_NONE || gid == KAUTH_GID_NONE || mode == -1) {
-		return 0;
+	// fchmodx_np() passes these values for everything the caller did not set, for example with only an ACL.
+	// The owner first: Linux fchown() clears set-ID bits, which the mode may set.
+	if (uid != KAUTH_UID_NONE || gid != KAUTH_GID_NONE) {
+		if (uid == KAUTH_UID_NONE)
+			uid = -1;
+		if (gid == KAUTH_GID_NONE)
+			gid = -1;
+
+		ret = LINUX_SYSCALL(__NR_fchown, fd, uid, gid);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
 	}
 
-	ret = LINUX_SYSCALL2(__NR_fchmod, fd, mode);
-	if (ret < 0)
-		return errno_linux_to_bsd(ret);
-	
-	ret = LINUX_SYSCALL(__NR_fchown, fd, uid, gid);
-	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+	if (mode != -1) {
+		ret = LINUX_SYSCALL2(__NR_fchmod, fd, mode);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+	} else if (uid == KAUTH_UID_NONE && gid == KAUTH_GID_NONE) {
+		// nothing to change: still fail for a bad descriptor
+		ret = LINUX_SYSCALL(__NR_fcntl, fd, 1 /* F_GETFD */);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+	}
 
-	return ret;
+	return 0;
 }

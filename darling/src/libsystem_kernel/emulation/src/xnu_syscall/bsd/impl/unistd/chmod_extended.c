@@ -29,6 +29,22 @@ long sys_chmod_extended(const char* path, int uid, int gid, int mode, void* xsec
 		return ret < 0 ? errno_linux_to_bsd(ret) : 0;
 	}
 
+	// The owner first: Linux chown() clears set-ID bits, which the mode may set
+	if (set_owner) {
+		if (uid == KAUTH_UID_NONE)
+			uid = -1;
+		if (gid == KAUTH_GID_NONE)
+			gid = -1;
+
+	#if defined(__NR_chown)
+		ret = LINUX_SYSCALL(__NR_chown, vc.path, uid, gid);
+	#else
+		ret = LINUX_SYSCALL(__NR_fchownat, LINUX_AT_FDCWD, vc.path, uid, gid, 0);
+	#endif
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+	}
+
 	if (mode != -1) {
 	#if defined(__NR_chmod)
 		ret = LINUX_SYSCALL(__NR_chmod, vc.path, mode);
@@ -38,21 +54,5 @@ long sys_chmod_extended(const char* path, int uid, int gid, int mode, void* xsec
 		if (ret < 0)
 			return errno_linux_to_bsd(ret);
 	}
-	if (!set_owner)
-		return 0;
-
-	if (uid == KAUTH_UID_NONE)
-		uid = -1;
-	if (gid == KAUTH_GID_NONE)
-		gid = -1;
-
-	#if defined(__NR_chown)
-		ret = LINUX_SYSCALL(__NR_chown, vc.path, uid, gid);
-	#else
-		ret = LINUX_SYSCALL(__NR_fchownat, LINUX_AT_FDCWD, vc.path, uid, gid, 0);
-	#endif
-	if (ret < 0)
-		return errno_linux_to_bsd(ret);
-
-	return ret;
+	return 0;
 }
