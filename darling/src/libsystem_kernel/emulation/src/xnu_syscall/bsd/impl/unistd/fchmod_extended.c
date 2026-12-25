@@ -19,7 +19,12 @@ long sys_fchmod_extended(int fd, int uid, int gid, int mode, void* xsec)
 		if (gid == KAUTH_GID_NONE)
 			gid = -1;
 
+		// fchown() on 32-bit architectures is the 16-bit ID call
+	#if defined(__NR_fchown32)
+		ret = LINUX_SYSCALL(__NR_fchown32, fd, uid, gid);
+	#else
 		ret = LINUX_SYSCALL(__NR_fchown, fd, uid, gid);
+	#endif
 		if (ret < 0)
 			return errno_linux_to_bsd(ret);
 	}

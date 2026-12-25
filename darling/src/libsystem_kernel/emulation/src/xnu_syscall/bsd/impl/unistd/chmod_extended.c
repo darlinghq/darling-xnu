@@ -36,11 +36,8 @@ long sys_chmod_extended(const char* path, int uid, int gid, int mode, void* xsec
 		if (gid == KAUTH_GID_NONE)
 			gid = -1;
 
-	#if defined(__NR_chown)
-		ret = LINUX_SYSCALL(__NR_chown, vc.path, uid, gid);
-	#else
+		// not chown(): on 32-bit architectures that is the 16-bit ID call
 		ret = LINUX_SYSCALL(__NR_fchownat, LINUX_AT_FDCWD, vc.path, uid, gid, 0);
-	#endif
 		if (ret < 0)
 			return errno_linux_to_bsd(ret);
 	}
