@@ -8,6 +8,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/fd_confined.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/select/select.h>
@@ -44,6 +45,7 @@ long sys_close_nocancel(int fd)
 	bpf_device_close(fd);
 	nosigpipe_close(fd);
 	route_socket_close(fd);
+	fd_confined_close(fd);
 	select_fd_closed(fd);
 	sockopt_extra_closed(fd);
 
@@ -60,6 +62,7 @@ long close_internal(int fd)
 
 	nosigpipe_close(fd);
 	route_socket_close(fd);
+	fd_confined_close(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
