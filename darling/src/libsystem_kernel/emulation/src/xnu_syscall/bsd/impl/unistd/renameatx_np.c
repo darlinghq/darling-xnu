@@ -11,6 +11,7 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/dot_name.h>
 
 extern char* strcpy(char* dst, const char* src);
 
@@ -66,6 +67,11 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 	ret = vchroot_expand(&vc2);
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
+
+	if (darling_last_component_dots(from))
+		return darling_refuse_dot_name(vc.dfd, vc.path);
+	if (darling_last_component_dots(to))
+		return darling_refuse_dot_name(vc2.dfd, vc2.path);
 
 	if (linux_flags == 0)
 	{
