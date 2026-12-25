@@ -36,8 +36,51 @@ static long sys_waitid_common(int idtype, int id, siginfo_t* si, int options, bo
 
 	linux_options = waitopts_bsd_to_linux(options);
 
-	linux_siginfo_t linux_si = {0};
+	// The stop at start-up of a child started suspended and its resume come from darlingserver, not from Linux (see
+	// wait4); while one may still come, a blocking wait polls.
+	const bool want_stopped = options & BSD_WSTOPPED;
+	const bool want_continued = options & BSD_WCONTINUED;
+	const bool nohang = options & BSD_WNOHANG;
+	const int base_linux_options = linux_options;
+	const int pid = (idtype == 1 /* P_PID */) ? id : (idtype == 2 /* P_PGID */) ? -id : -1;
+	long sleep_ns = 1000000;
+	linux_siginfo_t linux_si;
+
+restart:
+	if ((want_stopped || want_continued) && (idtype == 0 /* P_ALL */ || id > 0))
+	{
+		int event = 0;
+		bool pending = false;
+
+		ret = wait_start_stop_event(pid, want_stopped, want_continued, !(options & BSD_WNOWAIT), &event, &pending);
+		if (ret > 0)
+		{
+			if (si != NULL)
+			{
+				__builtin_memset(si, 0, sizeof(*si));
+				si->si_signo = SIGCHLD;
+				si->si_code = (event == 1) ? CLD_STOPPED : CLD_CONTINUED;
+				si->si_pid = ret;
+				si->si_status = (event == 1) ? 0 : SIGCONT;
+			}
+			return 0;
+		}
+		linux_options = pending ? (base_linux_options | LINUX_WNOHANG) : base_linux_options;
+	}
+
+	__builtin_memset(&linux_si, 0, sizeof(linux_si));
 	ret = LINUX_SYSCALL_C(cancelable, __NR_waitid, idtype, id, &linux_si, linux_options);
+	if (ret == 0 && linux_si.linux_si_pid == 0 && (linux_options & LINUX_WNOHANG) && !nohang)
+	{
+		struct { long tv_sec; long tv_nsec; } nap = { 0, sleep_ns };
+		long slept = LINUX_SYSCALL_C(cancelable, __NR_nanosleep, &nap, NULL);
+
+		// as the blocking Linux waitid it replaces, the nap ends with EINTR when a signal handler ran
+		if (slept < 0)
+			return errno_linux_to_bsd(slept);
+		sleep_ns = (sleep_ns * 2 > 20000000) ? 20000000 : sleep_ns * 2;
+		goto restart;
+	}
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 

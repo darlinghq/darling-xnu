@@ -31,6 +31,51 @@ long sys_wait4_nocancel(int pid, int* status, int options, void* rusage)
 	return sys_wait4_common(pid, status, options, rusage, false);
 }
 
+int wait_start_stop_event(int pid, bool stopped, bool continued, bool consume, int* event, bool* pending)
+{
+	const uint32_t flags = (stopped ? 1 : 0) | (continued ? 2 : 0);
+	const int target = pid > 0 ? pid : -1;
+	int pgid = 0;
+	int after = 0;
+
+	*pending = false;
+	if (flags == 0)
+		return 0;
+	if (pid == 0)
+		pgid = LINUX_SYSCALL(__NR_getpgid, 0);
+	else if (pid < -1)
+		pgid = -pid;
+
+	for (;;)
+	{
+		int32_t child = 0, found = 0;
+		bool more = false;
+
+		if (dserver_rpc_start_stop_wait(target, after, flags, &child, &found, &more) < 0)
+			return 0;
+		if (more)
+			*pending = true;
+		if (child == 0)
+			return 0;
+		if (pgid != 0 && LINUX_SYSCALL(__NR_getpgid, child) != pgid)
+		{
+			after = child;
+			continue;
+		}
+		if (consume)
+		{
+			int32_t taken = 0;
+
+			if (dserver_rpc_start_stop_wait(child, 0, flags | 4, &taken, &found, &more) < 0)
+				return 0;
+			if (taken == 0)
+				continue; // another waiter took it
+		}
+		*event = found;
+		return child;
+	}
+}
+
 static long sys_wait4_common(int pid, int* status, int options, void* rusage, bool cancelable)
 {
 	int ret, linux_options;
@@ -51,10 +96,33 @@ static long sys_wait4_common(int pid, int* status, int options, void* rusage, bo
 	const bool poll_tracees = ptrace_has_tracee(pid);
 	long sleep_ns = 1000000;
 
-	if (poll_tracees)
-		linux_options |= LINUX_WNOHANG;
+	// A child started suspended waits for SIGCONT without a Linux stop (see sigexc_setup), so Linux reports neither
+	// its stop nor its resume; darlingserver does. While such a child is about to stop or is stopped, a wait that
+	// asks for these events polls in the same way.
+	const bool want_stopped = options & (BSD_WUNTRACED | BSD_WSTOPPED);
+	const bool want_continued = options & BSD_WCONTINUED;
+	const int base_linux_options = linux_options;
 
 restart:
+	if (want_stopped || want_continued)
+	{
+		int event = 0;
+		bool pending = false;
+
+		ret = wait_start_stop_event(pid, want_stopped, want_continued, !(options & BSD_WNOWAIT), &event, &pending);
+		if (ret > 0)
+		{
+			// stopped without a signal, as XNU reports a suspended start; continued as by SIGCONT
+			*status = (event == 1) ? 0x7f : (0x7f | (0x13 << 8));
+			if (rusage != NULL)
+				__builtin_memset(rusage, 0, sizeof(struct rusage));
+			return ret;
+		}
+		linux_options = (poll_tracees || pending) ? (base_linux_options | LINUX_WNOHANG) : base_linux_options;
+	}
+	else if (poll_tracees)
+		linux_options = base_linux_options | LINUX_WNOHANG;
+
 	if (poll_tracees)
 	{
 		ret = ptrace_wait_tracee_stop(pid, status);
@@ -73,7 +141,7 @@ restart:
 		if (ret == 0 && (nohang || !poll_tracees))
 			return 0;
 	}
-	if (ret == 0 && poll_tracees && !nohang)
+	if (ret == 0 && (linux_options & LINUX_WNOHANG) && !nohang)
 	{
 		struct { long tv_sec; long tv_nsec; } nap = { 0, sleep_ns };
 		long slept = LINUX_SYSCALL_C(cancelable, __NR_nanosleep, &nap, NULL);
@@ -106,14 +174,6 @@ restart:
 	{
 		int signal = *status >> 8;
 		signal = signum_linux_to_bsd(signal);
-		// A process started with POSIX_SPAWN_START_SUSPENDED stops itself with a SIGSTOP of its own making. Like on
-		// macOS, where such a process is suspended and not stopped by a signal, it is reported as stopped without one.
-		if (signal == SIGSTOP)
-		{
-			bool at_start = false;
-			if (dserver_rpc_stopped_at_start(ret, &at_start) >= 0 && at_start)
-				signal = 0;
-		}
 		*status = (*status & 0x7f) | (signal << 8);
 	}
 
