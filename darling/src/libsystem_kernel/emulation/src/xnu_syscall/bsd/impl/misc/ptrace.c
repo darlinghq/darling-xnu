@@ -243,9 +243,9 @@ long ptrace_wait_tracee_stop(int pid, int* bsd_status)
 	return 0;
 }
 
-// A process started with POSIX_SPAWN_START_SUSPENDED is stopped by Linux, so it cannot run the handler that reports
-// the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs first, and the process is
-// then held by the debugger's exception handling like any other attached process.
+// A process started with POSIX_SPAWN_START_SUSPENDED waits for SIGCONT with its signals blocked, so it cannot run the
+// handler that reports the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs
+// first, and the process is then held by the debugger's exception handling like any other attached process.
 static void resume_stopped_at_start(int pid)
 {
 	bool stopped = false;
