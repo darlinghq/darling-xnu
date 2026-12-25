@@ -1425,20 +1425,6 @@ static bool next_component(const char* from, const char** end)
 
 static bool vch_top_linked(const char* top, size_t len);
 
-// struct linux_stat has the stat64 layout on i386, so prefer lstat64 there
-static int vch_lstat(const char* path, stat_t* st)
-{
-#if defined(__NR_lstat64)
-	return LINUX_SYSCALL(__NR_lstat64, path, st);
-#elif defined(__NR_lstat)
-	return LINUX_SYSCALL(__NR_lstat, path, st);
-#elif __NR_newfstatat
-	return LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
-#else
-	return LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
-#endif
-}
-
 int vchroot_fdpath(struct vchroot_fdpath_args* args)
 {
 #ifndef TEST
