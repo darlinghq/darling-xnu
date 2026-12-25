@@ -14,8 +14,11 @@
 #include <netinet/in.h>
 #include <sys/sockio.h>
 #include <netinet6/in6_var.h>
+#include <netinet6/nd6.h>
 #include <darling/emulation/conversion/network/ifreq.h>
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 // Private in the SDK (xnu bsd/sys/sockio.h).
@@ -37,6 +40,10 @@
 // struct if_nat64req and struct if_clat46req (xnu bsd/net/if_private.h) start with the interface name.
 #define GET_NAT64_PREFIX _IOC(IOC_INOUT, 'i', 193, 96) // SIOCGIFNAT64PREFIX
 #define GET_CLAT46_ADDRESS _IOC(IOC_INOUT, 'i', 201, 36) // SIOCGIFCLAT46ADDR
+
+#ifndef ND6_IFF_IFDISABLED
+#define ND6_IFF_IFDISABLED 0x8 // xnu bsd/netinet6/nd6.h
+#endif
 
 // Functional types (IFRTYPE_FUNCTIONAL_* in xnu bsd/net/if.h).
 #define FUNCTIONAL_TYPE_LOOPBACK 1
@@ -266,6 +273,54 @@ static int interface_property(int fd, unsigned int cmd, struct ifreq* request)
 	return 0;
 }
 
+// The host's IPv6 setting `key` of an interface; `table` is "conf" or "neigh". -1 when there is none.
+static int ipv6_setting(const char* table, const char* name, const char* key)
+{
+	char path[96], text[16];
+	__simple_snprintf(path, sizeof(path), "/proc/sys/net/ipv6/%s/%s/%s", table, name, key);
+	int file = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD_PATH, path, LINUX_O_RDONLY | LINUX_O_CLOEXEC, 0);
+	if (file < 0)
+		return -1;
+	int length = LINUX_SYSCALL(__NR_read, file, text, sizeof(text));
+	LINUX_SYSCALL(__NR_close, file);
+	int value = 0, i = 0;
+	for (; i < length && text[i] >= '0' && text[i] <= '9'; i++)
+		value = value * 10 + (text[i] - '0');
+	return i > 0 ? value : -1;
+}
+
+// IPv6 neighbour discovery on an interface (xnu bsd/netinet6/nd6.c, nd6_ioctl). Without IPv6 on it that is EINVAL.
+// Test: darling/tests/ifreq-path-properties.c
+static int neighbour_discovery_info(int fd, struct in6_ondireq* request)
+{
+	struct linux_ifreq host_request = {0};
+	__builtin_memcpy(host_request.lifr_name, request->ifname, LINUX_IFNAMSIZ);
+	host_request.lifr_name[LINUX_IFNAMSIZ - 1] = '\0';
+	int status = __real_ioctl(fd, LINUX_SIOCGIFMTU, &host_request);
+	if (status < 0)
+		return status == -ENODEV ? -ENXIO : status;
+
+	const char* name = host_request.lifr_name;
+	int mtu = ipv6_setting("conf", name, "mtu");
+	int hop_limit = ipv6_setting("conf", name, "hop_limit");
+	int disabled = ipv6_setting("conf", name, "disable_ipv6");
+	int reachable = ipv6_setting("neigh", name, "base_reachable_time_ms");
+	int retransmit = ipv6_setting("neigh", name, "retrans_time_ms");
+	if (mtu < 0 || hop_limit < 0 || disabled < 0 || reachable < 0 || retransmit < 0)
+		return -EINVAL;
+
+	memset(&request->ndi, 0, sizeof(request->ndi));
+	request->ndi.linkmtu = mtu;
+	request->ndi.maxmtu = host_request.lifr_mtu;
+	request->ndi.basereachable = reachable;
+	request->ndi.reachable = reachable / 1000; // in seconds, unlike the others
+	request->ndi.retrans = retransmit;
+	// xnu sets the first two on every interface.
+	request->ndi.flags = ND6_IFF_PERFORMNUD | ND6_IFF_DAD | (disabled ? ND6_IFF_IFDISABLED : 0);
+	request->ndi.chlim = hop_limit;
+	return 0;
+}
+
 int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
 {
 	switch (cmd)
@@ -299,6 +354,9 @@ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
         case GET_NAT64_PREFIX:
         case GET_CLAT46_ADDRESS:
             *retval = arg ? interface_property(fd, cmd, arg) : -EFAULT;
+            return IOCTL_HANDLED;
+        case SIOCGIFINFO_IN6:
+            *retval = arg ? neighbour_discovery_info(fd, arg) : -EFAULT;
             return IOCTL_HANDLED;
         case SIOCGIFMEDIA:
         case SIOCGIFXMEDIA: {

@@ -4,6 +4,9 @@
 #include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netinet/in.h>
+#include <netinet6/in6_var.h>
+#include <netinet6/nd6.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +54,26 @@ static int query(int fd, unsigned long request, const char* name, uint32_t* valu
 	return status;
 }
 
+// IPv6 neighbour discovery on an interface: plausible values, or EINVAL without IPv6, which the loopback interface has.
+static void check_neighbour_discovery(int fd, const char* name, int needs_ipv6, const char* what)
+{
+	struct in6_ondireq request;
+	memset(&request, 0xa5, sizeof request);
+	memset(request.ifname, 0, sizeof request.ifname);
+	strlcpy(request.ifname, name, sizeof request.ifname);
+	if (ioctl(fd, SIOCGIFINFO_IN6, &request) != 0) {
+		int error = errno;
+		check(error == EINVAL && !needs_ipv6, what);
+		printf("note: %s: errno %d\n", what, error);
+		return;
+	}
+	check((request.ndi.flags & ND6_IFF_PERFORMNUD) && request.ndi.flags < 0x10000, what);
+	check(request.ndi.linkmtu >= 1280 && request.ndi.linkmtu <= request.ndi.maxmtu, what);
+	check(request.ndi.chlim > 0 && request.ndi.basereachable > 0 && request.ndi.basereachable < 0x7fffffff, what);
+	// The first is in seconds and at most 1.5 times the second, which is in milliseconds.
+	check(request.ndi.reachable > 0 && request.ndi.reachable <= request.ndi.basereachable / 500, what);
+}
+
 int main(void)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -95,6 +118,20 @@ int main(void)
 		check(query(fd, SIOCGIFDELEGATE, other, &value) == 0 && value == 0, "other interface: no delegate");
 	} else {
 		printf("SKIP: no interface other than loopback is up\n");
+	}
+
+	int fd6 = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (fd6 >= 0) {
+		check_neighbour_discovery(fd6, loopback, 1, "loopback: neighbour discovery");
+		if (other[0])
+			check_neighbour_discovery(fd6, other, 0, "other interface: neighbour discovery");
+		struct in6_ondireq request;
+		memset(&request, 0, sizeof request);
+		strlcpy(request.ifname, "zz9", sizeof request.ifname);
+		check(ioctl(fd6, SIOCGIFINFO_IN6, &request) == -1 && errno == ENXIO, "missing interface: neighbour discovery");
+		close(fd6);
+	} else {
+		printf("SKIP: no IPv6 socket (errno %d)\n", errno);
 	}
 
 	const char* missing = "zz9";
