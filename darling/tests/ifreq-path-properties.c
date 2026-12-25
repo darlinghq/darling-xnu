@@ -1,6 +1,6 @@
 // Interface properties that the networking frameworks ask for with socket ioctls: the functional type
 // (SIOCGIFFUNCTIONALTYPE), the expensive, constrained and ultra-constrained flags and the delegate interface.
-// Each answer is a 32-bit value in the ifreq's union. See ifreq-path-properties.md. Prints no names.
+// Each answer is a 32-bit value in the ifreq's union. The NAT64 prefix and CLAT46 address must be missing. See ifreq-path-properties.md. Prints no names.
 #include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -17,6 +17,11 @@
 #define SIOCGIFFUNCTIONALTYPE _IOWR('i', 173, struct ifreq)
 #define SIOCGIFCONSTRAINED _IOWR('i', 204, struct ifreq)
 #define SIOCGIFULTRACONSTRAINED _IOWR('i', 218, struct ifreq)
+// struct if_nat64req and struct if_clat46req (xnu bsd/net/if_private.h) start with the interface name.
+#undef SIOCGIFNAT64PREFIX
+#undef SIOCGIFCLAT46ADDR
+#define SIOCGIFNAT64PREFIX _IOC(IOC_INOUT, 'i', 193, 96)
+#define SIOCGIFCLAT46ADDR _IOC(IOC_INOUT, 'i', 201, 36)
 
 #define FUNCTIONAL_TYPE_LOOPBACK 1
 #define FUNCTIONAL_TYPE_WIRED 2
@@ -34,12 +39,15 @@ static void check(int condition, const char* what)
 
 static int query(int fd, unsigned long request, const char* name, uint32_t* value)
 {
-	struct ifreq ifr;
-	memset(&ifr, 0xa5, sizeof ifr);
-	memset(ifr.ifr_name, 0, sizeof ifr.ifr_name);
-	strlcpy(ifr.ifr_name, name, sizeof ifr.ifr_name);
-	int status = ioctl(fd, request, &ifr);
-	memcpy(value, &ifr.ifr_ifru, sizeof *value);
+	union {
+		struct ifreq ifr;
+		char largest[96];
+	} buffer;
+	memset(&buffer, 0xa5, sizeof buffer);
+	memset(buffer.ifr.ifr_name, 0, sizeof buffer.ifr.ifr_name);
+	strlcpy(buffer.ifr.ifr_name, name, sizeof buffer.ifr.ifr_name);
+	int status = ioctl(fd, request, &buffer);
+	memcpy(value, &buffer.ifr.ifr_ifru, sizeof *value);
 	return status;
 }
 
@@ -73,6 +81,8 @@ int main(void)
 	check(query(fd, SIOCGIFCONSTRAINED, loopback, &value) == 0 && value == 0, "loopback: not constrained");
 	check(query(fd, SIOCGIFULTRACONSTRAINED, loopback, &value) == 0 && value == 0, "loopback: not ultra-constrained");
 	check(query(fd, SIOCGIFDELEGATE, loopback, &value) == 0 && value == 0, "loopback: no delegate");
+	check(query(fd, SIOCGIFNAT64PREFIX, loopback, &value) == -1 && errno == ENOENT, "loopback: no NAT64 prefix");
+	check(query(fd, SIOCGIFCLAT46ADDR, loopback, &value) == -1 && errno == ENOENT, "loopback: no CLAT46 address");
 
 	if (other[0]) {
 		check(query(fd, SIOCGIFFUNCTIONALTYPE, other, &value) == 0 &&
@@ -89,7 +99,7 @@ int main(void)
 
 	const char* missing = "zz9";
 	unsigned long requests[] = { SIOCGIFFUNCTIONALTYPE, SIOCGIFEXPENSIVE, SIOCGIFCONSTRAINED, SIOCGIFULTRACONSTRAINED,
-		SIOCGIFDELEGATE };
+		SIOCGIFDELEGATE, SIOCGIFNAT64PREFIX, SIOCGIFCLAT46ADDR };
 	for (size_t i = 0; i < sizeof requests / sizeof requests[0]; i++) {
 		errno = 0;
 		int status = query(fd, requests[i], missing, &value);

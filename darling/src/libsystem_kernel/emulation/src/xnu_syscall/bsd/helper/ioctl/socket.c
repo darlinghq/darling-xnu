@@ -34,6 +34,9 @@
 #ifndef SIOCGIFULTRACONSTRAINED
 #define SIOCGIFULTRACONSTRAINED _IOWR('i', 218, struct ifreq)
 #endif
+// struct if_nat64req and struct if_clat46req (xnu bsd/net/if_private.h) start with the interface name.
+#define GET_NAT64_PREFIX _IOC(IOC_INOUT, 'i', 193, 96) // SIOCGIFNAT64PREFIX
+#define GET_CLAT46_ADDRESS _IOC(IOC_INOUT, 'i', 201, 36) // SIOCGIFCLAT46ADDR
 
 // Functional types (IFRTYPE_FUNCTIONAL_* in xnu bsd/net/if.h).
 #define FUNCTIONAL_TYPE_LOOPBACK 1
@@ -234,9 +237,10 @@ static int interface_is_wireless(const char* name)
 }
 
 // The interface properties the networking frameworks ask for, each a 32-bit
-// value in the request's union (xnu bsd/net/if.h). The host has no expensive,
-// constrained or delegated interfaces: those answers are 0. An interface that
-// does not exist fails with ENXIO, as in xnu's ifioctl.
+// value in the request's union (xnu bsd/net/if.h), except the last two. The host has no expensive,
+// constrained or delegated interfaces: those answers are 0. None translates
+// between IPv4 and IPv6 either, which is ENOENT. An interface that does not
+// exist fails with ENXIO, as in xnu's ifioctl.
 // Test: darling/tests/ifreq-path-properties.c
 static int interface_property(int fd, unsigned int cmd, struct ifreq* request)
 {
@@ -246,6 +250,8 @@ static int interface_property(int fd, unsigned int cmd, struct ifreq* request)
 	int status = __real_ioctl(fd, LINUX_SIOCGIFFLAGS, &host_request);
 	if (status < 0)
 		return status == -ENODEV ? -ENXIO : status;
+	if (cmd == GET_NAT64_PREFIX || cmd == GET_CLAT46_ADDRESS)
+		return -ENOENT;
 
 	uint32_t value = 0;
 	if (cmd == SIOCGIFFUNCTIONALTYPE) {
@@ -290,6 +296,8 @@ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
         case SIOCGIFCONSTRAINED:
         case SIOCGIFULTRACONSTRAINED:
         case SIOCGIFDELEGATE:
+        case GET_NAT64_PREFIX:
+        case GET_CLAT46_ADDRESS:
             *retval = arg ? interface_property(fd, cmd, arg) : -EFAULT;
             return IOCTL_HANDLED;
         case SIOCGIFMEDIA:
