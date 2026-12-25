@@ -1,5 +1,5 @@
 // An arm64 process gets no memory below 4 GiB, also when it asks for it with a hint.
-// Passes on macOS (arm64). Prints PASS.
+// Prints PASS.
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <stdint.h>

@@ -1,5 +1,5 @@
 // Address space that was unmapped can be used again: maps 1 TiB many times, more than there is in total.
-// Passes on macOS (arm64). Prints PASS.
+// Prints PASS.
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
