@@ -9,6 +9,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendto.h>
 
 static long sys_write_common(int fd, const void* mem, int len, bool cancelable);
@@ -55,5 +56,6 @@ static long sys_write_common(int fd, const void* mem, int len, bool cancelable)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	route_socket_written(fd);
 	return ret;
 }

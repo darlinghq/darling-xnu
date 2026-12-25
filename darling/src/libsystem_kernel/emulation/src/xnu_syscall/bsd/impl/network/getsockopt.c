@@ -17,6 +17,9 @@
 
 extern void* memcpy(void*, const void*, __SIZE_TYPE__);
 
+#define LINUX_FIONREAD 0x541B
+#define LINUX_TIOCOUTQ 0x5411
+
 long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 {
 	int ret, linux_level, linux_optname;
@@ -43,6 +46,32 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 			*optlen = sizeof(value);
 		else if (*optlen < 0)
 			return -EINVAL;
+		memcpy(optval, &value, *optlen);
+		return 0;
+	}
+
+	// SO_NREAD: the bytes waiting to be read (for a datagram socket, the size
+	// of the first datagram); SO_NWRITE: the bytes still in the send buffer.
+	// Linux answers both with ioctls, FIONREAD (SIOCINQ) and TIOCOUTQ (SIOCOUTQ),
+	// with the same meaning.
+	// Test: darling/tests/so-nread.c
+	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_NREAD || optname == BSD_SO_NWRITE))
+	{
+		int type, value = 0, len = sizeof(type);
+
+		ret = sys_getsockopt(fd, BSD_SOL_SOCKET, BSD_SO_TYPE, &type, &len);
+		if (ret < 0)
+			return ret;
+		if (!optval || !optlen)
+			return -EFAULT;
+		if (*optlen < 0)
+			return -EINVAL;
+
+		ret = LINUX_SYSCALL(__NR_ioctl, fd, optname == BSD_SO_NREAD ? LINUX_FIONREAD : LINUX_TIOCOUTQ, &value);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+		if (*optlen > (int)sizeof(value))
+			*optlen = sizeof(value);
 		memcpy(optval, &value, *optlen);
 		return 0;
 	}

@@ -23,6 +23,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fstore_passthrough.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
@@ -531,6 +532,7 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 				kqueue_dup(fd, ret);
 				bpf_device_dup(fd, ret);
 				nosigpipe_dup(fd, ret);
+				route_socket_dup(fd, ret);
 			}
 			break;
 	}

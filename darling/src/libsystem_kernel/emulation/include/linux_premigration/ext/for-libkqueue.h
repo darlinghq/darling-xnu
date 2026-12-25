@@ -22,4 +22,11 @@ int _signal_watch_4libkqueue(int signum, int eventfd);
 VISIBLE
 void _signal_unwatch_4libkqueue(int signum, int eventfd);
 
+// The host TCP state of socket fd (tcpi_state of Linux TCP_INFO, the
+// TCP_ESTABLISHED... numbering of Linux), without touching the socket's
+// pending error. Returns a negative Darwin errno for a descriptor that is no
+// TCP socket.
+VISIBLE
+int _tcp_state_4libkqueue(int fd);
+
 #endif // _DARLING_EMULATION_FOR_LIBKQUEUE_H_

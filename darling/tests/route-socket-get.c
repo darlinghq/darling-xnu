@@ -1,7 +1,9 @@
 // Copyright (C) 2026 Lubos Dolezel
-// Routing sockets (route(4)): RTM_GET of the loopback address and of the default route, and the
-// answers to messages that cannot be carried out. See route-socket-get.md.
+// Routing sockets (route(4)): RTM_GET of the loopback address and of the default route, the
+// answer being there as soon as write(2) returns, RTM_GET_SILENT, and the answers to messages that
+// cannot be carried out. See route-socket-get.md.
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if_dl.h>
 #include <net/if_types.h>
 #include <net/route.h>
@@ -11,6 +13,10 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#ifndef RTM_GET_SILENT
+#define RTM_GET_SILENT 0x11 // private in the SDK (xnu bsd/net/route.h)
+#endif
 
 #define ROUNDUP(length) ((length) > 0 ? (1 + (((length) - 1) | (sizeof(uint32_t) - 1))) : sizeof(uint32_t))
 
@@ -48,6 +54,26 @@ static ssize_t exchange(int fd, struct message *message, ssize_t *written)
 			return length;
 	}
 	return -1;
+}
+
+// Writes a message and reads the answer without waiting: the kernel answers within write(2).
+// Returns the length read, or -1 with errno.
+static ssize_t exchange_now(int fd, struct message *message)
+{
+	int seq = ++sequence;
+	message->header.rtm_seq = seq;
+	if (write(fd, message, message->header.rtm_msglen) < 0)
+		return -1;
+	int flags = fcntl(fd, F_GETFL);
+	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+	ssize_t length;
+	do
+		length = read(fd, message, sizeof(*message));
+	while (length >= (ssize_t)sizeof(struct rt_msghdr) && message->header.rtm_seq != seq);
+	int saved = errno;
+	fcntl(fd, F_SETFL, flags);
+	errno = saved;
+	return length;
 }
 
 static void request(struct message *message, int type, const struct sockaddr *destination, int addrs)
@@ -128,6 +154,24 @@ int main(void)
 		const struct sockaddr *ifa = address(&message, length, RTAX_IFA);
 		check("the interface address is 127.0.0.1", ifa && ifa->sa_family == AF_INET &&
 			((const struct sockaddr_in *)ifa)->sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+	}
+
+	// The answer can be read as soon as write(2) has returned, without waiting.
+	request(&message, RTM_GET, (struct sockaddr *)&loopback, RTA_DST);
+	length = exchange_now(fd, &message);
+	check("RTM_GET is answered before write(2) returns", length > 0 && message.header.rtm_type == RTM_GET &&
+		message.header.rtm_errno == 0);
+
+	// RTM_GET_SILENT, which the reachability APIs use, is answered as RTM_GET, also before write(2) returns.
+	request(&message, RTM_GET_SILENT, (struct sockaddr *)&loopback, RTA_DST | RTA_IFP);
+	length = exchange_now(fd, &message);
+	check("RTM_GET_SILENT of 127.0.0.1 is answered before write(2) returns", length > 0);
+	if (length > 0) {
+		check("the answer is RTM_GET without an error", message.header.rtm_type == RTM_GET && message.header.rtm_errno == 0);
+		check("the route is up and the answer done",
+			(message.header.rtm_flags & (RTF_UP | RTF_DONE)) == (RTF_UP | RTF_DONE));
+		const struct sockaddr_dl *ifp = (const struct sockaddr_dl *)address(&message, length, RTAX_IFP);
+		check("the interface is the loopback interface", ifp && ifp->sdl_family == AF_LINK && ifp->sdl_type == IFT_LOOP);
 	}
 
 	// The unspecified address finds the default route, when there is one.
