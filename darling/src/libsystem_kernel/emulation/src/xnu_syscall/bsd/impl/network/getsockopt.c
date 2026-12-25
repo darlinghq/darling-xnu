@@ -2,6 +2,7 @@
 
 #include <sys/socket.h>
 #include <sys/sys_domain.h>
+#include <sys/un.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <stddef.h>
 #include <sys/errno.h>
@@ -11,11 +12,15 @@
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/local_peercred.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
 
 extern void* memcpy(void*, const void*, __SIZE_TYPE__);
+
+#define LINUX_FIONREAD 0x541B
+#define LINUX_TIOCOUTQ 0x5411
 
 long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 {
@@ -47,6 +52,32 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 		return 0;
 	}
 
+	// SO_NREAD: the bytes waiting to be read (for a datagram socket, the size
+	// of the first datagram); SO_NWRITE: the bytes still in the send buffer.
+	// Linux answers both with ioctls, FIONREAD (SIOCINQ) and TIOCOUTQ (SIOCOUTQ),
+	// with the same meaning.
+	// Test: darling/tests/so-nread.c
+	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_NREAD || optname == BSD_SO_NWRITE))
+	{
+		int type, value = 0, len = sizeof(type);
+
+		ret = sys_getsockopt(fd, BSD_SOL_SOCKET, BSD_SO_TYPE, &type, &len);
+		if (ret < 0)
+			return ret;
+		if (!optval || !optlen)
+			return -EFAULT;
+		if (*optlen < 0)
+			return -EINVAL;
+
+		ret = LINUX_SYSCALL(__NR_ioctl, fd, optname == BSD_SO_NREAD ? LINUX_FIONREAD : LINUX_TIOCOUTQ, &value);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+		if (*optlen > (int)sizeof(value))
+			*optlen = sizeof(value);
+		memcpy(optval, &value, *optlen);
+		return 0;
+	}
+
 	// bind() made this IPv6 socket IPv6-only underneath, after an IPv4 bind took the port
 	// (see bind.c). Darwin still answers IPV6_V6ONLY = 0, so do we.
 	if (level == XNU_IPPROTO_IPV6 && optname == BSD_IPV6_V6ONLY && sockopt_extra_v6only_hidden(fd))
@@ -74,11 +105,23 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 
 	linux_level = level;
 	linux_optname = optname;
-	
-	ret = sockopt_bsd_to_linux(&linux_level, &linux_optname, NULL, optval);
-	
-	if (ret != 0 || !linux_optname)
-		return ret;
+
+	// LOCAL_PEERCRED (level SOL_LOCAL) and IP_OPTIONS (level IPPROTO_IP) are the same numbers;
+	// the socket's domain tells which one is meant.
+	if (level == XNU_IPPROTO_IP && optname == LOCAL_PEERCRED)
+	{
+		ret = local_peercred_get(fd, optval, optlen);
+		if (ret != LOCAL_PEERCRED_NOT_LOCAL)
+			return ret;
+		linux_optname = LINUX_IP_OPTIONS;
+	}
+	else
+	{
+		ret = sockopt_bsd_to_linux(&linux_level, &linux_optname, NULL, optval);
+
+		if (ret != 0 || !linux_optname)
+			return ret;
+	}
 
 #ifdef __NR_socketcall
 	ret = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, linux_level, linux_optname, optval, optlen, 0);

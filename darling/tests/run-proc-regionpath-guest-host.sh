@@ -2,7 +2,7 @@
 # Usage: darling/tests/run-proc-regionpath-guest-host.sh [source-root]
 #
 # Compiles the region path functions of proc_info.c, cut out verbatim, against the real vchroot_unexpand() and
-# _readline(), and runs them on the host over made-up smaps files. An optional source root selects the tree. The test
+# _readline(), and runs them on the host over made-up maps files. An optional source root selects the tree. The test
 # declares parse_smaps_firstline() with its `const char** name` parameter, so against a revision that still takes
 # `char* vip_path` it does not compile: to see it fail there, restore that prototype in a copy of this script and test.
 set -eu

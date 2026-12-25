@@ -73,8 +73,6 @@
  * __PTK_DARLING_WORKQ_KEVENT (so WQOPS_THREAD_KEVENT_RETURN completes the
  * right one even with several deliveries in flight).
  */
-#define WQ_MAX_CONSTRAINED	64
-
 // Idle workers exit after this many seconds without work.
 #define WQ_PARK_TIMEOUT		15
 

@@ -143,10 +143,12 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/ioctl/socket.c
 	src/xnu_syscall/bsd/helper/misc/common_at.c
 	src/xnu_syscall/bsd/helper/misc/readline.c
+	src/xnu_syscall/bsd/helper/misc/boottime.c
 	src/xnu_syscall/bsd/helper/misc/fdpath.c
 	src/xnu_syscall/bsd/helper/misc/fstore_passthrough.c
 	src/xnu_syscall/bsd/helper/misc/binpref.c
 	src/xnu_syscall/bsd/helper/misc/nofile_limit.c
+	src/xnu_syscall/bsd/helper/misc/fd_confined.c
 	src/xnu_syscall/bsd/helper/misc/posix_ipc_name.c
 	src/xnu_syscall/bsd/helper/misc/host_platform.c
 	src/xnu_syscall/bsd/helper/misc/platform_identity.c
@@ -161,6 +163,8 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
 	src/xnu_syscall/bsd/helper/network/duct.c
 	src/xnu_syscall/bsd/helper/network/kernel_control.c
+	src/xnu_syscall/bsd/helper/network/route_socket.c
+	src/xnu_syscall/bsd/helper/network/local_peercred.c
 	src/xnu_syscall/bsd/helper/network/nosigpipe.c
 	src/xnu_syscall/bsd/helper/network/sockopt_extra.c
 

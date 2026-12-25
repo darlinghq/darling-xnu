@@ -12,6 +12,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 
 extern void *malloc(__SIZE_TYPE__ size);
 extern void free(void* ptr);
@@ -129,7 +130,8 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 		ret = errno_linux_to_bsd(ret);
 		if (local_datagram && ret == -EAGAIN)
 			ret = -ENOBUFS;
-	}
+	} else
+		route_socket_written(socket);
 
 	if (heap_control != NULL)
 		free(heap_control);

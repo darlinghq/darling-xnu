@@ -60,14 +60,24 @@
  * file; the attributes are listed Finder Info first, then the resource fork, then the others; a Finder Info of
  * all zeroes and an empty resource fork are not attributes.
  *
+ * Whose file a "._" file is: on a volume with native extended attributes macOS does not use AppleDouble files, so
+ * there a "._" file may well be a file of its own (an archive made by COPYFILE_PACK, a copy from a FAT volume).
+ * The sidecars Darling writes on such a file system, for what the host cannot keep, are told apart by their
+ * filler ("Darling overflow" where macOS writes "Mac OS X        "). A file without it is still read, because
+ * sidecars written before the filler existed hold data, but nothing takes content away from it: removing an
+ * attribute that only it has is EPERM, and unlink, rmdir and a rename onto its file's name leave it in place.
+ * A rename of its file takes it along. An attribute that does not fit the host is added to it, which makes it
+ * Darling's own. On a file system without user attributes every AppleDouble file is the sidecar.
+ *
  * What is decided here and is a guess (the VFS of macOS does these on a volume without native attributes, the
  * details below are not observed): unlink and rmdir remove the sidecar of the name, and rename moves it (and
  * removes the one of a replaced file when the renamed file has none), but only a file that starts like an
- * AppleDouble file is touched, and the sidecar of a file that has another hard link stays; a rename that swaps
- * two names leaves the sidecars where they are; a "._" file that is left over from a deleted file is not removed
- * when a new file takes its name; chmod and chown do not reach the sidecar, which gets the permissions of the file
- * when it is written (and the owner of the writer); an AppleDouble file written by another tool with entries
- * other than Finder Info and the resource fork loses them when Darling rewrites it.
+ * AppleDouble file is touched (and only Darling's own is removed or replaced, see above), and the sidecar of a
+ * file that has another hard link stays; a rename that swaps two names leaves the sidecars where they are; a "._"
+ * file that is left over from a deleted file is not removed when a new file takes its name; chmod and chown do not
+ * reach the sidecar, which gets the permissions of the file when it is written (and the owner of the writer); an
+ * AppleDouble file written by another tool with entries other than Finder Info and the resource fork loses them
+ * when Darling rewrites it.
  */
 
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
@@ -89,6 +99,11 @@ typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
+// the filler of a sidecar written beside native attributes, 16 bytes without a NUL
+static const char kOverflowTag[16] = "Darling overflow";
+
+#define AD_TAG_OFFSET       8
+#define AD_HEAD_SIZE        (AD_TAG_OFFSET + sizeof(kOverflowTag))
 #define AD_MAGIC            0x00051607u
 #define AD_VERSION          0x00020000u
 #define AD_ID_RESOURCE      2
@@ -138,6 +153,8 @@ struct ad_image
 	u8* data;
 	unsigned long size;
 	unsigned long mapsize;
+	// not a sidecar Darling may take content away from (see ad_is_own)
+	int foreign;
 };
 
 struct ad_view
@@ -314,6 +331,20 @@ static int ad_names(const char* path, char* side, char* tmp, char* dir)
 	return 0;
 }
 
+// Whether the file system of the open file takes user attributes
+static int ad_has_native_attributes(long fd)
+{
+	return LINUX_SYSCALL(__NR_fgetxattr, (int) fd, "user.darling.probe", NULL, 0) != -LINUX_EOPNOTSUPP;
+}
+
+// Whether the "._" file open as `fd`, which begins with `head`, is Darling's to change and remove
+static int ad_is_own(long fd, const u8* head, unsigned long len)
+{
+	if (len >= AD_HEAD_SIZE && !__builtin_memcmp(head + AD_TAG_OFFSET, kOverflowTag, sizeof(kOverflowTag)))
+		return 1;
+	return !ad_has_native_attributes(fd);
+}
+
 /*
  * Reading
  */
@@ -328,6 +359,7 @@ static long ad_load(int dfd, const char* side, struct ad_image* im)
 	im->data = NULL;
 	im->size = 0;
 	im->mapsize = 0;
+	im->foreign = 0;
 
 	fd = LINUX_SYSCALL(__NR_openat, dfd, side, AD_OPEN_RDONLY, 0);
 	if (fd < 0)
@@ -369,6 +401,7 @@ static long ad_load(int dfd, const char* side, struct ad_image* im)
 		// the file shrank while it was read: only what was read is there
 		im->size = done;
 	}
+	im->foreign = !ad_is_own(fd, im->data, im->size);
 	LINUX_SYSCALL(__NR_close, (int) fd);
 	return 0;
 }
@@ -466,6 +499,21 @@ static int ad_parse(const u8* img, unsigned long size, struct ad_view* v)
 		v->canonical = 1;
 		v->nattrs = count;
 		v->first_entry = AD_ATTR_ENTRIES;
+	}
+	return 0;
+}
+
+// Whether the file has entries that rewriting it would drop
+static int ad_has_other_entries(const struct ad_view* v)
+{
+	u32 i, n = ad_be16(v->img + 24);
+
+	for (i = 0; i < n; i++)
+	{
+		u32 type = ad_be32(v->img + AD_HEADER_SIZE + i * AD_ENTRY_SIZE);
+
+		if (type != AD_ID_FINDERINFO && type != AD_ID_RESOURCE)
+			return 1;
 	}
 	return 0;
 }
@@ -622,11 +670,11 @@ long appledouble_list(int dfd, const char* path, char* buf, unsigned long bufsiz
 	return (long) total;
 }
 
-// Whether `side` is a regular file that starts like an AppleDouble file
-static int ad_is_sidecar(int dfd, const char* side)
+// Whether `side` is a regular file that starts like an AppleDouble file, with `own` one Darling may remove
+static int ad_is_sidecar(int dfd, const char* side, int own)
 {
 	struct linux_stat st;
-	u8 head[8];
+	u8 head[AD_HEAD_SIZE];
 	long fd, r;
 	int ok = 0;
 
@@ -637,7 +685,8 @@ static int ad_is_sidecar(int dfd, const char* side)
 	if (r >= 0 && S_ISREG(st.st_mode))
 	{
 		r = LINUX_SYSCALL(__NR_read, (int) fd, head, sizeof(head));
-		ok = r == (long) sizeof(head) && ad_be32(head) == AD_MAGIC && ad_be32(head + 4) == AD_VERSION;
+		ok = r >= 8 && ad_be32(head) == AD_MAGIC && ad_be32(head + 4) == AD_VERSION &&
+				(!own || ad_is_own(fd, head, (unsigned long) r));
 	}
 	LINUX_SYSCALL(__NR_close, (int) fd);
 	return ok;
@@ -740,7 +789,7 @@ static long ad_serialize(const struct ad_model* m, u8** out, unsigned long* out_
 }
 
 // Writes `size` bytes under `tmp` and renames the file to `side`
-static long ad_write_replace(int dfd, const char* path, const char* side, const char* tmp, const u8* data,
+static long ad_write_replace(int dfd, const char* path, const char* side, const char* tmp, u8* data,
 		unsigned long size)
 {
 	struct linux_stat st;
@@ -764,6 +813,10 @@ static long ad_write_replace(int dfd, const char* path, const char* side, const 
 	}
 	if (fd < 0)
 		return ad_err(fd);
+
+	// beside native attributes the file says what it is
+	if (ad_has_native_attributes(fd))
+		__builtin_memcpy(data + AD_TAG_OFFSET, kOverflowTag, sizeof(kOverflowTag));
 
 	while (done < size)
 	{
@@ -817,12 +870,18 @@ static long ad_update(int dfd, const char* path, enum ad_op_kind kind, const cha
 		LINUX_SYSCALL(__NR_flock, (int) dirfd, LOCK_EX);
 
 	r = ad_load(dfd, side, &im);
+	if (r == 0 && im.foreign && kind == AD_OP_REMOVE)
+	{
+		// what may be someone's own file does not lose anything
+		r = -EPERM;
+		goto out;
+	}
 	if (r == 0)
 	{
 		exists = 1;
 		if (im.size == 0)
 			__builtin_memset(&v, 0, sizeof(v));
-		else if (ad_parse(im.data, im.size, &v) < 0)
+		else if (ad_parse(im.data, im.size, &v) < 0 || (im.foreign && ad_has_other_entries(&v)))
 		{
 			r = APPLEDOUBLE_UNUSABLE;
 			goto out;
@@ -991,7 +1050,7 @@ int appledouble_unlink_begin(int dfd, const char* path)
 	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
 	struct linux_stat st;
 
-	if (ad_names(path, side, tmp, dir) < 0 || !ad_is_sidecar(dfd, side))
+	if (ad_names(path, side, tmp, dir) < 0 || !ad_is_sidecar(dfd, side, 1))
 		return 0;
 	// a file that has another hard link is still there
 	if (LINUX_SYSCALL(AD_STATAT, dfd, path, &st, LINUX_AT_SYMLINK_NOFOLLOW) >= 0 && !S_ISDIR(st.st_mode) &&
@@ -1017,9 +1076,16 @@ void appledouble_rename(int olddfd, const char* oldpath, int newdfd, const char*
 	if (ad_names(oldpath, oside, otmp, odir) < 0 || ad_names(newpath, nside, ntmp, ndir) < 0)
 		return;
 
-	if (ad_is_sidecar(olddfd, oside))
-		LINUX_SYSCALL(__NR_renameat, olddfd, oside, newdfd, nside);
-	else if (ad_is_sidecar(newdfd, nside))
+	if (ad_is_sidecar(olddfd, oside, 0))
+	{
+		struct linux_stat st;
+
+		// not over a "._" file that may be someone's own
+		if (LINUX_SYSCALL(AD_STATAT, newdfd, nside, &st, LINUX_AT_SYMLINK_NOFOLLOW) < 0 ||
+				ad_is_sidecar(newdfd, nside, 1))
+			LINUX_SYSCALL(__NR_renameat, olddfd, oside, newdfd, nside);
+	}
+	else if (ad_is_sidecar(newdfd, nside, 1))
 		// whatever the file that was replaced had is not of its replacement
 		LINUX_SYSCALL(__NR_unlinkat, newdfd, nside, 0);
 }

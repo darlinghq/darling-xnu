@@ -8,6 +8,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
 
 static long sys_writev_common(int fd, struct iovec* iovp, unsigned int len, bool cancelable);
@@ -50,5 +51,6 @@ static long sys_writev_common(int fd, struct iovec* iovp, unsigned int len, bool
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	route_socket_written(fd);
 	return ret;
 }

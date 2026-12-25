@@ -549,7 +549,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	char proc_path[50];
 	int fd;
 
-	__simple_sprintf(proc_path, "/proc/%d/smaps", pid);
+	__simple_sprintf(proc_path, "/proc/%d/maps", pid);
 	fd = sys_open_nocancel(proc_path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
@@ -558,7 +558,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	return fd;
 };
 
-// smaps names a mapped file by its host path; callers get the guest path, as from PROC_PIDPATHINFO.
+// maps names a mapped file by its host path; callers get the guest path, as from PROC_PIDPATHINFO.
 // Names that are not paths ([stack], [heap]) are left alone, and so is a " (deleted)" suffix.
 static int _proc_region_path(const char* line, const char* name, char* out, size_t size)
 {
@@ -607,41 +607,36 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 
 	while ((line = _readline(fd, &buf)) != NULL)
 	{
-		if (!foundRegion)
+		// Searching for matching memory region.
+		// This call returns true if we see the start of another mapping.
+		if (parse_smaps_firstline(
+			line,
+			&my_rpi.prp_prinfo.pri_address,
+			&my_rpi.prp_prinfo.pri_size,
+			&my_rpi.prp_prinfo.pri_protection,
+			&my_rpi.prp_prinfo.pri_share_mode,
+			&my_rpi.prp_prinfo.pri_offset,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
+			&name
+		))
 		{
-			// Searching for matching memory region.
-			// This call returns true if we see the start of another mapping.
-			if (parse_smaps_firstline(
-				line,
-				&my_rpi.prp_prinfo.pri_address,
-				&my_rpi.prp_prinfo.pri_size,
-				&my_rpi.prp_prinfo.pri_protection,
-				&my_rpi.prp_prinfo.pri_share_mode,
-				&my_rpi.prp_prinfo.pri_offset,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
-				&name
-			))
+			if (only_vnodes)
 			{
-				if (only_vnodes)
-				{
-					// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
-					// a path) that ends above the address: the one containing it, or else the next one.
-					if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && name[0] == '/')
-						foundRegion = true;
-				}
-				else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
-				{
+				// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
+				// a path) that ends above the address: the one containing it, or else the next one.
+				if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && name[0] == '/')
 					foundRegion = true;
-				}
-				// `name` points into the line, which the next read overwrites
-				if (foundRegion)
-					path_rv = _proc_region_path(line, name, my_rpi.prp_vip.vip_path, sizeof(my_rpi.prp_vip.vip_path));
 			}
-		}
-		else
-		{
-			// TODO: Parse additional information (e.g. RSS)
+			else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
+			{
+				foundRegion = true;
+			}
+			if (foundRegion)
+			{
+				path_rv = _proc_region_path(line, name, my_rpi.prp_vip.vip_path, sizeof(my_rpi.prp_vip.vip_path));
+				break;
+			}
 		}
 	}
 	close_internal(fd);

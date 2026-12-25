@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#define MADV_DONTNEED 4
 #define MADV_FREE 5
 #define MADV_ZERO_WIRED_PAGES 6
 #define MADV_FREE_REUSABLE 7
@@ -21,6 +22,7 @@
 #define MADV_ZERO 11
 
 #define LINUX_MADV_FREE 8
+#define LINUX_MADV_COLD 20
 #define LINUX_MADV_POPULATE_WRITE 23
 
 // MADV_POPULATE_WRITE needs Linux 5.14. Probe once with an empty range:
@@ -229,7 +231,21 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 	if (advice == MADV_ZERO_WIRED_PAGES || advice == MADV_CAN_REUSE)
 		return ignored_hint(addr, len);
 
-	// 0 to 4 are the same on Linux
+	if (advice == MADV_DONTNEED)
+	{
+		// madvise(2) on macOS: a statement about expected access; only
+		// MADV_FREE gives up the contents. Linux's MADV_DONTNEED discards
+		// them, MADV_COLD does not.
+		ret = LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_MADV_COLD);
+		// EINVAL (locked pages, or Linux before 5.4): the hint is not taken
+		if (ret == -LINUX_EINVAL)
+			return ignored_hint(addr, len);
+		if (ret < 0)
+			ret = madvise_error(addr, ret);
+		return ret;
+	}
+
+	// 0 to 3 are the same on Linux
 	ret = LINUX_SYSCALL(__NR_madvise, addr, len, advice);
 
 	if (ret < 0)
