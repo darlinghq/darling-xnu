@@ -1,3 +1,4 @@
+#include <libsimple/lock.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include "../psynch/ksyn/ksyn_thread.h"
 
@@ -30,6 +31,9 @@ void kqueue_postfork(bool child)
 }
 
 // The signal mask of the thread that holds the kqueues for a fork; written while it holds them.
+// One fork at a time between prepare and parent: fork() gives the kqueues back before libSystem calls the parent hook,
+// and another thread's prepare must not replace the saved signal mask meanwhile.
+static libsimple_lock_t fork_hooks_lock = LIBSIMPLE_LOCK_INITIALIZER;
 static unsigned long long fork_sigmask;
 
 // libSystem calls these around fork() and posix_spawn(), outside its locks for the allocator and the C library: a
@@ -41,6 +45,7 @@ void __darling_kqueue_fork_prepare(void)
 
 	// A signal handler that closes a descriptor needs the locks kqueue_prefork() holds.
 	ksyn_block_signals(&sigmask);
+	libsimple_lock_lock(&fork_hooks_lock);
 	kqueue_prefork();
 	fork_sigmask = sigmask;
 }
@@ -51,6 +56,7 @@ void __darling_kqueue_fork_parent(void)
 	unsigned long long sigmask = fork_sigmask;
 
 	kqueue_postfork(false);
+	libsimple_lock_unlock(&fork_hooks_lock);
 	ksyn_restore_signals(&sigmask);
 }
 
@@ -60,6 +66,7 @@ void __darling_kqueue_fork_child(void)
 {
 	unsigned long long sigmask = fork_sigmask;
 
+	libsimple_lock_init(&fork_hooks_lock);
 	ksyn_restore_signals(&sigmask);
 }
 
