@@ -1,6 +1,10 @@
 #include <darling/emulation/other/mach/lkm.h>
 #if defined(__aarch64__)
 #include <darling/emulation/linux_premigration/elfcalls_size.h>
+// The commpage layout (a private header)
+#define PRIVATE 1
+#include <arm/cpu_capabilities.h>
+#undef PRIVATE
 #endif
 
 #include <fcntl.h>
@@ -206,8 +210,45 @@ uint64_t darling_monotonic_ns(void)
 	return out;
 }
 
+#if defined(__aarch64__)
+// The commpage's USER_TIMEBASE says whether user space may read the timebase counter itself. Then
+// mach_absolute_time() is CNTVCT_EL0 plus the commpage's TIMEBASE_OFFSET, which is read on both sides
+// of the counter so that an offset changed meanwhile is noticed (Darwin's arm64 commpage layout).
+// mldr sets it for the translator, whose counter runs at the timebase's 24 MHz on CLOCK_MONOTONIC.
+// A native host leaves it clear: its counter has another rate and origin.
+static inline bool user_timebase(uint64_t* now)
+{
+	if (*(volatile uint8_t*)_COMM_PAGE_USER_TIMEBASE == USER_TIMEBASE_NONE)
+		return false;
+
+	volatile uint64_t* offset = (volatile uint64_t*)_COMM_PAGE_TIMEBASE_OFFSET;
+	uint64_t before, count;
+
+	// keeps the counter read from moving before earlier instructions
+	__builtin_arm_isb(15);
+	do {
+		before = *offset;
+		count = __builtin_arm_rsr64("CNTVCT_EL0");
+	} while (before != *offset);
+
+	*now = count + before;
+	return true;
+}
+#endif
+
+// Out of line, so that the counter path of mach_absolute_time() needs no stack frame
+static __attribute__((noinline)) uint64_t monotonic_mach_time(void)
+{
+	return darling_ns_to_mach(darling_monotonic_ns());
+}
+
 VISIBLE
 uint64_t mach_absolute_time(void)
 {
-	return darling_ns_to_mach(darling_monotonic_ns());
+#if defined(__aarch64__)
+	uint64_t now;
+	if (user_timebase(&now))
+		return now;
+#endif
+	return monotonic_mach_time();
 }

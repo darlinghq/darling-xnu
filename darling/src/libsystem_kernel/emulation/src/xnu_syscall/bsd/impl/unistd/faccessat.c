@@ -18,23 +18,26 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 	struct vchroot_expand_args vc;
 	int linux_flags = 0;
 
-	if (flag & ~(BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_EACCESS))
+	if (flag & ~(BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_EACCESS | BSD_AT_SYMLINK_NOFOLLOW_ANY |
+		BSD_AT_RESOLVE_BENEATH))
 		return -EINVAL;
 
 	// XNU reports a bad path pointer as EFAULT (Darwin's libsystem calls access(NULL, 0))
 	if (filename == 0)
 		return -EFAULT;
 
-	vc.flags = (flag & BSD_AT_SYMLINK_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags |= atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, filename);
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
-	if (flag & BSD_AT_SYMLINK_NOFOLLOW)
+	if (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
 		linux_flags |= LINUX_AT_SYMLINK_NOFOLLOW;
 	if (flag & BSD_AT_EACCESS)
 		linux_flags |= LINUX_AT_EACCESS;
@@ -44,6 +47,18 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 		ret = LINUX_SYSCALL(__NR_faccessat2, vc.dfd, vc.path, amode, linux_flags);
 	else
 		ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
+
+	// Without faccessat2 (Linux before 5.8, or a seccomp filter) NOFOLLOW_ANY still works: the lookup has refused
+	// every link but a final one, which grants any access itself.
+	if ((ret == -LINUX_ENOSYS || ret == -LINUX_EPERM) && linux_flags == LINUX_AT_SYMLINK_NOFOLLOW &&
+		(flag & BSD_AT_SYMLINK_NOFOLLOW_ANY))
+	{
+		char link;
+		if (LINUX_SYSCALL(__NR_readlinkat, vc.dfd, vc.path, &link, 1) > 0)
+			ret = 0;
+		else
+			ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
+	}
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);

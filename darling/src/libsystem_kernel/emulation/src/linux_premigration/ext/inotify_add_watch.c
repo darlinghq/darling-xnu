@@ -1,4 +1,5 @@
 #include <sys/errno.h>
+#include <string.h>
 
 #include <darling/emulation/linux_premigration/ext/sys/inotify.h>
 #include <darling/emulation/conversion/errno.h>

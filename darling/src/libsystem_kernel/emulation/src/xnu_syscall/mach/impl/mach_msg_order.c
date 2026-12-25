@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <mach/notify.h>
 
 // The descriptors of a 32-bit task are three 32-bit words. One of them holds the type, the disposition or the flags
 // as 8- and 16-bit bit-fields: with the bit-field order of each architecture, these are at the same byte offsets in
@@ -136,6 +137,44 @@ static void convert(mach_msg_header_t* msg, mach_msg_size_t size, bool to_server
 		swap_descriptors(msg, size, to_server);
 }
 
+// The NDR record's integer representation, as MIG writes it (mach/ndr.h): its fifth byte
+#define NDR_INT_REP_OFFSET 4
+#define NDR_SIZE 8
+#define NDR_INT_BIG 0
+#define NDR_INT_LITTLE 1
+
+// The kernel's notifications (mach/notify.h) whose body after the NDR record is one 32-bit word: the port name of a
+// port-deleted, send-possible or dead-name notification, the make-send count of a no-senders one. darlingserver writes
+// that word in its order and says so in the NDR record. On a ppc Mac the kernel writes it in the task's order, and
+// receivers read these structures directly (mach_dead_name_notification_t and the others) more often than through
+// a MIG server: the word is converted to the task's order and the record says big-endian, so that a MIG server with
+// NDR conversion leaves it alone. A message that only has a notification's ID is told apart by its NDR record: a
+// big-endian sender's says big-endian.
+static void convert_notification(mach_msg_header_t* msg, mach_msg_size_t size)
+{
+	uint8_t* ndr = (uint8_t*) (msg + 1);
+
+	if (size < sizeof(*msg) + NDR_SIZE + sizeof(uint32_t) || (msg->msgh_bits & MACH_MSGH_BITS_COMPLEX)
+		|| msg->msgh_size != sizeof(*msg) + NDR_SIZE + sizeof(uint32_t))
+		return;
+
+	switch (msg->msgh_id)
+	{
+		case MACH_NOTIFY_PORT_DELETED:
+		case MACH_NOTIFY_SEND_POSSIBLE:
+		case MACH_NOTIFY_NO_SENDERS:
+		case MACH_NOTIFY_DEAD_NAME:
+			break;
+		default:
+			return;
+	}
+
+	if (ndr[NDR_INT_REP_OFFSET] != NDR_INT_LITTLE)
+		return;
+	swap_word(ndr + NDR_SIZE);
+	ndr[NDR_INT_REP_OFFSET] = NDR_INT_BIG;
+}
+
 void mach_msg_order_send(mach_msg_header_t* msg, mach_msg_size_t send_size)
 {
 	convert(msg, send_size, true);
@@ -158,6 +197,7 @@ void mach_msg_order_received(mach_msg_header_t* msg, mach_msg_size_t rcv_size)
 
 	const mach_msg_size_t size = __builtin_bswap32(msg->msgh_size);
 	convert(msg, size < rcv_size ? size : rcv_size, false);
+	convert_notification(msg, size < rcv_size ? size : rcv_size);
 
 	// the trailer follows the message, aligned to 4 bytes; its second word is its size
 	const mach_msg_size_t trailer_offset = (size + 3) & ~3u;

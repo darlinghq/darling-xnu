@@ -243,9 +243,9 @@ long ptrace_wait_tracee_stop(int pid, int* bsd_status)
 	return 0;
 }
 
-// A process started with POSIX_SPAWN_START_SUSPENDED is stopped by Linux, so it cannot run the handler that reports
-// the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs first, and the process is
-// then held by the debugger's exception handling like any other attached process.
+// A process started with POSIX_SPAWN_START_SUSPENDED waits for SIGCONT with its signals blocked, so it cannot run the
+// handler that reports the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs
+// first, and the process is then held by the debugger's exception handling like any other attached process.
 static void resume_stopped_at_start(int pid)
 {
 	bool stopped = false;
@@ -305,6 +305,11 @@ static long ptrace_continue(int pid, void* addr, int data)
 	// (SIGEMT) have no Linux number and cannot be delivered
 	if ((unsigned) data >= NSIG || (data != 0 && signum_bsd_to_linux(data) == 0))
 		return -EINVAL;
+
+	// a stop that nobody waited for is over: wait4() must not report it after this
+	int32_t stop_signal = 0;
+	if (attached)
+		dserver_rpc_take_sigexc_stop(pid, &stop_signal);
 
 	// resume first: a stop signal passed in `data` must stop the target again, not be cancelled by the SIGCONT
 	ret = sys_kill(pid, SIGCONT, 1);

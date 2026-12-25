@@ -183,7 +183,7 @@ _os_cpu_cluster_number(void)
 	uint64_t p;
 	__asm__ __volatile__ ("mrs %0, TPIDR_EL0" : "=r" (p));
 	return (p & __TPIDR_CPU_CLUSTER_ID_MASK) >> __TPIDR_CPU_CLUSTER_ID_SHIFT;
-#elif defined(__arm64__) || defined(__arm__) || defined(__x86_64__) || defined(__i386__)
+#elif defined(__arm64__) || defined(__arm__) || defined(__x86_64__) || defined(__i386__) || defined(__ppc__)
 	return 0;
 #else
 #error _os_cpu_cluster_number not implemented on this architecture
