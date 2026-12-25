@@ -13,6 +13,12 @@
 #if defined(__aarch64__)
 #	define DARLING_MACH_TIMEBASE_NUMER 125u
 #	define DARLING_MACH_TIMEBASE_DENOM 3u
+#elif defined(__ppc__)
+// A PowerPC Mac counts mach_absolute_time() in ticks of its time base, which mftb reads, and reports
+// their length through mach_timebase_info. mldr's time base runs at 25 MHz on CLOCK_MONOTONIC (the
+// commpage's _COMM_PAGE_TIMEBASE_NS is 40).
+#	define DARLING_MACH_TIMEBASE_NUMER 40u
+#	define DARLING_MACH_TIMEBASE_DENOM 1u
 #else
 #	define DARLING_MACH_TIMEBASE_NUMER 1u
 #	define DARLING_MACH_TIMEBASE_DENOM 1u
