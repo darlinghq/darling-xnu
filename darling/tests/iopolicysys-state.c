@@ -1,12 +1,14 @@
 // getiopolicy_np() must return what setiopolicy_np() stored, in the scope it was stored for, and refuse what macOS
-// refuses: unknown types, scopes and policies, and (for a process that is not root) the privileged types. Every
-// expectation was observed on macOS 26.7.3 with a non-root process, where this program passes.
+// refuses: unknown types, scopes and policies, and (for a process that is not root) the privileged types.
+// The scope and validation checks were observed on macOS 26.7.3 with a non-root process.
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // private in the SDK header (xnu bsd/sys/resource.h under PRIVATE)
@@ -44,9 +46,16 @@ static void* other_thread(void* unused)
 	return NULL;
 }
 
-int main(void)
+int main(int argc, char** argv)
 {
 	const int materialize = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES;
+	if (argc == 2 && strcmp(argv[1], "--check-exec-policy") == 0) {
+		expect(get(materialize, IOPOL_SCOPE_PROCESS) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+			"new image retains the process's dataless policy");
+		expect(get(materialize, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT,
+			"new image has no inherited thread policy");
+		return 0;
+	}
 
 	// process scope: a process that has not set it reads ON; setting DEFAULT for the process reads back as OFF
 	expect(get(materialize, IOPOL_SCOPE_PROCESS) == IOPOL_MATERIALIZE_DATALESS_FILES_ON, "process default reads ON");
@@ -61,6 +70,18 @@ int main(void)
 	expect(get(materialize, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT, "thread default inherits");
 	expect(set(materialize, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0, "set thread OFF");
 	expect(get(materialize, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF, "get thread OFF");
+	pid_t child = fork();
+	expect(child >= 0, "fork for dataless policy inheritance");
+	if (child == 0) {
+		expect(get(materialize, IOPOL_SCOPE_PROCESS) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+			"fork child inherits dataless policy");
+		char* args[] = {argv[0], "--check-exec-policy", NULL};
+		execvp(args[0], args);
+		_exit(2);
+	}
+	int status;
+	expect(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		"dataless policy survives exec");
 	expect(set(IOPOL_TYPE_VFS_ATIME_UPDATES, IOPOL_SCOPE_THREAD, IOPOL_ATIME_UPDATES_OFF) == 0, "set thread atime OFF");
 	pthread_t thread;
 	expect(pthread_create(&thread, NULL, other_thread, NULL) == 0, "create thread");

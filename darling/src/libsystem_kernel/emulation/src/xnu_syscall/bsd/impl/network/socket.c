@@ -13,10 +13,18 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 
+#include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
+
 long sys_socket(int domain, int type, int protocol)
 {
 	int ret;
 	int linux_domain;
+
+	if (domain == PF_SYSTEM)
+		return kernel_control_open(type, protocol);
+	if (domain == PF_ROUTE)
+		return route_socket_open(type, protocol);
 
 	switch (domain)
 	{

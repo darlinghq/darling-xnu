@@ -9,6 +9,7 @@
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 
 #include <darlingserver/rpc.h>
 
@@ -513,7 +514,6 @@ unsigned long long __simple_atoi16(const char* str, const char** endp)
 
 extern void *memmove(void *dest, const void *src, __SIZE_TYPE__ n);
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
-extern long sys_read_nocancel(int fd, void* buf, __SIZE_TYPE__ n);
 
 #ifndef min
 #	define min(a,b) ((a) < (b) ? (a) : (b))

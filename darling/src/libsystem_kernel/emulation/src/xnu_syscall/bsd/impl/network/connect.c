@@ -6,6 +6,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 
@@ -63,6 +64,9 @@ static long sys_connect_common(int fd, const void* name, int socklen, bool cance
 
 	if (socklen > 512)
 		return -EINVAL;
+
+	if (name && socklen >= 2 && ((const struct sockaddr *)name)->sa_family == AF_SYSTEM)
+		return kernel_control_connect(fd, name, socklen);
 
 	fixed = __builtin_alloca(sockaddr_fixup_size_from_bsd(name, socklen));
 	int dir_fd;

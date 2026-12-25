@@ -16,7 +16,6 @@
 // http://osxr.org/glibc/source/sysdeps/unix/sysv/linux/speed.c?v=glibc-2.13
 
 extern void *memset(void *s, int c, size_t n);
-extern long sys_write_nocancel(int fd, const void* buf, size_t n);
 
 static void cc_linux_to_bsd(const unsigned char* l, unsigned char* b);
 static void cc_bsd_to_linux(const unsigned char* b, unsigned char* l);
@@ -210,31 +209,20 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
 			return IOCTL_HANDLED;
 		}
 		case BSD_TIOCSTOP:
-		{
-			*retval = __real_ioctl(fd, LINUX_TIOCSTOP, NULL);
-			return IOCTL_HANDLED;
-		}
 		case BSD_TIOCSTART:
 		{
-			*retval = __real_ioctl(fd, LINUX_TIOCSTART, NULL);
+			// Linux takes the tcflow action by value.
+			uintptr_t action = cmd == BSD_TIOCSTOP ? LINUX_TCOOFF : LINUX_TCOON;
+			*retval = __real_ioctl(fd, LINUX_TCXONC, (void*)action);
 			return IOCTL_HANDLED;
 		}
 		case BSD_TIOCIXON:
 		case BSD_TIOCIXOFF:
 		{
-			struct linux_termios tos;
-			unsigned char c;
-
-			*retval = __real_ioctl(fd, LINUX_TCGETS, &tos);
-			if (*retval < 0)
-				return IOCTL_HANDLED;
-
-			c = tos.c_cc[cmd == BSD_TIOCIXON ? LINUX_VSTART : LINUX_VSTOP];
-			if (c != LINUX_POSIX_VDISABLE)
-				*retval = sys_write_nocancel(fd, &c, 1);
-			else
-				*retval = 0;
-
+			// Send VSTART/VSTOP through the line discipline without applying
+			// normal output processing or returning a write byte count.
+			uintptr_t action = cmd == BSD_TIOCIXON ? LINUX_TCION : LINUX_TCIOFF;
+			*retval = __real_ioctl(fd, LINUX_TCXONC, (void*)action);
 			return IOCTL_HANDLED;
 		}
 		case BSD_TIOCSBRK:
@@ -421,8 +409,9 @@ static void cc_linux_to_bsd(const unsigned char* l, unsigned char* b)
 	b[BSD_VSTOP] = c_l2b(l[LINUX_VSTOP]);
 	b[BSD_VLNEXT] = c_l2b(l[LINUX_VLNEXT]);
 	b[BSD_VDISCARD] = c_l2b(l[LINUX_VDISCARD]);
-	b[BSD_VMIN] = c_l2b(l[LINUX_VMIN]);
-	b[BSD_VTIME] = c_l2b(l[LINUX_VTIME]);
+	// MIN and TIME are counts. Both zero and 255 are valid in either ABI.
+	b[BSD_VMIN] = l[LINUX_VMIN];
+	b[BSD_VTIME] = l[LINUX_VTIME];
 }
 
 static void cc_bsd_to_linux(const unsigned char* b, unsigned char* l)
@@ -441,8 +430,8 @@ static void cc_bsd_to_linux(const unsigned char* b, unsigned char* l)
 	l[LINUX_VSTOP] = c_b2l(b[BSD_VSTOP]);
 	l[LINUX_VLNEXT] = c_b2l(b[BSD_VLNEXT]);
 	l[LINUX_VDISCARD] = c_b2l(b[BSD_VDISCARD]);
-	l[LINUX_VMIN] = c_b2l(b[BSD_VMIN]);
-	l[LINUX_VTIME] = c_b2l(b[BSD_VTIME]);
+	l[LINUX_VMIN] = b[BSD_VMIN];
+	l[LINUX_VTIME] = b[BSD_VTIME];
 }
 
 static void iflag_linux_to_bsd(unsigned int l, unsigned long* b)

@@ -267,9 +267,6 @@ enum {
 #define LINUX_TIOCSBRK        0x5425
 #define LINUX_TIOCCBRK        0x5426
 
-#define LINUX_TIOCSTOP    LINUX_IO('t', 111)
-#define LINUX_TIOCSTART   LINUX_IO('t', 110)
-
 /* c_cc characters */
 #define LINUX_VINTR 0
 #define LINUX_VQUIT 1
@@ -395,6 +392,11 @@ enum {
 #define LINUX_TCIFLUSH	0
 #define LINUX_TCOFLUSH	1
 #define LINUX_TCIOFLUSH	2
+
+#define LINUX_TCOOFF	0
+#define LINUX_TCOON	1
+#define LINUX_TCIOFF	2
+#define LINUX_TCION	3
 
 #define BSD_FREAD	1
 #define BSD_FWRITE	2

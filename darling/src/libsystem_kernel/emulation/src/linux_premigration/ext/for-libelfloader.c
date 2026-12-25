@@ -14,7 +14,7 @@ long _open_for_libelfloader(const char* path, int flags, unsigned int mode) {
 	int ret;
 
 	linux_flags = oflags_bsd_to_linux(flags);
-	wd = oflags_bsd_to_linux(flags);
+	wd = get_perthread_wd();
 
 	if (sizeof(void*) == 4) {
 		linux_flags |= LINUX_O_LARGEFILE;

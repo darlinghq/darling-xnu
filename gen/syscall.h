@@ -255,7 +255,7 @@
 			/* 215  */
 #define	SYS_open_dprotected_np 216
 #define	SYS_fsgetpath_ext  217
-			/* 218  old lstatv */
+#define	SYS_openat_dprotected_np 218
 			/* 219  old fstatv */
 #define	SYS_getattrlist    220
 #define	SYS_setattrlist    221

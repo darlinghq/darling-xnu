@@ -49,6 +49,8 @@ void* __mach_syscall_table[128] = {
 	[60] = swtch_impl,
 	[61] = syscall_thread_switch_impl,
 	[62] = clock_sleep_trap_impl,
+	[70] = host_create_mach_voucher_trap_impl,
+	[72] = mach_voucher_extract_attr_recipe_trap_impl,
 	[76] = _kernelrpc_mach_port_type_impl,
 	[77] = _kernelrpc_mach_port_request_notification_impl,
 	[89] = mach_timebase_info_trap_impl,
@@ -57,6 +59,7 @@ void* __mach_syscall_table[128] = {
 	[92] = mk_timer_destroy_impl,
 	[93] = mk_timer_arm_impl,
 	[94] = mk_timer_cancel_impl,
+	[95] = mk_timer_arm_leeway_impl,
 };
 
 extern void __simple_printf(const char* format, ...);

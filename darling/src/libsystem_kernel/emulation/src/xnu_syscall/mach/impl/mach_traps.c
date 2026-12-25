@@ -24,6 +24,7 @@
 
 #include <darlingserver/rpc.h>
 #include <darlingserver/rpc-supplement.h>
+#include <darling/emulation/linux_premigration/resources/dserver-rpc-ring.h>
 
 #define UNIMPLEMENTED_TRAP() { char msg[] = "Called unimplemented Mach trap: "; write(2, msg, sizeof(msg)-1); write(2, __FUNCTION__, sizeof(__FUNCTION__)-1); write(2, "\n", 1); }
 
@@ -39,7 +40,8 @@ mach_port_name_t mach_reply_port_impl(void)
 mach_port_name_t thread_self_trap_impl(void)
 {
 	unsigned int port_name;
-	if (dserver_rpc_thread_self_trap(&port_name) != 0) {
+	if (!dserver_ring_get_port(dserver_callnum_thread_self_trap, &port_name) &&
+		dserver_rpc_thread_self_trap(&port_name) != 0) {
 		port_name = MACH_PORT_NULL;
 	}
 	return port_name;
@@ -48,7 +50,8 @@ mach_port_name_t thread_self_trap_impl(void)
 mach_port_name_t host_self_trap_impl(void)
 {
 	unsigned int port_name;
-	if (dserver_rpc_host_self_trap(&port_name) != 0) {
+	if (!dserver_ring_get_port(dserver_callnum_host_self_trap, &port_name) &&
+		dserver_rpc_host_self_trap(&port_name) != 0) {
 		port_name = MACH_PORT_NULL;
 	}
 	return port_name;
@@ -120,7 +123,7 @@ static int ool_free_collect(const mach_msg_header_t* msg, mach_msg_size_t send_s
 #endif
 }
 
-mach_msg_return_t mach_msg_overwrite_trap_impl(
+mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 				mach_msg_header_t *msg,
 				mach_msg_option_t option,
 				mach_msg_size_t send_size,
@@ -129,13 +132,13 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
 				mach_msg_timeout_t timeout,
 				mach_port_name_t notify,
 				mach_msg_header_t *rcv_msg,
-				mach_msg_size_t rcv_limit)
+				const struct darling_mach_msg_auxiliary *auxiliary)
 {
 	int code;
 	mach_msg_return_t result;
 
 	// simple messages to this task's own ports in shared-queue mode
-	if (mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
+	if (!auxiliary && mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
 		return result;
 
 retry:
@@ -148,8 +151,14 @@ retry:
 			mach_msg_order_send(msg, send_size);
 #endif
 
-		code = dserver_rpc_mach_msg_overwrite(msg, nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option,
-			send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+		mach_msg_option_t rpc_options = nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option;
+		if (auxiliary) {
+			code = dserver_rpc_mach_msg_overwrite_aux(msg, rpc_options, send_size, rcv_size, rcv_name, timeout, notify,
+				rcv_msg, auxiliary->send, auxiliary->send_size, auxiliary->receive, auxiliary->receive_size,
+				auxiliary->receive_vector);
+		} else {
+			code = dserver_rpc_mach_msg_overwrite(msg, rpc_options, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+		}
 
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
 		// what is in the buffers now: the message sent, unless a message (or with MACH_RCV_LARGE, the header of one
@@ -165,6 +174,14 @@ retry:
 				mach_msg_order_received(rcv_buffer, rcv_size);
 			else if (too_large)
 				mach_msg_order_header(rcv_buffer);
+			if (auxiliary && auxiliary->receive_size && (option & MACH_RCV_MSG) &&
+			    (received || mr == MACH_RCV_TOO_LARGE)) {
+				uint32_t header[2];
+				size_t size = too_large ? sizeof(header[0]) : sizeof(header);
+				__builtin_memcpy(header, auxiliary->receive, size);
+				linux_le32_array(header, size / sizeof(header[0]));
+				__builtin_memcpy(auxiliary->receive, header, size);
+			}
 		}
 #endif
 
@@ -205,6 +222,15 @@ retry:
 	}
 
 	return code;
+}
+
+mach_msg_return_t mach_msg_overwrite_trap_impl(mach_msg_header_t *msg, mach_msg_option_t option,
+	mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_name_t rcv_name,
+	mach_msg_timeout_t timeout, mach_port_name_t notify, mach_msg_header_t *rcv_msg,
+	mach_msg_size_t rcv_limit)
+{
+	return mach_msg_overwrite_aux_trap_impl(msg, option, send_size, rcv_size, rcv_name, timeout,
+		notify, rcv_msg, NULL);
 }
 
 kern_return_t semaphore_signal_trap_impl(
@@ -438,6 +464,20 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 		return KERN_SUCCESS;
 	}
 
+	/* As in XNU's mach_vm_protect(), an empty range succeeds, a range that
+	 * wraps around is refused, and the change covers every page the range
+	 * touches: the start need not be page aligned (mprotect() refuses an
+	 * unaligned start with EINVAL). */
+	if (size == 0)
+		return KERN_SUCCESS;
+	if (address + size < address)
+		return KERN_INVALID_ARGUMENT;
+	const mach_vm_address_t page_mask = (mach_vm_address_t) vm_page_size - 1;
+	const mach_vm_address_t first_page = address & ~page_mask;
+	const mach_vm_address_t pages_end = (address + size + page_mask) & ~page_mask;
+	if (pages_end < first_page)
+		return KERN_INVALID_ARGUMENT;
+
 	/* VM_PROT_COPY asks for a private copy, so the range's maximum becomes
 	 * everything again and the new protection may exceed the old maximum. The
 	 * cap is dropped before the change (mprotect itself enforces the cap), but
@@ -466,8 +506,9 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 	if (new_protection & VM_PROT_EXECUTE)
 		prot |= PROT_EXEC;
 
-	ret = mprotect((void*)address, size, prot);
+	ret = mprotect((void*)first_page, pages_end - first_page, prot);
 	if (ret == -1) {
+		const int error = errno;
 		if (copy) {
 			/* restore each subrange's original cap, so a failed COPY leaves
 			 * the table exactly as it was */
@@ -476,7 +517,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 			else
 				__darling_maxprot_record(address, size, saved_max);
 		}
-		return KERN_FAILURE;
+		return error == EACCES ? KERN_PROTECTION_FAILURE : KERN_FAILURE;
 	}
 
 	return KERN_SUCCESS;
@@ -945,6 +986,28 @@ kern_return_t syscall_thread_switch_impl(
 	return KERN_SUCCESS;
 }
 
+kern_return_t host_create_mach_voucher_trap_impl(mach_port_name_t host, mach_voucher_attr_raw_recipe_array_t recipes,
+	int recipes_size, mach_port_name_t *voucher)
+{
+	int code = dserver_rpc_host_create_mach_voucher(host, recipes, recipes_size, voucher);
+	if (code < 0) {
+		__simple_printf("host_create_mach_voucher failed (internally): %d\n", code);
+		__simple_abort();
+	}
+	return code;
+}
+
+kern_return_t mach_voucher_extract_attr_recipe_trap_impl(mach_port_name_t voucher, mach_voucher_attr_key_t key,
+	mach_voucher_attr_raw_recipe_t recipe, mach_msg_type_number_t *recipe_size)
+{
+	int code = dserver_rpc_mach_voucher_extract_attr_recipe(voucher, key, recipe, recipe_size);
+	if (code < 0) {
+		__simple_printf("mach_voucher_extract_attr_recipe failed (internally): %d\n", code);
+		__simple_abort();
+	}
+	return code;
+}
+
 mach_port_name_t task_self_trap_impl(void)
 {
 	unsigned int port_name;
@@ -1046,6 +1109,14 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 	}
 
 	return code;
+}
+
+// The arguments come in the order of <mach/mk_timer.h>: name, flags, expiry time, leeway. The leeway only says
+// how late the timer may fire, and the flags only say how urgent it is; the timer fires at its expiry time, which
+// is within both. Everything else is as for mk_timer_arm.
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t flags, uint64_t expire_time, uint64_t leeway)
+{
+	return mk_timer_arm_impl(name, expire_time);
 }
 
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)

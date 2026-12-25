@@ -166,6 +166,41 @@ struct vm_statistics64 {
 	natural_t       external_page_count;    /* # of pages that are file-backed (non-swap) */
 	natural_t       internal_page_count;    /* # of pages that are anonymous */
 	uint64_t        total_uncompressed_pages_in_compressor; /* # of pages (uncompressed) held within the compressor. */
+	/* added for rev2 */
+	uint64_t        swapped_count;          /* # of compressor-stored pages currently stored in swap */
+	/* Added in rev3 */
+	/* The total number of physical pages in the tag storage region */
+	uint64_t total_tag_storage_pages;
+	/*
+	 * The number of tag storage pages which hold non-tag data and are pageable
+	 */
+	uint64_t nontag_pageable_tag_storage_pages;
+	/* The number of tag storage pages which hold non-tag data and are wired */
+	uint64_t nontag_wired_tag_storage_pages;
+	/*
+	 * The number of tag storage pages which are being used for neither tags nor
+	 * regular memory
+	 */
+	uint64_t free_tag_storage_pages;
+	/* The number of tag storage pages which currently hold tags */
+	uint64_t tag_storing_tag_storage_pages;
+
+	/* The total number of virtual pages which are tagged */
+	uint64_t total_tagged_pages;
+	/* The number of resident, physical pages which are tagged */
+	uint64_t resident_tagged_pages;
+	/*
+	 * The outstanding number of virtual tagged pages whose contents reside in the
+	 * compressor
+	 */
+	uint64_t compressed_tagged_pages;
+
+	/* The number of tagged pages which have been compressed since boot */
+	uint64_t tagged_compressions;
+	/* The number of tagged pages which have been decompressed since boot */
+	uint64_t tagged_decompressions;
+	/* The current number of bytes consumed by compressed tag storage data */
+	uint64_t compressed_tag_storage_bytes;
 } __attribute__((aligned(8)));
 
 typedef struct vm_statistics64  *vm_statistics64_t;
@@ -469,10 +504,14 @@ typedef struct {
 
 #define VM_MEMORY_MALLOC_NANO 11
 #define VM_MEMORY_MALLOC_MEDIUM 12
+#define VM_MEMORY_MALLOC_PROB_GUARD 13
+/* Apple's older spelling of the same tag, still used by the tree that is vendored today
+ * (libmalloc-317's pguard_malloc.c); the newer libmalloc uses the name above. */
 #define VM_MEMORY_MALLOC_PGUARD 13
 
 #define VM_MEMORY_MACH_MSG 20
 #define VM_MEMORY_IOKIT 21
+#define VM_MEMORY_VM_RECLAIM 22
 #define VM_MEMORY_STACK  30
 #define VM_MEMORY_GUARD  31
 #define VM_MEMORY_SHARED_PMAP 32
@@ -482,6 +521,7 @@ typedef struct {
 
 /* Was a nested pmap (VM_MEMORY_SHARED_PMAP) which has now been unnested */
 #define VM_MEMORY_UNSHARED_PMAP 35
+#define VM_MEMORY_LIBCHANNEL 36
 
 
 // Placeholders for now -- as we analyze the libraries and find how they
@@ -588,6 +628,7 @@ typedef struct {
 
 /* DHMM data */
 #define VM_MEMORY_DHMM 84
+#define VM_MEMORY_DFR 85
 
 
 /* memory allocated by SceneKit.framework */
@@ -635,6 +676,10 @@ typedef struct {
 
 /* CoreUI cached image data */
 #define VM_MEMORY_COREUI_CACHED_IMAGE_DATA 103
+#define VM_MEMORY_COLORSYNC 104
+#define VM_MEMORY_BTINFO 105
+#define VM_MEMORY_CM_HLS 106
+#define VM_MEMORY_COMPOSITOR_SERVICES 107
 
 /* Reserve 230-239 for Rosetta */
 #define VM_MEMORY_ROSETTA 230
@@ -648,7 +693,22 @@ typedef struct {
 
 /* Reserve 240-255 for application */
 #define VM_MEMORY_APPLICATION_SPECIFIC_1 240
+#define VM_MEMORY_APPLICATION_SPECIFIC_2  241
+#define VM_MEMORY_APPLICATION_SPECIFIC_3  242
+#define VM_MEMORY_APPLICATION_SPECIFIC_4  243
+#define VM_MEMORY_APPLICATION_SPECIFIC_5  244
+#define VM_MEMORY_APPLICATION_SPECIFIC_6  245
+#define VM_MEMORY_APPLICATION_SPECIFIC_7  246
+#define VM_MEMORY_APPLICATION_SPECIFIC_8  247
+#define VM_MEMORY_APPLICATION_SPECIFIC_9  248
+#define VM_MEMORY_APPLICATION_SPECIFIC_10 249
+#define VM_MEMORY_APPLICATION_SPECIFIC_11 250
+#define VM_MEMORY_APPLICATION_SPECIFIC_12 251
+#define VM_MEMORY_APPLICATION_SPECIFIC_13 252
+#define VM_MEMORY_APPLICATION_SPECIFIC_14 253
+#define VM_MEMORY_APPLICATION_SPECIFIC_15 254
 #define VM_MEMORY_APPLICATION_SPECIFIC_16 255
+#define VM_MEMORY_COUNT 256
 
 #if !XNU_KERNEL_PRIVATE
 #define VM_MAKE_TAG(tag) ((tag) << 24)

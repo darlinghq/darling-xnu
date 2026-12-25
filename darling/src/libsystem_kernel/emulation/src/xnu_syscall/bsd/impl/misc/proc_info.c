@@ -52,6 +52,9 @@
 #define LINUX_SC_CLK_TCK 2
 #define LINUX_SC_PAGESIZE 30
 
+// Linux uapi/linux/time.h
+#define LINUX_CLOCK_BOOTTIME 7
+
 static long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_vnodepathinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -226,7 +229,7 @@ static bool parse_smaps_firstline(
 	uint64_t* pri_offset,
 	uint32_t* vst_dev,
 	uint64_t* vst_ino,
-	char* vip_path
+	const char** name
 );
 static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes);
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -264,9 +267,36 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		{
 			return _proc_pidonfo_uniqinfo(pid, buffer, bufsize);
 		}
+		case PROC_PIDPLATFORMINFO:
+		{
+			if (bufsize < (int32_t)PROC_PIDPLATFORMINFO_SIZE)
+				return -ENOMEM;
+			int ret = dserver_rpc_get_executable_platform(pid, buffer);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			return PROC_PIDPLATFORMINFO_SIZE;
+		}
 		case PROC_PIDTBSDINFO:
 		{
 			return _proc_pidinfo_tbsdinfo(pid, buffer, bufsize);
+		}
+		case PROC_PIDT_BSDINFOWITHUNIQID:
+		{
+			struct proc_bsdinfowithuniqid info = {0};
+			if (bufsize < (int32_t)sizeof(info))
+				return -ENOMEM;
+			if (buffer == NULL)
+				return -EFAULT;
+
+			long result = _proc_pidinfo_tbsdinfo(pid, &info.pbsd, sizeof(info.pbsd));
+			if (result < 0)
+				return result;
+			result = _proc_pidonfo_uniqinfo(pid, &info.p_uniqidentifier, sizeof(info.p_uniqidentifier));
+			if (result < 0)
+				return result;
+
+			memcpy(buffer, &info, sizeof(info));
+			return sizeof(info);
 		}
 		case PROC_PIDTHREADINFO:
 		{
@@ -316,82 +346,22 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize)
 {
 #ifndef VARIANT_DYLD
-	char path[64], stat[1024];
-	char *statptr;
-	const char* elem;
-	unsigned long long starttime;
-	int32_t ppid;
+	struct proc_uniqidentifierinfo info = {0};
 
-	struct proc_uniqidentifierinfo* info = (struct proc_uniqidentifierinfo*) buffer;
-
-	if (bufsize < sizeof(*info))
+	if (bufsize < (int32_t)sizeof(info))
 		return -ENOMEM;
+	if (!buffer)
+		return -EFAULT;
 
-	memset(buffer, 0, bufsize);
+	// Use the process identity that darlingserver records in the task's audit token.
+	int ret = dserver_rpc_get_process_unique_identifiers(pid, info.p_uuid,
+		&info.p_uniqueid, &info.p_puniqueid, &info.p_idversion);
+	if (ret != 0)
+		return errno_linux_to_bsd(ret);
 
-	// p_uuid is the LC_UUID of the target's main executable, which the loader
-	// recorded with darlingserver when it started the image
-	int uuid_rv = dserver_rpc_get_executable_uuid(pid, info->p_uuid);
-	if (uuid_rv > 0)
-		return -uuid_rv; // ESRCH: no such process
-	if (uuid_rv < 0)
-		memset(info->p_uuid, 0, sizeof(info->p_uuid));
-
-	//////////////////////////
-	// Read info for pid    //
-	//////////////////////////
-
-	__simple_sprintf(path, "/proc/%d/stat", pid);
-	if (!read_string(path, stat, sizeof(stat)))
-		return -ESRCH;
-
-	statptr = stat;
-	skip_stat_elems(&statptr, 3); // skip until ppid
-
-	elem = next_stat_elem(&statptr);
-	if (!elem)
-		return -EINVAL;
-
-	ppid = __simple_atoi(elem, NULL);
-
-	skip_stat_elems(&statptr, 17); // skip until starttime
-	elem = next_stat_elem(&statptr);
-
-	if (!elem)
-		return -EINVAL;
-
-	starttime = __simple_atoi(elem, NULL);
-	info->p_uniqueid = starttime << 16;
-	info->p_uniqueid |= (pid & 0xffff);
-
-	//////////////////////////
-	// Read info for ppid   //
-	//////////////////////////
-
-	if (ppid == 0) {
-		// A parent outside this PID namespace is reported as zero.
-		info->p_puniqueid = 0;
-		return sizeof(*info);
-	}
-	__simple_sprintf(path, "/proc/%d/stat", ppid);
-	if (!read_string(path, stat, sizeof(stat)))
-		return -ESRCH;
-
-	statptr = stat;
-	skip_stat_elems(&statptr, 21); // skip until starttime
-	elem = next_stat_elem(&statptr);
-
-	if (!elem)
-		return -EINVAL;
-
-	starttime = __simple_atoi(elem, NULL);
-	info->p_puniqueid = starttime << 16;
-	info->p_puniqueid |= (ppid & 0xffff);
-
-	// proc_pidinfo reports bytes copied, not a boolean success value.
-	return sizeof(*info);
+	memcpy(buffer, &info, sizeof(info));
+	return sizeof(info);
 #else
-	// This variant does not populate the output structure.
 	return -ENOTSUP;
 #endif
 }
@@ -579,7 +549,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	char proc_path[50];
 	int fd;
 
-	__simple_sprintf(proc_path, "/proc/%d/smaps", pid);
+	__simple_sprintf(proc_path, "/proc/%d/maps", pid);
 	fd = sys_open_nocancel(proc_path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
@@ -588,6 +558,31 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	return fd;
 };
 
+// maps names a mapped file by its host path; callers get the guest path, as from PROC_PIDPATHINFO.
+// Names that are not paths ([stack], [heap]) are left alone, and so is a " (deleted)" suffix.
+static int _proc_region_path(const char* line, const char* name, char* out, size_t size)
+{
+	struct vchroot_unexpand_args args;
+
+	// a line filling the buffer was cut, and with a long prefix what is left of the path can still fit
+	if (strlen(line) >= sizeof(((struct rdline_buffer*)0)->buffer) - 1)
+		return -ENAMETOOLONG;
+
+	if (name[0] == '/')
+	{
+		strcpy(args.path, name);
+		int rv = vchroot_unexpand(&args);
+		if (rv != 0)
+			return rv;
+		name = args.path;
+	}
+	if (strlen(name) >= size)
+		return -ENAMETOOLONG;
+
+	strcpy(out, name);
+	return 0;
+}
+
 static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes)
 {
 	struct rdline_buffer buf;
@@ -595,6 +590,8 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	const char* line;
 	struct proc_regionwithpathinfo my_rpi;
 	bool foundRegion = false;
+	const char* name;
+	int path_rv = 0;
 
 	if (!buffer)
 		return -EFAULT;
@@ -605,40 +602,41 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	if (fd < 0)
 		return fd;
 
+	// there may be no mapping at all
+	my_rpi.prp_vip.vip_path[0] = '\0';
+
 	while ((line = _readline(fd, &buf)) != NULL)
 	{
-		if (!foundRegion)
+		// Searching for matching memory region.
+		// This call returns true if we see the start of another mapping.
+		if (parse_smaps_firstline(
+			line,
+			&my_rpi.prp_prinfo.pri_address,
+			&my_rpi.prp_prinfo.pri_size,
+			&my_rpi.prp_prinfo.pri_protection,
+			&my_rpi.prp_prinfo.pri_share_mode,
+			&my_rpi.prp_prinfo.pri_offset,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
+			&name
+		))
 		{
-			// Searching for matching memory region.
-			// This call returns true if we see the start of another mapping.
-			if (parse_smaps_firstline(
-				line,
-				&my_rpi.prp_prinfo.pri_address,
-				&my_rpi.prp_prinfo.pri_size,
-				&my_rpi.prp_prinfo.pri_protection,
-				&my_rpi.prp_prinfo.pri_share_mode,
-				&my_rpi.prp_prinfo.pri_offset,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
-				my_rpi.prp_vip.vip_path
-			))
+			if (only_vnodes)
 			{
-				if (only_vnodes)
-				{
-					// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
-					// a path) that ends above the address: the one containing it, or else the next one.
-					if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && my_rpi.prp_vip.vip_path[0] == '/')
-						foundRegion = true;
-				}
-				else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
-				{
+				// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
+				// a path) that ends above the address: the one containing it, or else the next one.
+				if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && name[0] == '/')
 					foundRegion = true;
-				}
 			}
-		}
-		else
-		{
-			// TODO: Parse additional information (e.g. RSS)
+			else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
+			{
+				foundRegion = true;
+			}
+			if (foundRegion)
+			{
+				path_rv = _proc_region_path(line, name, my_rpi.prp_vip.vip_path, sizeof(my_rpi.prp_vip.vip_path));
+				break;
+			}
 		}
 	}
 	close_internal(fd);
@@ -654,6 +652,9 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 		// (observed on macOS 26.7.3 and 10.14.4); PROC_PIDREGIONPATHINFO keeps ESRCH.
 		return -EINVAL;
 	}
+
+	if (path_rv != 0)
+		return path_rv;
 
 	memcpy(buffer, &my_rpi, sizeof(my_rpi));
 	// proc_pidinfo returns the number of bytes it filled in
@@ -671,6 +672,8 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 	struct rdline_buffer readline_buffer;
 	const char* line;
 	bool found = false;
+	const char* name;
+	int path_rv = 0;
 
 	if (!buffer)
 		return -EFAULT;
@@ -680,6 +683,9 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 	fd = _proc_pidinfo_regionpath_setup(pid, &readline_buffer);
 	if (fd < 0)
 		return fd;
+
+	// there may be no mapping at all
+	my_rp.prpo_path[0] = '\0';
 
 	while ((line = _readline(fd, &readline_buffer)) != NULL) {
 		if (parse_smaps_firstline(
@@ -691,16 +697,23 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 			NULL,
 			NULL,
 			NULL,
-			my_rp.prpo_path
+			&name
 		)) {
 			if (arg >= my_rp.prpo_addr && arg < (my_rp.prpo_addr + my_rp.prpo_regionlength)) {
-				found = true;
+				// XNU's proc_pidregionpath() answers EINVAL for a region with no vnode behind it
+				if (name[0] == '/') {
+					found = true;
+					path_rv = _proc_region_path(line, name, my_rp.prpo_path, sizeof(my_rp.prpo_path));
+				}
 				break;
 			}
 		}
 	}
 
 	close_internal(fd);
+
+	if (path_rv != 0)
+		return path_rv;
 
 	memcpy(buffer, &my_rp, sizeof(my_rp));
 	return found ? strlen(my_rp.prpo_path) : -EINVAL;
@@ -717,7 +730,7 @@ static bool parse_smaps_firstline(
 	uint64_t* pri_offset,
 	uint32_t* vst_dev,
 	uint64_t* vst_ino,
-	char* vip_path
+	const char** name
 )
 {
 	const char* p;
@@ -791,8 +804,8 @@ static bool parse_smaps_firstline(
 	// Read file name (may be empty)
 	while (*p == ' ')
 		p++;
-	if (*p && vip_path) // Is file name present? (and the caller wants it)
-		strcpy(vip_path, p);
+	if (name)
+		*name = p; // empty for a mapping without one
 
 	return true;
 }
@@ -1645,8 +1658,12 @@ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
 
 	ti->pti_virtual_size = vsize;
 	ti->pti_resident_size = rss;
-	ti->pti_total_user = utime;
-	ti->pti_total_system = stime;
+	// in mach absolute time units, like proc_pid_rusage()
+	long ticks_per_sec = native_sysconf(LINUX_SC_CLK_TCK);
+	if (ticks_per_sec <= 0)
+		ticks_per_sec = 100;
+	ti->pti_total_user = darling_ns_to_mach((utime * 1000000000ULL) / ticks_per_sec);
+	ti->pti_total_system = darling_ns_to_mach((stime * 1000000000ULL) / ticks_per_sec);
 	// ti->pti_threads_user
 	// ti->pti_threads_system
 	// ti->pti_policy
@@ -1755,6 +1772,27 @@ long sys_proc_info_extended_id(uint32_t callnum, int32_t pid, uint32_t flavor,
 	return sys_proc_info(callnum, pid, flavor, arg, buffer, bufsize);
 }
 
+// The mach_absolute_time() at which a process started, from its start time in
+// /proc/<pid>/stat (ticks since boot, on the boot-time clock). The time since
+// the start is measured on that clock and taken off the monotonic clock that
+// mach_absolute_time() counts, so the two clocks need not agree.
+static uint64_t start_abstime(uint64_t starttime, long ticks_per_sec)
+{
+	struct { long tv_sec; long tv_nsec; } boot;
+	uint64_t now = darling_monotonic_ns();
+	uint64_t since_boot, started, running;
+
+	if (LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_BOOTTIME, &boot) != 0)
+		return 0;
+
+	since_boot = (uint64_t) boot.tv_sec * 1000000000ULL + boot.tv_nsec;
+	started = starttime / ticks_per_sec * 1000000000ULL
+		+ (starttime % ticks_per_sec) * 1000000000ULL / ticks_per_sec;
+	running = since_boot > started ? since_boot - started : 0;
+
+	return darling_ns_to_mach(now > running ? now - running : 0);
+}
+
 static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, int32_t bufsize)
 {
 	if (!buffer)
@@ -1826,8 +1864,11 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	if (!elem) return -EINVAL;
 	uint64_t stime = __simple_atoi(elem, NULL);
 
-	// cutime, cstime, priority, nice, num_threads, itrealvalue, starttime
-	skip_stat_elems(&statptr, 7);
+	// cutime, cstime, priority, nice, num_threads, itrealvalue
+	skip_stat_elems(&statptr, 6);
+	elem = next_stat_elem(&statptr); // starttime, in ticks since boot
+	if (!elem) return -EINVAL;
+	uint64_t starttime = __simple_atoi(elem, NULL);
 	elem = next_stat_elem(&statptr); // vsize
 	elem = next_stat_elem(&statptr); // rss, in pages
 	if (!elem) return -EINVAL;
@@ -1843,6 +1884,7 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	// in mach absolute time units, like on Apple silicon: callers convert with mach_timebase_info
 	ri->ri_user_time = darling_ns_to_mach((utime * 1000000000ULL) / ticks_per_sec);
 	ri->ri_system_time = darling_ns_to_mach((stime * 1000000000ULL) / ticks_per_sec);
+	ri->ri_proc_start_abstime = start_abstime(starttime, ticks_per_sec);
 	ri->ri_pageins = majflt;
 	ri->ri_resident_size = rss * page_size;
 	ri->ri_phys_footprint = rss * page_size;

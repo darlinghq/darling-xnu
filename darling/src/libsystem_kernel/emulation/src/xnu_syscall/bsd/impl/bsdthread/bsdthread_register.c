@@ -1,8 +1,15 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 
 #include <sys/errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <pthread/tsd_private.h>
+#include <mach/thread_policy_private.h>
+
+// the encoding of pthread_priority_t, which is shared between libpthread and the kernel
+#define PRIVATE 1
+#define __PTHREAD_EXPOSE_INTERNALS__ 1
+#include <pthread/priority_private.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/tsd.h>
@@ -17,11 +24,10 @@ int pthread_obj_size;
 bsdthread_entry_t pthread_entry_point;
 bsdwqthread_entry_t wqueue_entry_point;
 
-#define PTHREAD_FEATURE_DISPATCHFUNC 1
+// libpthread's published registration feature bits (kern/kern_internal.h).
 #define PTHREAD_FEATURE_QOS_MAINTENANCE 0x10
-#define PTHREAD_FEATURE_QOS_DEFAULT 0x40000000
-#define WORKQ_FEATURE_FINEPRIO 0x02
-#define WORKQ_FEATURE_KEVENT 0x40
+#define PTHREAD_FEATURE_KEVENT 0x40
+#define PTHREAD_FEATURE_WORKLOOP 0x80
 
 struct _pthread_registration_data {
 	uint64_t version;
@@ -65,12 +71,19 @@ void set_thread_handles(uintptr_t pthread_handle)
 }
 
 long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
-		const struct _pthread_registration_data* pth_regdata,
+		struct _pthread_registration_data* pth_regdata,
 		unsigned long pth_regdata_len, unsigned long long dpq_offset)
 {
 	pthread_obj_size = pthsize;
 	pthread_entry_point = (bsdthread_entry_t) thread_start;
 	wqueue_entry_point = (bsdwqthread_entry_t) wqthread;
+
+	// Answer with the QoS the main thread starts with: libpthread reports it as qos_class_main() and gives it to
+	// the main thread. On macOS, qos_class_main() of a process is QOS_CLASS_DEFAULT (the legacy class), never
+	// QOS_CLASS_UNSPECIFIED, and code that builds on it rejects an unspecified class.
+	if (pth_regdata_len >= offsetof(struct _pthread_registration_data, main_qos) + sizeof(pth_regdata->main_qos))
+		pth_regdata->main_qos = _pthread_priority_make_from_thread_qos(THREAD_QOS_LEGACY, 0, 0);
+
 	g_pth_regdata = *pth_regdata;
 
 	set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
@@ -78,8 +91,11 @@ long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
 	// libpthread has set up the TSD of this thread, and it does so for every thread it creates later
 	g_registered = true;
 
-	return /* WORKQ_FEATURE_KEVENT | WORKQ_FEATURE_FINEPRIO | PTHREAD_FEATURE_QOS_MAINTENANCE 
-		| PTHREAD_FEATURE_DISPATCHFUNC | PTHREAD_FEATURE_QOS_DEFAULT */ 0;
+#if defined(VARIANT_DYLD) || (!defined(__x86_64__) && !defined(__i386__))
+	return 0;
+#else
+	return PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_KEVENT | PTHREAD_FEATURE_WORKLOOP;
+#endif
 }
 
 // Before you make any changes to the assembly code, I strongly recommend looking at the `_thread_start`

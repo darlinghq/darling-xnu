@@ -37,8 +37,10 @@ int do_linux_fchmodat(int fd, const char* path, int mode, int flag) {
 		return LINUX_SYSCALL(__NR_fchmodat, fd, path, mode);
 	} else {
 		struct linux_stat st;
-		if (LINUX_SYSCALL(__NR_fstatat64, fd, path, &st, LINUX_AT_EMPTY_PATH | LINUX_AT_SYMLINK_NOFOLLOW) != 0)
-			return -1;
+		int ret = LINUX_SYSCALL(__NR_fstatat64, fd, path, &st,
+			LINUX_AT_EMPTY_PATH | LINUX_AT_SYMLINK_NOFOLLOW);
+		if (ret < 0)
+			return ret;
 
 		// on Linux, symlinks can't be chmodded (only their targets)
 		//
@@ -63,14 +65,16 @@ long sys_fchmodat(int fd, const char* path, int mode, int flag)
 	struct vchroot_expand_args vc;
 	int linux_flags;
 
-	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;;
+	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags |= atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)

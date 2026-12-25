@@ -96,6 +96,7 @@ LEAF(___getpid, 0)
 	cmpxchgl	%edx, (%rcx)
 	movl		%edx, %eax
 	ret
+	UNWIND_EPILOGUE
 
 #elif defined(__arm__)
 

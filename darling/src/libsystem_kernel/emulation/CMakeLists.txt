@@ -109,6 +109,15 @@ set(linux_premigration_sources
 	src/linux_premigration/ext/uname.c
 	src/linux_premigration/misc/ioctl.c
 	src/linux_premigration/resources/dserver-rpc-defs.c
+	src/linux_premigration/resources/dserver-rpc-ring.c
+	src/linux_premigration/signal/arm64_insn_emu.c
+	src/linux_premigration/signal/arm64_insn_table.c
+	src/linux_premigration/signal/arm64_insn_table_crypto.c
+	src/linux_premigration/signal/arm64_insn_table_fp.c
+	src/linux_premigration/signal/arm64_insn_table_fp16.c
+	src/linux_premigration/signal/arm64_insn_table_lse.c
+	src/linux_premigration/signal/arm64_insn_table_misc.c
+	src/linux_premigration/signal/arm64_insn_table_simd.c
 	src/linux_premigration/signal/sig_restorer.S
 	src/linux_premigration/signal/sigexc.c
 	src/linux_premigration/elfcalls_wrapper.c
@@ -125,6 +134,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/bpf/bpf_program.c
 
 	src/xnu_syscall/bsd/helper/stat/guest_mount.c
+	src/xnu_syscall/bsd/helper/stat/id_paths.c
 	src/xnu_syscall/bsd/helper/stat/mount_options.c
 	src/xnu_syscall/bsd/helper/xattr/appledouble.c
 	src/xnu_syscall/bsd/helper/xattr/xattr_store.c
@@ -134,10 +144,12 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/ioctl/socket.c
 	src/xnu_syscall/bsd/helper/misc/common_at.c
 	src/xnu_syscall/bsd/helper/misc/readline.c
+	src/xnu_syscall/bsd/helper/misc/boottime.c
 	src/xnu_syscall/bsd/helper/misc/fdpath.c
 	src/xnu_syscall/bsd/helper/misc/fstore_passthrough.c
 	src/xnu_syscall/bsd/helper/misc/binpref.c
 	src/xnu_syscall/bsd/helper/misc/nofile_limit.c
+	src/xnu_syscall/bsd/helper/misc/fd_confined.c
 	src/xnu_syscall/bsd/helper/misc/posix_ipc_name.c
 	src/xnu_syscall/bsd/helper/misc/host_platform.c
 	src/xnu_syscall/bsd/helper/misc/platform_identity.c
@@ -151,6 +163,9 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
 	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
 	src/xnu_syscall/bsd/helper/network/duct.c
+	src/xnu_syscall/bsd/helper/network/kernel_control.c
+	src/xnu_syscall/bsd/helper/network/route_socket.c
+	src/xnu_syscall/bsd/helper/network/local_peercred.c
 	src/xnu_syscall/bsd/helper/network/nosigpipe.c
 	src/xnu_syscall/bsd/helper/network/sockopt_extra.c
 
@@ -186,6 +201,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/ioctl/ioctl.c
 	src/xnu_syscall/bsd/impl/kqueue/kevent.c
 	src/xnu_syscall/bsd/impl/kqueue/kevent64.c
+	src/xnu_syscall/bsd/impl/kqueue/kevent_id.c
 	src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 	src/xnu_syscall/bsd/impl/kqueue/kqueue.c
 	src/xnu_syscall/bsd/impl/misc/abort_with_payload.c
@@ -195,17 +211,22 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/csrctl.c
 	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
 	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
+	src/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.c
 	src/xnu_syscall/bsd/impl/misc/fsctl.c
 	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+	src/xnu_syscall/bsd/impl/misc/openbyid_np.c
 	src/xnu_syscall/bsd/impl/misc/getentropy.c
 	src/xnu_syscall/bsd/impl/misc/gethostuuid.c
 	src/xnu_syscall/bsd/impl/misc/getlogin.c
+	src/xnu_syscall/bsd/impl/misc/persona.c
 	src/xnu_syscall/bsd/impl/misc/getrlimit.c
 	src/xnu_syscall/bsd/impl/misc/getrusage.c
 	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
+	src/xnu_syscall/bsd/impl/misc/memorystatus_control.c
 	src/xnu_syscall/bsd/impl/misc/kdebug_trace.c
 	src/xnu_syscall/bsd/impl/misc/mac_syscall.c
 	src/xnu_syscall/bsd/impl/misc/os_fault_with_payload.c
+	src/xnu_syscall/bsd/impl/misc/sandbox_policy.c
 	src/xnu_syscall/bsd/impl/misc/proc_info.c
 	src/xnu_syscall/bsd/impl/misc/ptrace.c
 	src/xnu_syscall/bsd/impl/misc/reboot.c
@@ -316,6 +337,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/unistd/dup2.c
 	src/xnu_syscall/bsd/impl/unistd/exit.c
 	src/xnu_syscall/bsd/impl/unistd/faccessat.c
+	src/xnu_syscall/bsd/impl/unistd/access_extended.c
 	src/xnu_syscall/bsd/impl/unistd/fchdir.c
 	src/xnu_syscall/bsd/impl/unistd/fchflags.c
 	src/xnu_syscall/bsd/impl/unistd/fchmod.c
@@ -443,6 +465,20 @@ set_source_files_properties(src/legacy_path/signal/sigexc.c PROPERTIES OBJECT_DE
 set_source_files_properties(${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c PROPERTIES
 	GENERATED TRUE
 	COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/include/linux_premigration/resources/dserver-rpc-defs.h"
+)
+
+# The arm64 instruction emulation runs in the SIGILL handler, possibly before libsystem_c, which provides the
+# stack protector's guard and failure handler, is initialized: keep it independent of them.
+set_source_files_properties(
+	src/linux_premigration/signal/arm64_insn_emu.c
+	src/linux_premigration/signal/arm64_insn_table.c
+	src/linux_premigration/signal/arm64_insn_table_crypto.c
+	src/linux_premigration/signal/arm64_insn_table_fp.c
+	src/linux_premigration/signal/arm64_insn_table_fp16.c
+	src/linux_premigration/signal/arm64_insn_table_lse.c
+	src/linux_premigration/signal/arm64_insn_table_misc.c
+	src/linux_premigration/signal/arm64_insn_table_simd.c
+	PROPERTIES COMPILE_OPTIONS "-fno-stack-protector"
 )
 
 include_directories(

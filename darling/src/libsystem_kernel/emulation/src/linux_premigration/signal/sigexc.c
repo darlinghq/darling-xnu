@@ -25,6 +25,7 @@
 #include <darling/emulation/other/restartable.h>
 #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
 #include <darling/emulation/linux_premigration/signal/tsd_trap.h>
+#include <darling/emulation/linux_premigration/signal/arm64_insn_emu.h>
 
 #include <darlingserver/rpc.h>
 
@@ -495,18 +496,30 @@ void sigexc_setup(void)
 	sigexc_setup2();
 
 #ifdef VARIANT_DYLD
+	// A process started suspended waits here for SIGCONT. Like XNU, which suspends such a process's task and does
+	// not stop it with a signal, it is not stopped by Linux: a Linux stop would send its parent a SIGCHLD that
+	// interrupts the parent's blocking calls. The signals that come meanwhile stay pending until it is resumed;
+	// only Darling's own real-time signals (thread suspension, server messages) are handled while it waits. Its
+	// parent's wait4/waitid learn of the stop and of the resume from darlingserver.
+	const linux_sigset_t keep_unblocked = (1ull << (SIGNAL_SIGEXC_SUSPEND - 1)) | (1ull << (SIGNAL_S2C - 1))
+		| (1ull << (SIGNAL_RESTARTABLE_SYNC - 1));
+	const linux_sigset_t wait_mask = ~keep_unblocked;
+	linux_sigset_t saved_mask;
 	bool started_suspended;
+
+	// blocked before darlingserver reports the process as stopped, so that a SIGCONT sent right after stays pending
+	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &wait_mask, &saved_mask, sizeof(linux_sigset_t));
 	int code = dserver_rpc_started_suspended(&started_suspended);
 	if (code < 0) {
 		__simple_printf("Failed to get started_suspended status: %d\n", code);
 		__simple_abort();
 	}
 	if (started_suspended) {
+		const linux_sigset_t cont = 1ull << (LINUX_SIGCONT - 1);
+
 		kern_printf("sigexc: start_suspended -> suspending (ret to %p)\n", __builtin_return_address(0));
-		// Stop the process, as POSIX_SPAWN_START_SUSPENDED documents: its parent sees it with waitpid(WUNTRACED) and
-		// resumes it with SIGCONT. This takes a Linux SIGSTOP directly: a SIGSTOP sent with kill() is turned into
-		// SIGSTKFLT so that sigexc can report it to a debugger, which is not wanted for a process that is not traced yet.
-		LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL0(__NR_getpid), LINUX_SIGSTOP);
+		while (LINUX_SYSCALL(__NR_rt_sigtimedwait, &cont, NULL, NULL, sizeof(linux_sigset_t)) != LINUX_SIGCONT)
+			; // interrupted by one of Darling's real-time signals
 		kern_printf("sigexc: start_suspended -> wokenup (ret to %p)\n", __builtin_return_address(0));
 		// resumed: darlingserver stops reporting this process as stopped at start-up (see wait4)
 		code = dserver_rpc_started_suspended(&started_suspended);
@@ -514,8 +527,11 @@ void sigexc_setup(void)
 			__simple_printf("Failed to clear started_suspended status: %d\n", code);
 			__simple_abort();
 		}
+		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &saved_mask, NULL, sizeof(linux_sigset_t));
 	} else {
 		int32_t tracer;
+
+		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &saved_mask, NULL, sizeof(linux_sigset_t));
 		code = dserver_rpc_get_tracer(&tracer);
 		if (code < 0) {
 			__simple_printf("Failed to get tracer status: %d\n", code);
@@ -663,11 +679,22 @@ void darling_sigexc_self(void)
 	am_i_ptraced = true;
 
 	__simple_kprintf("darling_sigexc_self()\n");
-	// Make sigexc_handler the handler for all signals in the process
+	// Keep kernel dispositions that must survive exec.
 	for (int i = 1; i <= 31; i++)
 	{
 		if (i == LINUX_SIGSTOP || i == LINUX_SIGKILL || i == LINUX_SIGCHLD)
 			continue;
+
+		// As in sys_sigaction, the terminal driver itself needs to see SIG_IGN
+		// for background read() and tcsetpgrp(). Keep normal exception delivery
+		// for a default disposition or if the query fails.
+		if (i == LINUX_SIGTTIN || i == LINUX_SIGTTOU)
+		{
+			struct linux_sigaction old;
+			if (LINUX_SYSCALL(__NR_rt_sigaction, i, NULL, &old, sizeof(old.sa_mask)) == 0 &&
+					(bsd_sig_handler*) old.sa_sigaction == XNU_SIG_IGN)
+				continue;
+		}
 
 		install_sigexc_handler(i, true, true);
 	}
@@ -894,6 +921,9 @@ unsigned long sigexc_handlers_run(void)
 // - Darwin `mrs Xt, CNTPCT_EL0` where the host kernel traps it (seen on Asahi
 //   aarch64, where CNTVCT_EL0 and CNTFRQ_EL0 are readable). CNTVCT_EL0 equals
 //   CNTPCT_EL0 only when CNTVOFF_EL2 is zero, which EL0 cannot read.
+// - instructions of later architecture extensions that the host CPU lacks
+//   (arm64_insn_emu.h). This is a fix for the host CPU, so it comes before the
+//   application's handlers and a debugger see anything.
 static bool emulate_arm64_sigill(const struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
 	struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;
@@ -917,7 +947,7 @@ static bool emulate_arm64_sigill(const struct linux_siginfo* info, struct linux_
 	}
 	else
 	{
-		return false;
+		return arm64_insn_emu_sigill(regs, arm64_insn_emu_fpsimd(&ctxt->uc_mcontext));
 	}
 
 	if (destination != 31)

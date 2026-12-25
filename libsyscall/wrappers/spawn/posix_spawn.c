@@ -168,6 +168,7 @@ posix_spawnattr_init(posix_spawnattr_t *attr)
 
 		/* Default is no platform given */
 		(*psattrp)->psa_platform = 0;
+		(*psattrp)->psa_sec_flags = 0;
 
 		/* Default is no option */
 		(*psattrp)->psa_options = PSA_OPTION_NONE;
@@ -829,6 +830,19 @@ posix_spawnattr_setprocesstype_np(posix_spawnattr_t * __restrict attr,
 	return 0;
 }
 
+int
+posix_spawnattr_setdataless_iopolicy_np(posix_spawnattr_t * __restrict attr, const int policy)
+{
+	if (attr == NULL || *attr == NULL) {
+		return EINVAL;
+	}
+
+	_posix_spawnattr_t psattr = *(_posix_spawnattr_t *)attr;
+	psattr->psa_options |= PSA_OPTION_DATALESS_IOPOLICY;
+	psattr->psa_dataless_iopolicy = policy;
+	return 0;
+}
+
 /*
  * posix_spawn_createportactions_np
  * Description: create a new posix_spawn_port_actions struct and link
@@ -1143,6 +1157,52 @@ posix_spawn_appendportaction_np(posix_spawnattr_t *attr, _ps_port_action_t *act)
 	// Add this action to next spot in array
 	acts->pspa_actions[acts->pspa_count] = *act;
 	acts->pspa_count++;
+
+	return 0;
+}
+
+/*
+ * posix_spawnattr_set_use_sec_transition_shims_np
+ * Description: Set flag to enable security shims on the spawned process.
+ */
+int
+posix_spawnattr_set_use_sec_transition_shims_np(posix_spawnattr_t *attr, uint32_t flags)
+{
+	_posix_spawnattr_t psattr;
+	posix_spawn_secflag_options sec_flags;
+
+	if (attr == NULL || *attr == NULL) {
+		return EINVAL;
+	}
+
+	psattr = *(_posix_spawnattr_t *)attr;
+	sec_flags = (posix_spawn_secflag_options)(flags);
+
+	if (!(sec_flags & POSIX_SPAWN_SECFLAG_EXPLICIT_DISABLE) &&
+	    !(sec_flags & POSIX_SPAWN_SECFLAG_EXPLICIT_REQUIRE_ENABLE)) {
+		/*
+		 * For a long time we've had this unconditional setting
+		 * of POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE whenever this
+		 * function is called. This setting makes little sense
+		 * in face of a request to explicitly disable (in fact, that's
+		 * a combo that is explicitly refused by the kernel) and
+		 * completely defeats the purpose of EXPLICIT_REQUIRE_ENABLE.
+		 * To not risk breaking test environments that may incorrectly
+		 * rely on this behavior, we single out the DISABLE and EXPLICIT_REQUIRE cases
+		 * and proceed otherwise setting the flag.
+		 */
+		sec_flags |= POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE;
+	}
+
+	/*
+	 * Inheritance used to be the internal default, so we maintain legacy
+	 * behavior in this API, as Xcode and internal tests expect.
+	 */
+	if (!(sec_flags & POSIX_SPAWN_SECFLAG_EXPLICIT_DISABLE_INHERIT)) {
+		sec_flags |= POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE_INHERIT;
+	}
+
+	psattr->psa_sec_flags = (uint16_t)sec_flags;
 
 	return 0;
 }
@@ -1700,7 +1760,18 @@ posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t *file_actions,
 
 
 /*
- * posix_spawn_file_actions_addchdir_np
+ * Deprecated alias of posix_spawn_file_actions_addchdir
+ */
+int
+posix_spawn_file_actions_addchdir_np(
+	posix_spawn_file_actions_t * __restrict file_actions,
+	const char * __restrict path)
+{
+	return posix_spawn_file_actions_addchdir(file_actions, path);
+}
+
+/*
+ * posix_spawn_file_actions_addchdir
  *
  * Description:	Add a chdir action to the object referenced by 'file_actions'
  *		that will cause the current working directory to attempt to be changed
@@ -1718,7 +1789,7 @@ posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t *file_actions,
  *		EINVAL	The value specified by file_actions is invalid.
  */
 int
-posix_spawn_file_actions_addchdir_np(
+posix_spawn_file_actions_addchdir(
 	posix_spawn_file_actions_t * __restrict file_actions,
 	const char * __restrict path)
 {
@@ -1755,7 +1826,17 @@ posix_spawn_file_actions_addchdir_np(
 
 
 /*
- * posix_spawn_file_actions_fchdir_np
+ * Deprecated alias for posix_spawn_file_actions_addfchdir
+ */
+int
+posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *file_actions,
+    int filedes)
+{
+	return posix_spawn_file_actions_addfchdir(file_actions, filedes);
+}
+
+/*
+ * posix_spawn_file_actions_addfchdir
  *
  * Description:	Add a fchdir action to the object referenced by 'file_actions'
  *		that will cause the current working directory to attempt to be changed
@@ -1774,7 +1855,7 @@ posix_spawn_file_actions_addchdir_np(
  *		EINVAL	The value specified by file_actions is invalid.
  */
 int
-posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *file_actions,
+posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *file_actions,
     int filedes)
 {
 	_posix_spawn_file_actions_t *psactsp;

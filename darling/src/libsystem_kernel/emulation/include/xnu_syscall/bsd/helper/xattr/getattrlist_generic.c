@@ -18,6 +18,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 
@@ -86,6 +87,8 @@
 #define ATTR_CMN_BKUPTIME 0x00002000
 #define ATTR_CMN_PARENTID 0x04000000
 #define ATTR_CMN_ADDEDTIME 0x10000000
+// DEVID, FSID, OBJID, OBJPERMANENTID, FILEID and PARENTID: what names an object to fsgetpath()
+#define ATTR_CMN_IDS (0x00000002 | 0x00000004 | ATTR_CMN_OBJID | 0x00000040 | 0x02000000 | ATTR_CMN_PARENTID)
 #define ATTR_CMN_DATA_PROTECT_FLAGS 0x40000000
 #define ATTR_DIR_ENTRYCOUNT 0x00000002
 
@@ -94,11 +97,15 @@
 // Linux FICLONE, ALLOCATE follows F_PREALLOCATE through fallocate(), and the
 // rename variants follow renameatx_np() through renameat2(). An individual
 // host filesystem can still reject an operation with ENOTSUP.
+#define VOL_CAP_FMT_PERSISTENTOBJECTIDS 0x00000001
+#define VOL_CAP_FMT_SYMBOLICLINKS       0x00000002
+#define VOL_CAP_FMT_HARDLINKS           0x00000004
 #define VOL_CAP_FMT_SPARSE_FILES        0x00000040
 #define VOL_CAP_FMT_CASE_SENSITIVE      0x00000100
 #define VOL_CAP_FMT_CASE_PRESERVING     0x00000200
 #define VOL_CAP_FMT_FAST_STATFS         0x00000400
 #define VOL_CAP_FMT_2TB_FILESIZE        0x00000800
+#define VOL_CAP_FMT_PATH_FROM_ID        0x00004000
 #define VOL_CAP_FMT_64BIT_OBJECT_IDS    0x00020000
 #define VOL_CAP_INT_ATTRLIST            0x00000002
 #define VOL_CAP_INT_ALLOCATE            0x00000040
@@ -110,16 +117,25 @@
 #define VOL_CAP_INT_RENAME_SWAP         0x00040000
 #define VOL_CAP_INT_RENAME_EXCL         0x00080000
 
+extern int strcmp(const char* a, const char* b);
+
 // Fills the eight words of struct vol_capabilities_attr: capabilities[4] and
 // valid[4]. Only bits we actually answer are marked valid.
-static void volume_capabilities(uint32_t caps[8])
+// PATH_FROM_ID: fsgetpath() and openbyid_np() find an object by its volume and object ID on every volume (fsgetpath.c,
+// with the limits described there), so every volume reports it, as APFS and HFS Plus volumes do on macOS.
+// Test: darling/tests/getattrlist-volume-path-from-id.c
+static void volume_capabilities(uint32_t caps[8], const char* fstype)
 {
 	uint32_t format = VOL_CAP_FMT_SPARSE_FILES | VOL_CAP_FMT_CASE_SENSITIVE |
 		VOL_CAP_FMT_CASE_PRESERVING | VOL_CAP_FMT_FAST_STATFS |
-		VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_64BIT_OBJECT_IDS;
+		VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_64BIT_OBJECT_IDS | VOL_CAP_FMT_PATH_FROM_ID;
 	uint32_t interfaces = VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_ADVLOCK |
 		VOL_CAP_INT_FLOCK | VOL_CAP_INT_USERACCESS | VOL_CAP_INT_EXTENDED_ATTR |
 		VOL_CAP_INT_CLONE | VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL;
+
+	// the object IDs (inode numbers), symbolic and hard links of an APFS or HFS+ volume
+	if (strcmp(fstype, "apfs") == 0 || strcmp(fstype, "hfs") == 0)
+		format |= VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_SYMBOLICLINKS | VOL_CAP_FMT_HARDLINKS;
 
 	caps[0] = format;
 	caps[1] = interfaces;
@@ -165,20 +181,7 @@ static void attribute_pack_support(uint32_t* attributes)
 	attributes[9] = attributes[4] & 0x00000040;
 }
 
-// Fixed Linux statx UAPI layout. Only the result mask and birth time are used;
-// retain the complete 256-byte buffer for the kernel's other result fields.
-LINUX_ABI_BEGIN
-struct attribute_linux_statx {
-	uint32_t mask;
-	unsigned char before_birth[76];
-	int64_t birth_seconds;
-	uint32_t birth_nanoseconds;
-	uint32_t birth_reserved;
-	unsigned char remainder[160];
-};
-LINUX_ABI_END
-_Static_assert(sizeof(struct attribute_linux_statx) == 256, "Linux statx size");
-_Static_assert(offsetof(struct attribute_linux_statx, birth_seconds) == 80, "Linux statx birth offset");
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/birthtime.h>
 
 #ifdef __LP64__
 #define ATTR_TIMESPEC_SIZE 16
@@ -208,7 +211,9 @@ static const struct attr_width dir_attr_widths[] = {
 
 // In packing order, which is the order getattrlist(2) describes them in, not always the order of the bits:
 // ATTR_VOL_SPACEUSED (0x00800000) comes right after ATTR_VOL_SPACEAVAIL (getattrlist(2) of macOS 26.7.3, and observed
-// there). Test: darling/tests/getattrlist-volume-sizes.c
+// there), and ATTR_VOL_FSTYPENAME, ATTR_VOL_FSSUBTYPE and ATTR_VOL_OWNER come after ATTR_VOL_ATTRIBUTES, while
+// ATTR_VOL_MOUNTEXTFLAGS, ATTR_VOL_QUOTA_SIZE and ATTR_VOL_RESERVED_SIZE come before it (observed on macOS 26.7.3).
+// Tests: darling/tests/getattrlist-volume-sizes.c, darling/tests/getattrlist-volume-order.c
 static const struct attr_width volume_attr_widths[] = {
 	{ 0x00000001, 4 }, { 0x00000002, 4 }, { 0x00000004, 8 },
 	{ 0x00000008, 8 }, { 0x00000010, 8 }, { 0x00800000, 8 }, { 0x00000020, 8 },
@@ -216,9 +221,9 @@ static const struct attr_width volume_attr_widths[] = {
 	{ 0x00000200, 4 }, { 0x00000400, 4 }, { 0x00000800, 4 },
 	{ 0x00001000, 8 }, { 0x00002000, 8 }, { 0x00004000, 4 },
 	{ 0x00008000, 8 }, { 0x00010000, 8 }, { ATTR_VOL_CAPABILITIES, 32 },
-	{ ATTR_VOL_UUID, 16 }, { ATTR_VOL_MOUNTEXTFLAGS, 4 }, { ATTR_VOL_FSTYPENAME, 8 }, { ATTR_VOL_FSSUBTYPE, 4 },
-	{ ATTR_VOL_OWNER, 4 }, { 0x10000000, 8 }, { 0x20000000, 8 },
-	{ ATTR_VOL_ATTRIBUTES, 40 }, { ATTR_VOL_INFO, 0 }, { 0, 0 },
+	{ ATTR_VOL_UUID, 16 }, { ATTR_VOL_MOUNTEXTFLAGS, 4 }, { 0x10000000, 8 }, { 0x20000000, 8 },
+	{ ATTR_VOL_ATTRIBUTES, 40 }, { ATTR_VOL_FSTYPENAME, 8 }, { ATTR_VOL_FSSUBTYPE, 4 }, { ATTR_VOL_OWNER, 4 },
+	{ ATTR_VOL_INFO, 0 }, { 0, 0 },
 };
 
 static const struct attr_width file_attr_widths[] = {
@@ -376,7 +381,7 @@ static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t s
 struct volume_attrs {
 	const char* name;               // ATTR_VOL_NAME, with the length including the NUL
 	__SIZE_TYPE__ nameLength;
-	const struct bsd_statfs64* fs;  // the attributes taken from statfs (see VOLUME_STATFS_ATTRS)
+	const struct bsd_statfs64* fs;  // the attributes taken from statfs (VOLUME_STATFS_ATTRS, and the capabilities of the file system)
 	uint64_t device;                // for ATTR_VOL_UUID
 };
 
@@ -452,7 +457,7 @@ static char* volume_pack(uint32_t packed, const struct volume_attrs* volume, cha
 				volume_pack_string(next, variable, volume->fs->f_mntfromname);
 				break;
 			case ATTR_VOL_CAPABILITIES:
-				volume_capabilities((uint32_t*)next);
+				volume_capabilities((uint32_t*)next, volume->fs->f_fstypename);
 				break;
 			case ATTR_VOL_UUID:
 				attribute_volume_uuid(volume->device, (unsigned char*)next);
@@ -644,7 +649,7 @@ int bulk)
 	uint32_t mountStatus = 0;
 	uint32_t availableDir = DIR_SUPPORTED_ALL;
 	uint32_t availableCommon = COMMON_SUPPORTED;
-	struct attribute_linux_statx birthStat = {0};
+	struct darling_birthtime birthStat = {0};
 	uint32_t userAccess = 0;
 	uint32_t bsdFlags = 0;
 	uint64_t parentId = 0;
@@ -684,6 +689,17 @@ int bulk)
 		rv = attribute_validate_request_for_kind(alist, options, S_ISDIR(fileStat.st_mode));
 		if (rv < 0)
 			return rv;
+	}
+
+	// the caller learns the object's IDs: remember where it is, for fsgetpath()
+	if (alist->commonattr & ATTR_CMN_IDS) {
+#if HAS_PATH
+		darling_id_paths_note(fileStat.st_dev, fileStat.st_ino, vc.path);
+#else
+		char hostPath[DARLING_ID_PATH_MAX];
+		if (attribute_host_fdpath(fd, hostPath, sizeof(hostPath)) >= 0)
+			darling_id_paths_note(fileStat.st_dev, fileStat.st_ino, hostPath);
+#endif
 	}
 
 	returnSupportedAttributes = (alist->commonattr & ATTR_CMN_RETURNED_ATTRS) != 0;
@@ -814,18 +830,12 @@ int bulk)
 	if (alist->commonattr & 0x00000200) {
 		// Creation time is not ctime. If statx or the backing filesystem cannot
 		// supply it, omit the returned bit (and retain only an invalid slot).
-#ifdef __NR_statx
 #if HAS_PATH
-		rv = LINUX_SYSCALL(__NR_statx, vc.dfd, vc.path,
-			(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0,
-			0x0800, &birthStat); // STATX_BTIME
+		if (!darling_birthtime_at(vc.dfd, vc.path,
+				(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0, &birthStat))
 #else
-		rv = LINUX_SYSCALL(__NR_statx, fd, "", 0x1000, 0x0800, &birthStat); // AT_EMPTY_PATH
+		if (!darling_birthtime_at(fd, "", 0x1000 /* AT_EMPTY_PATH */, &birthStat))
 #endif
-#else
-		rv = -ENOSYS;
-#endif
-		if (rv < 0 || !(birthStat.mask & 0x0800))
 			availableCommon &= ~0x00000200U;
 	}
 
@@ -862,7 +872,7 @@ int bulk)
 
 	// The volume attributes describe the volume that holds the object (the caller passes the volume root, but any
 	// object names its volume). Its mount is found by the host path of the object, as statfs does.
-	if (alist->volattr & (ATTR_VOL_NAME | VOLUME_STATFS_ATTRS)) {
+	if (alist->volattr & (ATTR_VOL_NAME | VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES)) {
 		char hostPath[4096];
 #if HAS_PATH
 		int pathfd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path,
@@ -879,7 +889,7 @@ int bulk)
 			rv = guest_mount_volume_name(hostPath, volumeName, sizeof(volumeName));
 		if (rv >= 0 && (alist->volattr & ATTR_VOL_NAME))
 			volume.nameLength = strlen(volumeName) + 1;
-		if (rv >= 0 && (alist->volattr & VOLUME_STATFS_ATTRS))
+		if (rv >= 0 && (alist->volattr & (VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES)))
 			rv = guest_mount_statfs(hostPath, &volumeFs);
 		if (rv < 0)
 			return rv;
@@ -967,8 +977,9 @@ int bulk)
 		} else if (width->bit == 0x00000002) {
 			*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
 		} else if (width->bit == 0x00000004) {
-			((uint32_t*)next)[0] = (uint32_t)fileStat.st_dev;
-			((uint32_t*)next)[1] = (uint32_t)(fileStat.st_dev >> 32);
+			unsigned long long fsid = guest_mount_fsid(fileStat.st_dev);
+			((uint32_t*)next)[0] = (uint32_t)fsid;
+			((uint32_t*)next)[1] = (uint32_t)(fsid >> 32);
 		} else if (width->bit == 0x00000008) {
 			if (!alist->volattr)
 				*((uint32_t*)next) = linux_mode_to_vtype(fileStat.st_mode);
@@ -981,7 +992,7 @@ int bulk)
 			*((uint32_t*)next) = VT_HFS;
 		} else if (width->bit == 0x00000200) {
 			if (availableCommon & 0x00000200)
-				pack_time(next, birthStat.birth_seconds, birthStat.birth_nanoseconds);
+				pack_time(next, birthStat.seconds, birthStat.nanoseconds);
 		} else if (width->bit == 0x00000800) {
 			pack_time(next, fileStat.st_ctime, fileStat.st_ctime_nsec);
 		} else if (width->bit == 0x00000400) {
@@ -1010,9 +1021,9 @@ int bulk)
 				continue;
 			}
 		} else if (width->bit == 0x00008000) {
-			*((uint32_t*)next) = fileStat.st_uid;
+			*((uint32_t*)next) = stat_uid_linux_to_bsd(fileStat.st_uid);
 		} else if (width->bit == 0x00010000) {
-			*((uint32_t*)next) = fileStat.st_gid;
+			*((uint32_t*)next) = stat_gid_linux_to_bsd(fileStat.st_gid);
 		} else if (width->bit == 0x00020000) {
 			*((uint32_t*)next) = fileStat.st_mode;
 		} else if (width->bit == 0x00040000) {

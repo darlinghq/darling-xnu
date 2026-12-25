@@ -21,8 +21,9 @@
 //
 // Besides the guest's descriptors, a Darling process holds descriptors that
 // belong to Darling itself: each thread's darlingserver RPC socket, which
-// mldr places just below the Linux soft limit the process started with (see
-// mldr's socket_bitmap). Linux refuses to create a descriptor at or above its
+// mldr places just below the Linux soft limit (see mldr's socket_bitmap).
+// mldr raises that limit when a process starts, so that the sockets sit
+// above the guest's own descriptors. Linux refuses to create a descriptor at or above its
 // soft limit, and nothing can move one there either, so once the Linux limit
 // is lowered, threads created afterwards (and the child of a fork) can't get
 // a socket. A Darwin kernel doesn't count its own resources against the
@@ -33,8 +34,11 @@
 // getdtablesize report them, and the calls that create descriptors enforce the
 // soft limit with Darwin's errors (EMFILE, or EBADF/EINVAL for dup2/F_DUPFD
 // targets). execve passes the values on to mldr, which hands them back to the
-// new image (elfcalls inherited_nofile_limit). Until the guest sets a limit,
-// the Linux limit applies as before and is reported capped at OPEN_MAX.
+// new image (elfcalls inherited_nofile_limit). The first Darling process of
+// a tree gets the Linux limit it was started with from mldr the same way, so
+// that the raised Linux limit is not what the guest sees. Only without such
+// values (an mldr that does not pass them) does the Linux limit apply,
+// reported capped at OPEN_MAX.
 
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 

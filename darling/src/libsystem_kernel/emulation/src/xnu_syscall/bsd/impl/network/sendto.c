@@ -10,6 +10,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 
@@ -48,6 +49,9 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 	}
 
 	linux_flags = msgflags_bsd_to_linux(flags);
+	bool local_datagram = socket_is_local_datagram(fd);
+	if (local_datagram)
+		linux_flags |= LINUX_MSG_DONTWAIT;
 	if (nosigpipe_get(fd))
 		linux_flags |= LINUX_MSG_NOSIGNAL;
 
@@ -59,8 +63,12 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 #endif
 	sockaddr_fixup_release(dir_fd);
 
-	if (ret < 0)
+	if (ret < 0) {
 		ret = errno_linux_to_bsd(ret);
+		if (local_datagram && ret == -EAGAIN)
+			ret = -ENOBUFS;
+	} else
+		route_socket_written(fd);
 
 	return ret;
 }

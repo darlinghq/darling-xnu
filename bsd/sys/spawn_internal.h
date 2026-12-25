@@ -239,6 +239,8 @@ typedef struct _posix_spawnattr {
 
 	cpu_subtype_t      psa_subcpuprefs[NBINPREFS];   /* subcpu affinity prefs*/
 	uint32_t        psa_options;             /* More options to be passed to posix_spawn */
+	int             psa_dataless_iopolicy;   /* materialize dataless iopolicy parameter */
+	uint16_t        psa_sec_flags;           /* flags for task_sec */
 	/*
 	 * NOTE: Extensions array pointers must stay at the end so that
 	 * everything above this point stays the same size on different bitnesses
@@ -251,6 +253,25 @@ typedef struct _posix_spawnattr {
 	struct _posix_spawn_posix_cred_info *psa_posix_cred_info; /* posix creds: uid/gid/groups */
 	char                                *psa_subsystem_root_path; /* pass given path in apple strings */
 } *_posix_spawnattr_t;
+
+/*
+ * Task Sec flags, psa_sec_flags
+ */
+__options_decl(posix_spawn_secflag_options, uint16_t, {
+	POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE                 = 0x01,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_DISABLE                = 0x02,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_NEVER_CHECK_ENABLE     = 0x04,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_NEVER_CHECK_DISABLE    = 0x08,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_VM_POLICY_BYPASS       = 0x10,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_VM_POLICY_ENFORCE      = 0x20,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_CHECK_BYPASS           = 0x40,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_CHECK_ENFORCE          = 0x80,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_DISABLE_INHERIT        = 0x100,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE_INHERIT         = 0x200,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_REQUIRE_ENABLE         = 0x400,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_ENABLE_PURE_DATA       = 0x800,
+	POSIX_SPAWN_SECFLAG_EXPLICIT_PREFLIGHT              = 0x1000,
+});
 
 /*
  * Jetsam flags  eg: psa_jetsam_flags
@@ -344,6 +365,7 @@ typedef struct _posix_spawnattr {
 __options_decl(posix_spawn_options, uint32_t, {
 	PSA_OPTION_NONE                         = 0,
 	PSA_OPTION_PLUGIN_HOST_DISABLE_A_KEYS   = 0x1,
+	PSA_OPTION_DATALESS_IOPOLICY            = 0x4,
 });
 
 /*

@@ -8,12 +8,12 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/fd_confined.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/select/select.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
-#include <_libkernel_init.h>
-
-extern _libkernel_functions_t _libkernel_functions;
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 
 long sys_close(int fd)
 {
@@ -32,24 +32,22 @@ long sys_close_nocancel(int fd)
 		return 0;
 	}
 
-	if (_libkernel_functions && _libkernel_functions->kqueue_close) {
-		if (_libkernel_functions->kqueue_close(fd)) {
-			// this FD belongs to libkqueue and it will take care of closing it
-			return 0;
-		}
-	}
+	// Drop libkqueue's registrations for this number before releasing it: once it is
+	// released, another thread can get the same number and register it with a kqueue.
+	// A kqueue can be watched too, so this comes before kqueue_close().
+	kqueue_closed_fd(fd);
+
+	if (kqueue_close(fd))
+		return 0;
 
 	// Forget BPF device state first, so that a descriptor number reused by
 	// another thread right after the close is not taken for the device.
 	bpf_device_close(fd);
 	nosigpipe_close(fd);
+	route_socket_close(fd);
+	fd_confined_close(fd);
 	select_fd_closed(fd);
 	sockopt_extra_closed(fd);
-
-	// Drop libkqueue's registrations for this number before releasing it: once it is
-	// released, another thread can get the same number and register it with a kqueue.
-	if (_libkernel_functions && _libkernel_functions->kqueue_closed_fd)
-		_libkernel_functions->kqueue_closed_fd(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
@@ -63,6 +61,8 @@ long close_internal(int fd)
 	int ret;
 
 	nosigpipe_close(fd);
+	route_socket_close(fd);
+	fd_confined_close(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)

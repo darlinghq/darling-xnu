@@ -98,10 +98,43 @@ static int guest_mount_kind(const char* mnton, char* fstype, size_t fstype_size)
 	return 1;
 }
 
+// The name macOS has for a kind of file system. Programs look at f_fstypename to tell the startup volume (apfs, or hfs
+// before macOS 10.13) from a network or foreign one; a Linux name means nothing to them. The Linux disk file systems
+// that can carry a Unix tree are named apfs, the others after their macOS counterpart. A type without one keeps its
+// Linux name, except for the root volume, which is apfs as a Mac's startup volume is (observed on macOS 10.14.4 and
+// 26.7.3). The type that the Linux statfs returns in f_type is not changed.
+static void guest_mount_macos_kind(char* fstype, size_t fstype_size, int is_root)
+{
+	static const struct
+	{
+		const char* linux_name; // as much of it as f_fstypename holds
+		const char* macos_name;
+	} kinds[] = {
+		{ "ext2", "apfs" }, { "ext3", "apfs" }, { "ext4", "apfs" }, { "btrfs", "apfs" }, { "xfs", "apfs" },
+		{ "f2fs", "apfs" }, { "bcachefs", "apfs" }, { "zfs", "apfs" }, { "jfs", "apfs" }, { "reiserfs", "apfs" },
+		{ "overlay", "apfs" }, { "fuse.fuse-overl", "apfs" },
+		{ "vfat", "msdos" }, { "ntfs3", "ntfs" }, { "hfsplus", "hfs" }, { "iso9660", "cd9660" },
+		{ "nfs4", "nfs" }, { "cifs", "smbfs" }, { "smb3", "smbfs" }, { "devtmpfs", "devfs" },
+	};
+
+	for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+	{
+		if (strcmp(fstype, kinds[i].linux_name) == 0)
+		{
+			strlcpy(fstype, kinds[i].macos_name, fstype_size);
+			return;
+		}
+	}
+	// a network file system stays what it is, also as the root
+	if (is_root && strcmp(fstype, "nfs") != 0 && strcmp(fstype, "exfat") != 0 && strcmp(fstype, "ntfs") != 0
+		&& strcmp(fstype, "msdos") != 0 && strcmp(fstype, "9p") != 0 && strcmp(fstype, "ceph") != 0)
+		strlcpy(fstype, "apfs", fstype_size);
+}
+
 // The mount flags macOS gives a volume and Linux has no counterpart for:
 // - MNT_LOCAL for every volume that is not a network file system;
 // - MNT_ROOTFS for the root volume;
-// - MNT_DONTBROWSE for a volume the user is not meant to see, i.e. one that is neither "/" nor in /Volumes;
+// - MNT_DONTBROWSE for volumes outside /Volumes and FUSE images with the no-browse marker;
 // - MNT_REMOVABLE for a disk image, which is a volume whose kind comes from its marker (as in diskarbitrationd).
 static unsigned int guest_mount_flags(const struct guest_root* root, const char* mnton, const char* guest_name,
 	const char* linux_fstype, int has_kind)
@@ -127,7 +160,10 @@ static unsigned int guest_mount_flags(const struct guest_root* root, const char*
 			if (*p == '/')
 				in_volumes = 0;
 		}
-		if (!in_volumes)
+		char no_browse = 0;
+		if (in_volumes && has_kind)
+			LINUX_SYSCALL(__NR_lgetxattr, mnton, "darling.volume.nobrowse", &no_browse, sizeof(no_browse));
+		if (!in_volumes || no_browse)
 			flags |= BSD_MNT_DONTBROWSE;
 	}
 	if (has_kind)
@@ -198,7 +234,15 @@ static void guest_mount_set_subtype(struct bsd_statfs64* buf)
 	buf->f_fssubtype = strcmp(buf->f_fstypename, "apfs") == 0 ? 1 : 0;
 }
 
-static void guest_mount_set_fsid(const char* host_path, struct bsd_statfs64* buf)
+unsigned long long guest_mount_fsid(unsigned long long linux_dev)
+{
+	// Darling has no XNU file system type numbers (val[1] on macOS), so val[1] is 0; the pair only has to agree
+	// across stat, statfs and getattrlist.
+	return (unsigned int) linux_dev;
+}
+
+// the f_fsid of the object at `host_path`, from its own st_dev
+static long guest_mount_path_fsid(const char* host_path, unsigned long long* fsid)
 {
 	struct linux_stat lstat;
 	int ret;
@@ -208,11 +252,13 @@ static void guest_mount_set_fsid(const char* host_path, struct bsd_statfs64* buf
 #else
 	ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, host_path, &lstat, 0);
 #endif
-	if (ret == 0)
-		buf->f_fsid = (buf->f_fsid & 0xffffffff00000000ULL) | (unsigned int) lstat.st_dev; // val[0] is the low half
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	*fsid = guest_mount_fsid(lstat.st_dev);
+	return 0;
 }
 
-long guest_mount_describe(const char* host_path, struct bsd_statfs64* buf)
+long guest_mount_describe(const char* host_path, unsigned long long fsid, struct bsd_statfs64* buf)
 {
 	struct guest_root root;
 	char mnton[1024];
@@ -238,28 +284,34 @@ long guest_mount_describe(const char* host_path, struct bsd_statfs64* buf)
 			buf->f_owner = guest_mount_owner(fstype, options);
 		guest_mount_name(&root, mnton, buf->f_mntonname, sizeof(buf->f_mntonname), &listed);
 		strlcpy(fstype, buf->f_fstypename, sizeof(fstype));
-		buf->f_flags |= guest_mount_flags(&root, mnton, buf->f_mntonname, fstype,
-			guest_mount_kind(mnton, buf->f_fstypename, sizeof(buf->f_fstypename)));
+		int has_kind = guest_mount_kind(mnton, buf->f_fstypename, sizeof(buf->f_fstypename));
+		buf->f_flags |= guest_mount_flags(&root, mnton, buf->f_mntonname, fstype, has_kind);
+		if (!has_kind)
+			guest_mount_macos_kind(buf->f_fstypename, sizeof(buf->f_fstypename), strcmp(mnton, root.volume) == 0);
 		guest_mount_set_subtype(buf);
-		guest_mount_set_fsid(mnton, buf);
 	}
 	else
 	{
 		buf->f_mntonname[0] = 0;
-		guest_mount_set_fsid(host_path, buf);
 	}
+	buf->f_fsid = fsid;
 	return 0;
 }
 
 long guest_mount_statfs(const char* host_path, struct bsd_statfs64* buf)
 {
 	struct linux_statfs64 lbuf;
+	unsigned long long fsid;
 	long ret = linux_statfs_path(host_path, &lbuf);
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 	statfs_linux_to_bsd64(&lbuf, buf);
-	return guest_mount_describe(host_path, buf);
+	// the queried object's own st_dev: on a btrfs subvolume or an overlay it differs from the mount point's
+	ret = guest_mount_path_fsid(host_path, &fsid);
+	if (ret < 0)
+		return ret;
+	return guest_mount_describe(host_path, fsid, buf);
 }
 
 struct list_state
@@ -277,6 +329,7 @@ static long list_visit(void* context, const char* mnton, const char* fstype, con
 {
 	struct list_state* state = context;
 	struct linux_statfs64 lbuf;
+	unsigned long long fsid;
 	char name[1024];
 	int listed;
 	int is_root = strcmp(mnton, state->root->volume) == 0;
@@ -288,8 +341,9 @@ static long list_visit(void* context, const char* mnton, const char* fstype, con
 	if (!listed)
 		return 0;
 
-	// every mount is queried, with or without a buffer, so that the count and the list agree
-	if (linux_statfs_path(mnton, &lbuf) < 0)
+	// every mount is queried, with or without a buffer, so that the count and the list agree; one that can't be
+	// is left out
+	if (linux_statfs_path(mnton, &lbuf) < 0 || guest_mount_path_fsid(mnton, &fsid) < 0)
 		return 0;
 
 	if (state->buf != NULL)
@@ -303,12 +357,14 @@ static long list_visit(void* context, const char* mnton, const char* fstype, con
 		statfs_linux_to_bsd64(&lbuf, entry);
 		strlcpy(entry->f_mntonname, name, sizeof(entry->f_mntonname));
 		strlcpy(entry->f_fstypename, fstype, sizeof(entry->f_fstypename));
-		entry->f_flags |= guest_mount_flags(state->root, mnton, name, fstype,
-			guest_mount_kind(mnton, entry->f_fstypename, sizeof(entry->f_fstypename)));
+		int has_kind = guest_mount_kind(mnton, entry->f_fstypename, sizeof(entry->f_fstypename));
+		entry->f_flags |= guest_mount_flags(state->root, mnton, name, fstype, has_kind);
+		if (!has_kind)
+			guest_mount_macos_kind(entry->f_fstypename, sizeof(entry->f_fstypename), is_root);
 		strlcpy(entry->f_mntfromname, mntfrom, sizeof(entry->f_mntfromname));
 		entry->f_owner = guest_mount_owner(fstype, options);
 		guest_mount_set_subtype(entry);
-		guest_mount_set_fsid(mnton, entry);
+		entry->f_fsid = fsid;
 		if (state->legacy)
 			statfs_bsd64_to_bsd(&wide, &((struct bsd_statfs*) state->buf)[state->count]);
 	}

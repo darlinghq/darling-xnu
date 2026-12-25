@@ -7,9 +7,11 @@
 #include <mach/vm_page_size.h>
 #include <darling/emulation/conversion/mman/duct_mman.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darlingserver/rpc.h>
 
 /* maximum protection, as XNU keeps it per map entry.
  *
@@ -68,17 +70,16 @@ static struct dc_maxprot_table* dc_maxprot_table(void)
 }
 #else
 #include <_libkernel_init.h>
-extern _libkernel_functions_t _libkernel_functions;
 static struct dc_maxprot_table* dc_maxprot_shared;
 static int dc_maxprot_looked_up;
 static struct dc_maxprot_table* dc_maxprot_table(void)
 {
 	if (__atomic_load_n(&dc_maxprot_looked_up, __ATOMIC_ACQUIRE))
 		return dc_maxprot_shared && dc_maxprot_shared->enabled ? dc_maxprot_shared : NULL;
-	if (_libkernel_functions == NULL || _libkernel_functions->dyld_func_lookup == NULL)
+	if (_darling_libkernel_functions == NULL || _darling_libkernel_functions->dyld_func_lookup == NULL)
 		return NULL; /* too early: try again on the next call */
 	void* (*get)(void) = NULL;
-	_libkernel_functions->dyld_func_lookup("__dyld_get_maxprot_table", (void**)&get);
+	_darling_libkernel_functions->dyld_func_lookup("__dyld_get_maxprot_table", (void**)&get);
 	dc_maxprot_shared = get ? (struct dc_maxprot_table*) get() : NULL;
 	__atomic_store_n(&dc_maxprot_looked_up, 1, __ATOMIC_RELEASE);
 	return dc_maxprot_shared && dc_maxprot_shared->enabled ? dc_maxprot_shared : NULL;
@@ -279,6 +280,19 @@ int __darling_maxprot_save(unsigned long addr, unsigned long len, struct dc_maxp
 	return n;
 }
 
+int __darling_shared_memory_possible = 0;
+
+// Tells darlingserver that [addr, addr + len) no longer maps what it had recorded as shared there. A process that never
+// mapped such memory has no records, and most processes never do; they unmap pages all the time, so the call is skipped.
+static void forget_shared_memory(void* addr, unsigned long len)
+{
+	unsigned long page_mask = dc_page_size() - 1;
+
+	if (!__atomic_load_n(&__darling_shared_memory_possible, __ATOMIC_ACQUIRE) || len > ~0ul - page_mask)
+		return;
+	dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr, (len + page_mask) & ~page_mask);
+}
+
 /* Re-record saved caps (after __darling_maxprot_save + a failed change). */
 void __darling_maxprot_load(const struct dc_maxprot_save* in, int count)
 {
@@ -444,13 +458,45 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 {
 	int linux_prot;
 	int linux_flags = 0;
+	int shared_anonymous_fd = -1;
+	unsigned long shared_anonymous_size = 0;
 	void* ret;
 
 	linux_prot = prot_bsd_to_linux(prot);
 
+	if ((flags & (MAP_ANON | MAP_SHARED)) == (MAP_ANON | MAP_SHARED)) {
+		unsigned long page_mask = dc_page_size() - 1;
+		long truncated;
+
+		if (len > ~0ul - page_mask)
+			return (void*)(long)-EINVAL;
+		shared_anonymous_size = (len + page_mask) & ~page_mask;
+
+		shared_anonymous_fd = LINUX_SYSCALL(__NR_memfd_create,
+			"darling-shared-anonymous", LINUX_MFD_CLOEXEC);
+		if (shared_anonymous_fd < 0) {
+			return (void*)(long)errno_linux_to_bsd(shared_anonymous_fd);
+		}
+#ifdef __NR_ftruncate64
+		truncated = LINUX_SYSCALL(__NR_ftruncate64, shared_anonymous_fd,
+			LL_ARG(shared_anonymous_size));
+#else
+		truncated = LINUX_SYSCALL(__NR_ftruncate, shared_anonymous_fd,
+			LL_ARG(shared_anonymous_size));
+#endif
+		if (truncated < 0) {
+			LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
+			return (void*)(long)errno_linux_to_bsd(truncated);
+		}
+		fd = shared_anonymous_fd;
+		// MAP_ANON ignores the caller's file offset. The memfd used to implement
+		// it must therefore always be mapped from its beginning.
+		pos = 0;
+	}
+
 	// if (flags & MAP_32BIT)
 	// 	linux_flags |= LINUX_MAP_32BIT;
-	if (flags & MAP_ANON)
+	if ((flags & MAP_ANON) && shared_anonymous_fd < 0)
 		linux_flags |= LINUX_MAP_ANONYMOUS;
 	if (flags & MAP_FIXED)
 		linux_flags |= LINUX_MAP_FIXED;
@@ -493,10 +539,28 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 	}
 #endif
 
-	if ((unsigned long)ret > (unsigned long) -4096)
+	if ((unsigned long)ret > (unsigned long) -4096) {
+		if (shared_anonymous_fd >= 0)
+			LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
 		ret = (void*)(long) errno_linux_to_bsd((int) ret);
-	else
+	} else if (shared_anonymous_fd >= 0) {
+		if (flags & MAP_FIXED)
+			forget_shared_memory(ret, shared_anonymous_size);
+		__darling_note_shared_memory();
+		int registered = dserver_rpc_register_shared_memory(shared_anonymous_fd,
+			(uint64_t)(uintptr_t)ret, shared_anonymous_size);
+		LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
+		if (registered < 0) {
+			LINUX_SYSCALL(__NR_munmap, ret, len);
+			ret = (void*)(long)errno_linux_to_bsd(registered);
+		} else {
+			__darling_maxprot_forget((unsigned long) ret, len);
+		}
+	} else {
+		if (flags & MAP_FIXED)
+			forget_shared_memory(ret, len);
 		__darling_maxprot_forget((unsigned long) ret, len); /* a new mapping has the full maximum */
+	}
 
 	return ret;
 }
@@ -508,8 +572,10 @@ long sys_munmap(void* addr, unsigned long len)
 	ret = LINUX_SYSCALL2(__NR_munmap, addr, len);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else
+	else {
+		forget_shared_memory(addr, len);
 		__darling_maxprot_forget((unsigned long) addr, len);
+	}
 
 	return ret;
 }
@@ -534,7 +600,24 @@ long sys_mprotect(void* addr, unsigned long len, int prot)
 
 long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
 {
+	unsigned long start = (unsigned long) addr;
+	unsigned long end = start + len;
 	int ret;
+
+	// QUIRK: any address is accepted. The result covers the pages from the
+	// one holding addr to the one holding the last byte of the range, one vec
+	// entry per page, and a zero length succeeds without writing to vec;
+	// Linux fails an address that is not page aligned with EINVAL. The man
+	// page does not say either way. Evidence: black-box observation on
+	// macOS 26.7.3, x86_64 and arm64 (tier 2).
+	// Test: tests/src/mincore_unaligned.c (darling repository)
+	if (len == 0)
+		return 0;
+	if (end > start)
+	{
+		addr = (void*) (start & ~4095UL);
+		len = end - (unsigned long) addr;
+	}
 
 	ret = LINUX_SYSCALL3(__NR_mincore, addr, len, vec);
 	if (ret < 0)
@@ -612,6 +695,7 @@ int __darling_mseal_range(void* addr, unsigned long len, int prot)
 		ret = errno_linux_to_bsd(ret);
 		goto fail;
 	}
+	forget_shared_memory(addr, len);
 
 	ret = LINUX_SYSCALL(__NR_mseal, addr, len, 0);
 	if (ret < 0)

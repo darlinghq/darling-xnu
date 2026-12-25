@@ -54,6 +54,13 @@ VISIBLE
 int __darling_iosurface_lookup(uint32_t surface_id, int* memory);
 
 /**
+ * Opens an independent file description for the shared memory held by @p memory. Fileports
+ * duplicate a file description, while IOSurface needs independent ones for file locking.
+ */
+VISIBLE
+int __darling_iosurface_reopen_memory(int memory, int* reopened);
+
+/**
  * Offers @p buffer, described by @p info, as the surface's GPU buffer, and stores the buffer the
  * surface keeps (the first one offered) in @p published and its description in @p info.
  */
@@ -79,6 +86,14 @@ int __darling_iosurface_set_usage(uint32_t surface_id, uint32_t usage);
  */
 VISIBLE
 int __darling_iosurface_get_state(uint32_t surface_id, uint32_t* holders, uint32_t* memory_users, uint32_t* flags);
+
+/** Exports a Mach send right with a use hold on the matching registered backing. */
+VISIBLE
+int __darling_iosurface_create_mach_port(uint32_t surface_id, int memory, uint32_t* port_name);
+
+/** The number of live export ports for a surface the calling process holds. */
+VISIBLE
+int __darling_iosurface_port_use_count(uint32_t surface_id, uint32_t* count);
 
 CPP_EXTERN_END
 

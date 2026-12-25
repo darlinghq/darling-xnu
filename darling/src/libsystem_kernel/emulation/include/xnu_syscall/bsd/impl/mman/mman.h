@@ -24,4 +24,15 @@ int __darling_maxprot_lower(unsigned long addr, unsigned long len, int new_max);
 void __darling_maxprot_clamp_current(unsigned long addr, unsigned long len, int max);
 void __darling_maxprot_after_fork(void);
 
+/* Whether darlingserver may know of shared memory in this process: set before
+ * the process maps memory that the server can record as shared (a shared
+ * anonymous mapping, or a shared file mapping made for the server). Until then
+ * unmapping has nothing to tell the server. Inherited across fork. */
+extern int __darling_shared_memory_possible;
+
+static inline void __darling_note_shared_memory(void)
+{
+	__atomic_store_n(&__darling_shared_memory_possible, 1, __ATOMIC_RELEASE);
+}
+
 #endif // LINUX_MMAN_H
