@@ -105,6 +105,9 @@ int main(void)
 		errno = 0;
 		CHECK(syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &sys) == -1 && errno == EPERM, "[control] the clock_gettime system call is now refused");
 		CHECK(__darling_vdso_clock_gettime(CLOCK_MONOTONIC, &vdso) == 0, "the vDSO read still works with the system call refused (it makes none)");
+		// kern.boottime (sysctl_kern.c) compares these two on every query, so on every CLOCK_MONOTONIC read of libc
+		CHECK(__darling_vdso_clock_gettime(CLOCK_BOOTTIME, &vdso) == 0 && __darling_vdso_clock_gettime(CLOCK_REALTIME, &vdso) == 0,
+			"so do the reads of CLOCK_BOOTTIME and CLOCK_REALTIME");
 	}
 
 	printf("%s\n", fails ? "FAILED" : "all checks passed");

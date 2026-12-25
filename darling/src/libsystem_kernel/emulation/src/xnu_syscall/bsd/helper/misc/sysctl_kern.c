@@ -9,6 +9,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
 #include <darling/emulation/linux_premigration/ext/sysinfo.h>
 #include <darling/emulation/linux_premigration/ext/syslog.h>
+#include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 #include <darling/emulation/linux_premigration/ext/sys/utsname.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/common/base.h>
@@ -232,6 +233,13 @@ static int read_proc_boottime(unsigned long* seconds)
 	return *seconds ? 0 : -EIO;
 }
 
+// Reads a Linux clock from the vDSO, or with the system call where there is none.
+static bool read_linux_clock(int clock, struct timespec* time)
+{
+	return __darling_vdso_clock_gettime(clock, time) == 0
+		|| LINUX_SYSCALL(__NR_clock_gettime, clock, time) >= 0;
+}
+
 // Linux derives btime from the offset between CLOCK_REALTIME and
 // CLOCK_BOOTTIME, which only moves when the wall clock is set. Libc reads
 // kern.boottime twice for every CLOCK_MONOTONIC query, so keep the last
@@ -243,9 +251,7 @@ static bool boottime_cache_valid(unsigned long seconds)
 
 	if (seconds == 0)
 		return false;
-	if (LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_BOOTTIME, &boot) < 0)
-		return false;
-	if (LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_REALTIME, &real) < 0)
+	if (!read_linux_clock(LINUX_CLOCK_BOOTTIME, &boot) || !read_linux_clock(LINUX_CLOCK_REALTIME, &real))
 		return false;
 
 	long long offset_ns = (long long)(real.tv_sec - boot.tv_sec) * 1000000000LL
