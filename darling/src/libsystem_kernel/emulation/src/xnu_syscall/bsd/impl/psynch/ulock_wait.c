@@ -197,6 +197,10 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 		op == XNU_UL_COMPARE_AND_WAIT_SHARED || op == XNU_UL_UNFAIR_LOCK64_SHARED ||
 		op == XNU_UL_COMPARE_AND_WAIT64 || op == XNU_UL_COMPARE_AND_WAIT64_SHARED)
 	{
+		uintptr_t align_mask = xnu_ulock_op_is_64bit(op) ? 7 : 3;
+		if (addr == NULL || ((uintptr_t) addr & align_mask) != 0)
+			return -EINVAL;
+
 		struct timespec* timeout = (timeout_ns != 0) ? &ts : NULL;
 		// operations on memory shared between processes must use the shared futex key
 		uint32_t futex_flags = xnu_ulock_op_is_shared(op) ? 0 : FUTEX_PRIVATE_FLAG;
