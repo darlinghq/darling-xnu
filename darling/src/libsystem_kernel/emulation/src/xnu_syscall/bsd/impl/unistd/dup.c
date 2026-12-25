@@ -5,6 +5,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/fd_confined.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 
@@ -26,6 +27,7 @@ long sys_dup(int fd)
 			bpf_device_dup(fd, ret);
 			nosigpipe_dup(fd, ret);
 			route_socket_dup(fd, ret);
+			fd_confined_dup(fd, ret);
 		}
 	}
 
