@@ -422,6 +422,7 @@ static int prot_bsd_to_linux(int prot)
 /* XNU osfmk/mach/arm/vm_param.h: macOS MACH_VM_MAX_ADDRESS_RAW. */
 #define DARWIN_ARM64_MMAP_LIMIT 0x00007ffffe000000ULL
 #define LOW_VA_GRANULE 0x1000000ULL
+#define LOW_VA_START 0x500000000ULL
 /* XNU runs no arm64 program that leaves memory below this usable (bsd/kern/mach_loader.c).
  * Swift relies on it: it takes a smaller pointer for an enum case (SwiftShims/System.h). */
 #define DARWIN_ARM64_MMAP_MIN 0x100000000ULL
@@ -429,15 +430,24 @@ static int prot_bsd_to_linux(int prot)
 static void* mmap_low(unsigned long len, int prot, int flags, int fd, long pos)
 {
 	/* Share the old Mach ANYWHERE fallback policy with direct BSD mappings. */
-	static uintptr_t next_low_vm_addr = 0x500000000ULL;
+	static uintptr_t next_low_vm_addr = LOW_VA_START;
 	uintptr_t span;
+	int wrapped = 0;
 	if (len > DARWIN_ARM64_MMAP_LIMIT - (LOW_VA_GRANULE - 1))
 		return (void*)-LINUX_ENOMEM;
 	span = (len + LOW_VA_GRANULE - 1) & ~(LOW_VA_GRANULE - 1);
 	for (;;) {
 		uintptr_t candidate = __atomic_load_n(&next_low_vm_addr, __ATOMIC_RELAXED);
-		if (candidate >= DARWIN_ARM64_MMAP_LIMIT || span > DARWIN_ARM64_MMAP_LIMIT - candidate)
-			return (void*)-LINUX_ENOMEM;
+		if (candidate >= DARWIN_ARM64_MMAP_LIMIT || span > DARWIN_ARM64_MMAP_LIMIT - candidate) {
+			if (wrapped)
+				return (void*)-LINUX_ENOMEM;
+			/* Start over once, for ranges that were unmapped since.
+			 * Test: darling/tests/mmap-range-reuse.c */
+			wrapped = 1;
+			__atomic_compare_exchange_n(&next_low_vm_addr, &candidate, LOW_VA_START,
+					0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+			continue;
+		}
 		if (!__atomic_compare_exchange_n(&next_low_vm_addr, &candidate, candidate + span,
 				0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
 			continue;
