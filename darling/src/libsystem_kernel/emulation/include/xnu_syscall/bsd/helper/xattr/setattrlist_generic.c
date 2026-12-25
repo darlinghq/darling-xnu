@@ -8,6 +8,9 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/xattr/xattr_utils.h>
 
 extern char *strcpy(char *dest, const char *src);
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
@@ -19,6 +22,7 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 #define ATTR_CMN_MODTIME 0x400
 #define ATTR_CMN_CHGTIME 0x800
 #define ATTR_CMN_ACCTIME 0x1000
+#define ATTR_CMN_FNDRINFO 0x4000
 #define ATTR_CMN_OWNERID 0x8000
 #define ATTR_CMN_GRPID 0x10000
 #define ATTR_CMN_ACCESSMASK 0x20000
@@ -37,9 +41,13 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 // The creation time is accepted and not kept, as XNU does on a file system that cannot store one: its vnode_setattr()
 // leaves an attribute the file system does not support unset and still succeeds (only the extended security items
 // have a fallback). Linux cannot set a file's birth time, so stat and getattrlist keep reporting the one it has.
-// The other attributes macOS can set (change time, backup time, Finder info) are not applied.
-#define COMMON_SUPPORTED (ATTR_CMN_CRTIME|ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_OWNERID|ATTR_CMN_GRPID|ATTR_CMN_ACCESSMASK|\
-	ATTR_CMN_FLAGS|ATTR_CMN_EXTENDED_SECURITY|ATTR_CMN_UUID|ATTR_CMN_GRPUUID|ATTR_CMN_DATA_PROTECT_FLAGS)
+// The Finder info (32 bytes) is kept as the com.apple.FinderInfo extended attribute, where getattrlist and getxattr
+// read it; all-zero Finder info removes the attribute, as on macOS 26.7.3 (see setattrlist-finder-info.c).
+// The other attributes macOS can set (change time, backup time) are not applied.
+#define COMMON_SUPPORTED (ATTR_CMN_CRTIME|ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_FNDRINFO|ATTR_CMN_OWNERID|\
+	ATTR_CMN_GRPID|ATTR_CMN_ACCESSMASK|ATTR_CMN_FLAGS|ATTR_CMN_EXTENDED_SECURITY|ATTR_CMN_UUID|ATTR_CMN_GRPUUID|\
+	ATTR_CMN_DATA_PROTECT_FLAGS)
+#define FINDER_INFO_SIZE 32
 #define VOLUME_SUPPORTED 0
 #define DIR_SUPPORTED 0
 #define FILE_SUPPORTED 0
@@ -167,6 +175,8 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			value += sizeof(struct timespec);
 		if (alist->commonattr & ATTR_CMN_ACCTIME)
 			value += sizeof(struct timespec);
+		if (alist->commonattr & ATTR_CMN_FNDRINFO)
+			value += FINDER_INFO_SIZE;
 		if (alist->commonattr & ATTR_CMN_OWNERID)
 			value += 4;
 		if (alist->commonattr & ATTR_CMN_GRPID)
@@ -252,6 +262,37 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 		if (rv < 0)
 			return errno_linux_to_bsd(rv);
 		next += sizeof(struct timespec);
+	}
+	if (alist->commonattr & ATTR_CMN_FNDRINFO)
+	{
+		struct xattr_target target;
+#if HAS_PATH
+		target.fd = -1;
+		target.dfd = LINUX_AT_FDCWD;
+		target.path = vc.path;
+		target.nofollow = (options & FSOPT_NOFOLLOW) != 0;
+#else
+		target.fd = fd;
+		target.dfd = LINUX_AT_FDCWD;
+		target.path = 0;
+		target.nofollow = 0;
+#endif
+		int xattr_options = target.nofollow ? DARWIN_XATTR_NOFOLLOW : 0;
+		int empty = 1;
+		for (int i = 0; i < FINDER_INFO_SIZE; i++)
+			if (next[i])
+				empty = 0;
+		if (empty)
+		{
+			rv = xattr_store_remove(&target, APPLEDOUBLE_FINDERINFO_NAME, xattr_options);
+			if (rv == -ENOATTR)
+				rv = 0;
+		}
+		else
+			rv = xattr_store_set(&target, APPLEDOUBLE_FINDERINFO_NAME, next, FINDER_INFO_SIZE, 0, xattr_options);
+		if (rv < 0)
+			return rv;
+		next += FINDER_INFO_SIZE;
 	}
 	if (alist->commonattr & ATTR_CMN_OWNERID)
 	{
