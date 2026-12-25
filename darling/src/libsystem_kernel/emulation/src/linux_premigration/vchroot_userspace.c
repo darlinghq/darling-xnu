@@ -1425,6 +1425,20 @@ static bool next_component(const char* from, const char** end)
 
 static bool vch_top_linked(const char* top, size_t len);
 
+// struct linux_stat has the stat64 layout on i386, so prefer lstat64 there
+static int vch_lstat(const char* path, stat_t* st)
+{
+#if defined(__NR_lstat64)
+	return LINUX_SYSCALL(__NR_lstat64, path, st);
+#elif defined(__NR_lstat)
+	return LINUX_SYSCALL(__NR_lstat, path, st);
+#elif __NR_newfstatat
+	return LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
+#else
+	return LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
+#endif
+}
+
 int vchroot_fdpath(struct vchroot_fdpath_args* args)
 {
 #ifndef TEST
@@ -1450,6 +1464,19 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	if ((unsigned int)rv >= sizeof(link) - 1)
 		return -LINUX_ENAMETOOLONG;
 	link[rv] = '\0';
+
+	// Linux appends " (deleted)" once the file is unlinked; macOS (observed on 26.1) keeps the original path. The
+	// suffix is real only if that exact name exists and is this very file. See vchroot-fdpath-unlinked.md.
+	if (rv > 10 && memcmp(link + rv - 10, " (deleted)", 10) == 0)
+	{
+		stat_t fst, nst;
+		if (LINUX_SYSCALL(VCH_NR_FSTAT, args->fd, &fst) == 0 &&
+			!(vch_lstat(link, &nst) == 0 && nst.st_dev == fst.st_dev && nst.st_ino == fst.st_ino))
+		{
+			rv -= 10;
+			link[rv] = '\0';
+		}
+	}
 
 	if (rv >= prefix_path_len && strncmp(link, prefix_path, prefix_path_len) == 0 &&
 		(link[prefix_path_len] == '\0' || link[prefix_path_len] == '/'))
