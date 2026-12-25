@@ -13,6 +13,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/dirent/getdirentries.h>
 #include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/conversion/stat/dev.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
@@ -524,7 +525,7 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
 
 	// tty_nr
 	READELEM();
-	kinfo->kinfo.kp_eproc.e_tdev = __simple_atoi(elem, NULL);
+	kinfo->kinfo.kp_eproc.e_tdev = dev_linux_to_bsd((unsigned int)__simple_atoi(elem, NULL));
 	if (kinfo->kinfo.kp_eproc.e_tdev != 0)
 		kinfo->kinfo.kp_proc.p_flag |= P_CONTROLT;
 
