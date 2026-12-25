@@ -88,6 +88,7 @@ long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 	long r = syscall(nr, a1, a2, a3, a4, a5, a6);
 	if (r < 0) return -errno;
 	if (nr == SYS_pipe2) S->last_pipe_wfd = ((int*)a1)[1];
+	if (nr == SYS_fcntl && a1 == S->last_pipe_wfd) S->last_pipe_wfd = (int)r;
 	return r;
 }
 

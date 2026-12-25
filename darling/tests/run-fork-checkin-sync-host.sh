@@ -62,12 +62,13 @@ typedef unsigned int mach_msg_timeout_t;
 typedef int mach_msg_return_t;
 EOF
 cat > "$work/inc/darlingserver/rpc.h" <<'EOF'
+#pragma once
 #include <stdbool.h>
 typedef int dserver_callnum_t;
 int dserver_rpc_checkin(bool is_fork, int parent_pid, void* stack_hint, int lifetime_fd);
 int dserver_rpc_fork_wait_for_child(void);
 EOF
-"${CC:-cc}" -std=gnu99 ${CFLAGS:--O2 -g} -Wall -Wextra -Werror -Ulinux -DENOTCAPABLE=107 -pthread $arch -I"$work/inc" -c "$fork_c" -o "$work/fork.o"
-"${CC:-cc}" -std=gnu11 ${CFLAGS:--O2 -g} -Wall -Wextra -Werror -pthread $arch -I"$work/inc" -c "$here/fork-checkin-sync-host.c" -o "$work/test.o"
+"${CC:-cc}" -std=gnu99 ${CFLAGS:--O2 -g} -Wall -Wextra -Werror -Wno-attributes -Ulinux -DENOTCAPABLE=107 -pthread $arch -I"$work/inc" -c "$fork_c" -o "$work/fork.o"
+"${CC:-cc}" -std=gnu11 ${CFLAGS:--O2 -g} -Wall -Wextra -Werror -Wno-attributes -pthread $arch -I"$work/inc" -c "$here/fork-checkin-sync-host.c" -o "$work/test.o"
 "${CC:-cc}" -pthread "$work/fork.o" "$work/test.o" -o "$work/test"
 "$work/test"

@@ -5,6 +5,7 @@
 #include <libsimple/lock.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
@@ -87,6 +88,12 @@ long sys_fork(void)
 	}
 	else
 	{
+		// Keep the pipe out of the numbers the program uses: in a process with closed
+		// standard descriptors it would take 0-2, and another thread's dup2() onto
+		// them would replace the end we read.
+		sync_pipe[0] = darling_internal_fd(sync_pipe[0]);
+		sync_pipe[1] = darling_internal_fd(sync_pipe[1]);
+
 		// Fork through the host libc rather than with a raw syscall. Its fork()
 		// runs the atfork handlers of host libraries, takes the host allocator's
 		// locks so that the child does not inherit them held by threads that no
@@ -219,9 +226,11 @@ long sys_fork(void)
 				break;
 			}
 		}
+		// Close before unlocking: a fork between the two would leave its child with a
+		// descriptor that is no longer on the list.
+		LINUX_SYSCALL(__NR_close, sync_pipe[0]);
 		libsimple_lock_unlock(&fork_sync_lock);
 		ksyn_restore_signals(&sync_sigmask);
-		LINUX_SYSCALL(__NR_close, sync_pipe[0]);
 	}
 
 #if defined(__ppc__)
