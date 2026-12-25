@@ -5,6 +5,7 @@
 // Checks: nothing hangs (watchdog), every child is reaped with its own status, no descriptor is left
 // behind in the parent or a child, also with the standard input closed and with the descriptor table
 // full. (EVFILT_PROC right after fork() is checked strictly by fork-checkin-evfilt-proc.c.)
+// Darling's ppc slice has no kqueue, so the ppc build skips the EVFILT_PROC registration.
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -66,7 +67,9 @@ static void reap(pid_t pid, int code)
 static void* worker(void* arg)
 {
 	int id = (int)(long)arg;
+#ifndef __ppc__
 	int kq = kqueue();
+#endif
 	for (int i = 0; i < iterations; i++) {
 		int kind = mixed ? (i + id) % 3 : 0;
 		int code = (i + id) % 100;
@@ -80,11 +83,13 @@ static void* worker(void* arg)
 				fail("fork", i, id);
 				continue;
 			}
+#ifndef __ppc__
 			struct kevent chg;
 			EV_SET(&chg, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
 			// ESRCH is legitimate only for a child which has already exited
 			if (kevent(kq, &chg, 1, NULL, 0, NULL) != 0 && errno != ESRCH)
 				fail("EVFILT_PROC", (int)pid, i);
+#endif
 			reap(pid, code);
 		} else if (kind == 1) {
 			pid_t pid = vfork();
@@ -106,7 +111,9 @@ static void* worker(void* arg)
 			reap(pid, 0);
 		}
 	}
+#ifndef __ppc__
 	close(kq);
+#endif
 	return NULL;
 }
 
