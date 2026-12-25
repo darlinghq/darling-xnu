@@ -422,6 +422,9 @@ static int prot_bsd_to_linux(int prot)
 /* XNU osfmk/mach/arm/vm_param.h: macOS MACH_VM_MAX_ADDRESS_RAW. */
 #define DARWIN_ARM64_MMAP_LIMIT 0x00007ffffe000000ULL
 #define LOW_VA_GRANULE 0x1000000ULL
+/* XNU runs no arm64 program that leaves memory below this usable (bsd/kern/mach_loader.c).
+ * Swift relies on it: it takes a smaller pointer for an enum case (SwiftShims/System.h). */
+#define DARWIN_ARM64_MMAP_MIN 0x100000000ULL
 
 static void* mmap_low(unsigned long len, int prot, int flags, int fd, long pos)
 {
@@ -519,6 +522,12 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 	if ((linux_flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) &&
 			((uintptr_t)start >= DARWIN_ARM64_MMAP_LIMIT || len > DARWIN_ARM64_MMAP_LIMIT - (uintptr_t)start))
 		return (void*)(long)-EINVAL;
+
+	/* Linux would grant a lower hint; vm_map_enter() (osfmk/vm/vm_map.c) raises it.
+	 * libmalloc gives such hints. Test: darling/tests/mmap-low-hints.c */
+	if (!(linux_flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) &&
+			start != NULL && (uintptr_t)start < DARWIN_ARM64_MMAP_MIN)
+		start = (void*)DARWIN_ARM64_MMAP_MIN;
 #endif
 
 #ifdef __NR_mmap2
