@@ -233,7 +233,7 @@ retry:
 	if (ret >= sizeof(dserver_s2c_callhdr_t)) {
 		dserver_s2c_callhdr_t* callhdr = out_message->msg_iov->iov_base;
 
-		if (callhdr->call_number == 0x52cca11) {
+		if (callhdr->call_number == DSERVER_S2C_CALL_NUMBER) {
 			// this is an S2C call
 			// handle it
 			switch (callhdr->s2c_number) {
@@ -241,7 +241,7 @@ retry:
 					dserver_s2c_call_mmap_t* mmap_call = out_message->msg_iov->iov_base;
 					uint64_t call_ret;
 					dserver_s2c_reply_mmap_t reply = {
-						.header.call_number = 0x52cca11,
+						.header.call_number = DSERVER_S2C_CALL_NUMBER,
 						.header.pid = dserver_rpc_hooks_get_pid(),
 						.header.tid = dserver_rpc_hooks_get_tid(),
 						.header.architecture = dserver_rpc_hooks_get_architecture(),
@@ -303,7 +303,7 @@ retry:
 					dserver_s2c_call_munmap_t* munmap_call = out_message->msg_iov->iov_base;
 					int call_ret;
 					dserver_s2c_reply_munmap_t reply = {
-						.header.call_number = 0x52cca11,
+						.header.call_number = DSERVER_S2C_CALL_NUMBER,
 						.header.pid = dserver_rpc_hooks_get_pid(),
 						.header.tid = dserver_rpc_hooks_get_tid(),
 						.header.architecture = dserver_rpc_hooks_get_architecture(),
@@ -336,7 +336,7 @@ retry:
 					dserver_s2c_call_mprotect_t* mprotect_call = out_message->msg_iov->iov_base;
 					int call_ret;
 					dserver_s2c_reply_mprotect_t reply = {
-						.header.call_number = 0x52cca11,
+						.header.call_number = DSERVER_S2C_CALL_NUMBER,
 						.header.pid = dserver_rpc_hooks_get_pid(),
 						.header.tid = dserver_rpc_hooks_get_tid(),
 						.header.architecture = dserver_rpc_hooks_get_architecture(),
@@ -369,7 +369,7 @@ retry:
 					dserver_s2c_call_msync_t* msync_call = out_message->msg_iov->iov_base;
 					int call_ret;
 					dserver_s2c_reply_msync_t reply = {
-						.header.call_number = 0x52cca11,
+						.header.call_number = DSERVER_S2C_CALL_NUMBER,
 						.header.pid = dserver_rpc_hooks_get_pid(),
 						.header.tid = dserver_rpc_hooks_get_tid(),
 						.header.architecture = dserver_rpc_hooks_get_architecture(),
