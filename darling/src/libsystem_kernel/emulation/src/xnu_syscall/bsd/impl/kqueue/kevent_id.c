@@ -640,6 +640,8 @@ long sys_kqueue_workloop_ctl(uintptr_t cmd, uint64_t options, void* addr, size_t
 		case KQ_WORKLOOP_CREATE:
 			if (!copy.kqwlp_flags) {
 				result = -EINVAL;
+			} else if (copy.kqwlp_flags & KQ_WORKLOOP_CREATE_WITH_BOUND_THREAD) {
+				result = -ENOTSUP;
 			} else if ((copy.kqwlp_flags & KQ_WORKLOOP_CREATE_SCHED_PRI) &&
 					(copy.kqwlp_sched_pri < 1 || copy.kqwlp_sched_pri > 63)) {
 				result = -EINVAL;

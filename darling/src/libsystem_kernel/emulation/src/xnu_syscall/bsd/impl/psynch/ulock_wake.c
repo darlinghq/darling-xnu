@@ -18,6 +18,12 @@ long sys_ulock_wake(uint32_t operation, void* addr, uint64_t wake_value)
 		op == XNU_UL_COMPARE_AND_WAIT_SHARED || op == XNU_UL_UNFAIR_LOCK64_SHARED ||
 		op == XNU_UL_COMPARE_AND_WAIT64 || op == XNU_UL_COMPARE_AND_WAIT64_SHARED)
 	{
+		if (addr == NULL)
+			return -EINVAL;
+		// Nothing can wait there, and xnu says so; the futex call would fail with EINVAL.
+		if (((uintptr_t) addr & 3) != 0)
+			return -ENOENT;
+
 		int value;
 
 		if (operation & XNU_ULF_WAKE_ALL)
