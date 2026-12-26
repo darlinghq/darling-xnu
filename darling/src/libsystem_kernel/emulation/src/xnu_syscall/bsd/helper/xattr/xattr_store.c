@@ -336,6 +336,14 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 	if (len > 0)
 		existing = (unsigned long) len;
 
+	// QUIRK: an empty write at a position other than 0 succeeds and changes nothing, also beyond the end of the
+	// fork: it does not grow it. Not documented. Evidence: black-box observation on macOS 26.7.3 and 10.14.4, APFS
+	// volumes (tier 2). (On a FAT volume, 10.14.4 leaves a file whose attributes cannot be read any more, and 26.7.3
+	// refuses to write the fork at all; neither is followed.) Test: test_resource_fork_empty_write in
+	// darling's xattr_appledouble
+	if (size == 0 && pos != 0)
+		return 0;
+
 	if (pos == 0 && size >= existing)
 		return xs_set_plain(t, name, value, size, 0);
 
