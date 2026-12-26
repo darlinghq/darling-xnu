@@ -5,9 +5,12 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/string.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
 
 #include <stddef.h>
@@ -38,9 +41,10 @@ static int populate_write_supported(void)
 
 // Linux splits a transparent huge page when MADV_FREE covers only part of it,
 // and libmalloc gives the free hints for single 4 KiB pages of regions that
-// would otherwise stay backed by huge pages. When the host backs all anonymous
-// memory with huge pages ("always"), only whole huge pages in the range are
-// freed, which keeps the others intact; the hint is advisory, so freeing less
+// would otherwise stay backed by huge pages, which makes the memory still in use
+// slower to access. When the host backs all anonymous memory with huge pages
+// ("always"), a huge page that is only partly in the range is therefore left
+// alone (see free_outside_huge_pages()); the hint is advisory, so freeing less
 // than the range is within the contract. With "madvise" or "never" this layer
 // never gets huge pages (it doesn't ask for them), and the range is passed on whole.
 //
@@ -99,6 +103,150 @@ static int range_mapped(unsigned long start, unsigned long len)
 	}
 
 	return 1;
+}
+
+LINUX_ABI_BEGIN
+// PAGEMAP_SCAN of <linux/fs.h>, Linux 6.7 and later; the structures are the same for 32-bit programs
+struct linux_page_region {
+	unsigned long long start;
+	unsigned long long end;
+	unsigned long long categories;
+};
+
+struct linux_pm_scan_arg {
+	unsigned long long size;
+	unsigned long long flags;
+	unsigned long long start;
+	unsigned long long end;
+	unsigned long long walk_end;
+	unsigned long long vec;
+	unsigned long long vec_len;
+	unsigned long long max_pages;
+	unsigned long long category_inverted;
+	unsigned long long category_mask;
+	unsigned long long category_anyof_mask;
+	unsigned long long return_mask;
+};
+LINUX_ABI_END
+
+#define LINUX_PAGEMAP_SCAN 0xc0606610 // _IOWR('f', 16, struct pm_scan_arg)
+#define LINUX_PAGE_IS_HUGE (1 << 6)
+
+#ifndef VARIANT_DYLD
+#define LINUX_AT_FDCWD -100
+#define LINUX_O_CLOEXEC 02000000
+
+#define PAGEMAP_UNOPENED -1
+#define PAGEMAP_UNSUPPORTED -2
+
+// /proc/self/pagemap stays open between hints. It is guarded against being closed
+// by the program, and closed in a forked child, for which it would still
+// describe the parent's memory.
+static int pagemap_fd = PAGEMAP_UNOPENED;
+
+static void pagemap_forget(int fd)
+{
+	close_internal(fd);
+	__atomic_store_n(&pagemap_fd, PAGEMAP_UNOPENED, __ATOMIC_RELEASE);
+}
+
+static int pagemap_open(void)
+{
+	int current = __atomic_load_n(&pagemap_fd, __ATOMIC_ACQUIRE);
+
+	if (current != PAGEMAP_UNOPENED)
+		return current;
+
+	int fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, "/proc/self/pagemap", LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return PAGEMAP_UNSUPPORTED;
+	fd = darling_internal_fd(fd);
+
+	// an empty range tells whether Linux knows the request
+	struct linux_pm_scan_arg probe = { .size = sizeof(probe), .return_mask = LINUX_PAGE_IS_HUGE };
+	guard_entry_options_t options = { .close = pagemap_forget };
+	int result = fd;
+
+	if (LINUX_SYSCALL(__NR_ioctl, fd, LINUX_PAGEMAP_SCAN, &probe) < 0
+		|| guard_table_add(fd, guard_flag_prevent_close | guard_flag_close_on_fork, &options) != 0)
+	{
+		close_internal(fd);
+		result = PAGEMAP_UNSUPPORTED;
+	}
+
+	// two threads may get here at once: the first one's answer is kept
+	if (!__atomic_compare_exchange_n(&pagemap_fd, &current, result, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+	{
+		if (result >= 0)
+		{
+			guard_table_remove(fd);
+			close_internal(fd);
+		}
+		return current;
+	}
+	return result;
+}
+#else
+// dyld's copy of this code has its own guard table, which the program's close()
+// does not consult, and dyld doesn't free memory in small parts
+static int pagemap_open(void)
+{
+	return -1;
+}
+#endif
+
+// Frees the parts of [start, end) that are not in huge pages. Without PAGEMAP_SCAN nothing
+// is known about the pages, and nothing is freed. Returns the Linux error of a hint, 1 if
+// all of the range got the hint, which Linux then has checked for holes, or 0 if not.
+static int free_outside_huge_pages(unsigned long start, unsigned long end)
+{
+	struct linux_page_region regions[16];
+	int fd;
+	int whole = 1;
+
+	if (start >= end)
+		return 1;
+	if ((fd = pagemap_open()) < 0)
+		return 0;
+
+	while (start < end)
+	{
+		struct linux_pm_scan_arg scan = {
+			.size = sizeof(scan),
+			.start = start,
+			.end = end,
+			.vec = (unsigned long) regions,
+			.vec_len = sizeof(regions) / sizeof(regions[0]),
+			// the pages that are not huge
+			.category_inverted = LINUX_PAGE_IS_HUGE,
+			.category_mask = LINUX_PAGE_IS_HUGE,
+			.return_mask = LINUX_PAGE_IS_HUGE,
+		};
+		int count = LINUX_SYSCALL(__NR_ioctl, fd, LINUX_PAGEMAP_SCAN, &scan);
+
+		if (count < 0)
+			return 0;
+
+		for (int i = 0; i < count; ++i)
+		{
+			unsigned long from = (unsigned long) regions[i].start;
+			unsigned long to = (unsigned long) regions[i].end;
+			int ret = LINUX_SYSCALL(__NR_madvise, from, to - from, LINUX_MADV_FREE);
+			if (ret < 0)
+				return ret;
+			if (from != start)
+				whole = 0;
+			start = to;
+		}
+
+		if (count == 0 || start != scan.walk_end)
+			whole = 0;
+		if (scan.walk_end <= scan.start)
+			return 0;
+		start = (unsigned long) scan.walk_end;
+	}
+
+	return whole;
 }
 
 // madvise() on macOS takes any address and length: the range is widened to
@@ -191,7 +339,7 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 		unsigned long granule = huge_page_free_granule();
 		if (granule != 0)
 		{
-			// only the whole huge pages in the range
+			// the huge pages that are entirely in the range, and at both ends what is not in a huge page
 			unsigned long first = (unsigned long) addr;
 			unsigned long last = first + len;
 			unsigned long start = (first + granule - 1) & ~(granule - 1);
@@ -200,11 +348,18 @@ long sys_madvise(void* addr, unsigned long len, int advice)
 			if (end <= start)
 				start = end = last;
 
-			// the parts that are left out still have to be mapped
-			if (!range_mapped(first, start - first) || !range_mapped(end, last - end))
+			// what is left out still has to be mapped
+			ret = free_outside_huge_pages(first, start);
+			if (ret == 0 && !range_mapped(first, start - first))
 				ret = -LINUX_ENOMEM;
-			else
-				ret = 0;
+			if (ret >= 0)
+			{
+				ret = free_outside_huge_pages(end, last);
+				if (ret == 0 && !range_mapped(end, last - end))
+					ret = -LINUX_ENOMEM;
+				if (ret > 0)
+					ret = 0;
+			}
 
 			if (end > start)
 			{

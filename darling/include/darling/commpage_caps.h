@@ -24,10 +24,15 @@
 // of the commpage (_COMM_PAGE_CPU_CAPABILITIES64) next to Apple's. These bits are unused in Apple's
 // cpu_capabilities.h and private to Darling's components (mldr, arch, Launch Services).
 
+// x86 comm page bits only: in Apple's arm64 comm page the same bits are kHasFeatSME2p1 and kHasFeatSME2.
+#if defined(__x86_64__) || defined(__i386__)
+
 // mldr runs PowerPC programs (its PowerPC backend is built in), so the PowerPC half of a universal binary can run
 #define DARLING_COMMPAGE_CAP_PPC_GUEST 0x2000000000000000ULL
 
 // mldr can run an ARM64 slice on an x86-64 host through Dynarmic.
 #define DARLING_COMMPAGE_CAP_ARM64_GUEST 0x1000000000000000ULL
+
+#endif // __x86_64__ || __i386__
 
 #endif // _DARLING_COMMPAGE_CAPS_H
