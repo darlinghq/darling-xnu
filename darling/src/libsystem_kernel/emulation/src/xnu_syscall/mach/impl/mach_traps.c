@@ -137,6 +137,7 @@ mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 	int code;
 	mach_msg_return_t result;
 	struct darling_mach_msg_auxiliary receive_auxiliary;
+	bool held = false;
 
 	// simple messages to this task's own ports in shared-queue mode
 	if (!auxiliary && mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
@@ -153,6 +154,8 @@ retry:
 #endif
 
 		mach_msg_option_t rpc_options = nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option;
+		if (held)
+			rpc_options |= DSERVER_MACH_RCV_HELD;
 		if (auxiliary) {
 			code = dserver_rpc_mach_msg_overwrite_aux(msg, rpc_options, send_size, rcv_size, rcv_name, timeout, notify,
 				rcv_msg, auxiliary->send, auxiliary->send_size, auxiliary->receive, auxiliary->receive_size,
@@ -213,8 +216,9 @@ retry:
 			goto retry;
 		}
 		if (code == -DSERVER_RPC_RESTART_RECEIVE) {
-			// the same, but after the message was sent: the signal arrived while the server mapped the out-of-line
-			// memory of the message received. it holds that message for this thread; make only the receive again.
+			// the signal arrived while the server mapped the out-of-line memory of the message received. it holds that
+			// message for this thread; make the receive again, without the send, which is done.
+			held = true;
 			option &= ~MACH_SEND_MSG;
 			send_size = 0;
 			if (auxiliary) {
@@ -234,7 +238,7 @@ retry:
 			// if they want receive interrupts, we tell them. otherwise, we retry the call.
 			if ((option & MACH_SEND_MSG) != 0 && (option & MACH_SEND_INTERRUPT) != 0) {
 				return MACH_SEND_INTERRUPTED;
-			} else if ((option & MACH_RCV_MSG) != 0 && (option & MACH_RCV_INTERRUPT) != 0) {
+			} else if ((option & MACH_RCV_MSG) != 0 && (option & MACH_RCV_INTERRUPT) != 0 && !held) {
 				return MACH_RCV_INTERRUPTED;
 			} else {
 				goto retry;
