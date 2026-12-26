@@ -16,6 +16,8 @@
 #define	D_DISK	2
 #define	D_TTY	3
 
+#define LINUX_TCGETS	0x5401
+
 
 extern int sprintf(char* buf, const char* fmt, ...);
 extern int strncmp(const char *, const char *, __SIZE_TYPE__);
@@ -61,9 +63,14 @@ int handle_filio(int fd, int cmd, void* arg, int* retval)
 			}
 			__simple_kprintf("dtype for fd %d -> %s\n", fd, orig_path);
 
+			// The master side of a pseudo-terminal (/dev/ptmx) is a terminal on Darwin as
+			// well, so whatever answers TCGETS is one. isatty() relies on this.
+			char termios[64];
+
 			*retval = 0;
 			if (strncmp(orig_path, "/dev/pts", 8) == 0
-					|| strncmp(orig_path, "/dev/tty", 8) == 0)
+					|| strncmp(orig_path, "/dev/tty", 8) == 0
+					|| __real_ioctl(fd, LINUX_TCGETS, termios) == 0)
 			{
 				*iarg = D_TTY;
 			}
