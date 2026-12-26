@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <mach/mach_init.h>
 #include <mach/vm_page_size.h>
@@ -17,6 +18,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/linux_premigration/ext/mremap.h>
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
@@ -80,17 +82,32 @@ mach_msg_return_t mach_msg_trap_impl(
 struct ool_free_range { uint64_t start, end; };
 
 // the page ranges of the message's out-of-line buffers with `deallocate` set; 0: none, -1: leave them to the server
-// (a layout this does not walk, or too many)
+// (a layout this does not walk, too many, or a message that can't be read: then the server's copyin fails too, and
+// the caller gets MACH_SEND_INVALID_DATA instead of a fault here)
 static int ool_free_collect(const mach_msg_header_t* msg, mach_msg_size_t send_size, struct ool_free_range* out)
 {
 #ifdef __LP64__
-	if (msg == NULL || !(msg->msgh_bits & MACH_MSGH_BITS_COMPLEX))
-		return 0;
-	if (send_size < sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t))
+	// the header and as many descriptors as are looked at
+	struct
+	{
+		mach_msg_header_t header;
+		mach_msg_body_t body;
+		uint8_t descriptors[(OOL_FREE_MAX + 1) * 16];
+	} copy;
+	if (send_size < offsetof(__typeof__(copy), descriptors) + 12)
+		return 0; // no room for a descriptor
+	const unsigned long wanted = send_size < sizeof(copy) ? send_size : sizeof(copy);
+	struct { void* base; unsigned long length; } local = { &copy, wanted }, remote = { (void*) msg, wanted };
+	const long length = LINUX_SYSCALL(__NR_process_vm_readv, LINUX_SYSCALL0(__NR_getpid), &local, 1, &remote, 1, 0);
+	if (length < (long) sizeof(copy.header))
 		return -1;
-	const mach_msg_body_t* body = (const mach_msg_body_t*) (msg + 1);
-	const uint8_t* d = (const uint8_t*) (body + 1);
-	const uint8_t* end = (const uint8_t*) msg + send_size;
+	if (!(copy.header.msgh_bits & MACH_MSGH_BITS_COMPLEX))
+		return 0;
+	if (length < (long) offsetof(__typeof__(copy), descriptors))
+		return -1;
+	const mach_msg_body_t* body = &copy.body;
+	const uint8_t* d = copy.descriptors;
+	const uint8_t* end = (const uint8_t*) &copy + length;
 	int n = 0;
 	for (mach_msg_size_t i = 0; i < body->msgh_descriptor_count; i++)
 	{
