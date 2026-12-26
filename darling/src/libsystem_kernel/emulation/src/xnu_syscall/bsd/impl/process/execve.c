@@ -46,6 +46,7 @@
 #undef memcpy
 #include <darling/emulation/linux_premigration/resources/dserver-rpc-defs.h>
 extern bool isspace(char c);
+extern char *getenv(const char *name);
 
 extern void _xtrace_execve_inject(const char*** envp_ptr);
 
@@ -469,8 +470,23 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 			while (envp[len]) len++;
 		}
 
+		// A child spawned with an explicit environment would otherwise map no split dyld cache
+		static const char* const split_cache_keys[] = { "DYLD_SHARED_CACHE_SPLIT_DIR", "DYLD_SHARED_CACHE_SPLIT_POLICY" };
+		const char* split_cache_env[2];
+		int add_split_cache = 0;
+		for (int k = 0; k < 2; k++) {
+			const char* value = getenv(split_cache_keys[k]);
+			if (!value || !value[0] || env_value(envp, split_cache_keys[k]))
+				continue;
+			char* entry = __builtin_alloca(strlen(split_cache_keys[k]) + strlen(value) + 2);
+			strcpy(entry, split_cache_keys[k]);
+			strcat(entry, "=");
+			strcat(entry, value);
+			split_cache_env[add_split_cache++] = entry;
+		}
+
 		const int add_process_path = classic_process_path_env[0] != '\0';
-		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs + add_process_path;
+		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs + add_process_path + add_split_cache;
 
 		// allocate a new envp and env0, env1 (+1 for trailing NULL)
 		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count + 1));
@@ -490,6 +506,8 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 			modenvp[env_idx++] = mldr_bprefs_env;
 		if (add_process_path)
 			modenvp[env_idx++] = classic_process_path_env;
+		for (int k = 0; k < add_split_cache; k++)
+			modenvp[env_idx++] = split_cache_env[k];
 
 		// append original env vars
 		if (envp) {
