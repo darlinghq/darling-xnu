@@ -17,6 +17,8 @@ done
 Every target compiles without errors. It checks that:
 - `sys/cdefs.h` applies the macOS conformance settings when no platform
   macro is given, so 64-bit code gets no `$UNIX2003` symbol suffixes;
+- `mach/arm/vm_param.h` gives arm64 programs macOS's `MACH_VM_MAX_ADDRESS`,
+  not the lower one of iOS;
 - `os/trace.h` and `os/trace_base.h` declare `__dso_handle` with the same
   type;
 - `stdatomic.h` provides the C11 atomics when it defers to Clang's header;
