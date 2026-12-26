@@ -38,6 +38,9 @@ static long sys_accept_common(int fd, void* from, int* socklen, bool cancelable)
 
 #ifdef __NR_socketcall
 	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_ACCEPT, fd, from, socklen);
+#elif defined(__NR_accept4)
+	/* Android's arm64 seccomp filter blocks accept(202) and allows accept4(242). */
+	ret = LINUX_SYSCALL_C(cancelable, __NR_accept4, fd, from, socklen, 0);
 #else
 	ret = LINUX_SYSCALL_C(cancelable, __NR_accept, fd, from, socklen);
 #endif
