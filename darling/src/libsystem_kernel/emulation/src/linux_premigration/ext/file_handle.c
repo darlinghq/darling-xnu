@@ -24,6 +24,8 @@
 
 #include <darlingserver/rpc.h>
 
+extern char *strchr(const char *s, int c);
+
 // A reference is the device and inode of a file, which needs no privileges to obtain and is the same
 // however the file is reached, or by whichever process. Getting back to a path is another matter, as
 // kernel file handles can only be opened with CAP_DAC_READ_SEARCH, which we don't have, and overlayfs
@@ -106,7 +108,13 @@ int sys_handle_to_name(RefData* ref, char name[4096])
 		return ret;
 
 	if ((uint32_t) st.st_dev != ref->device || st.st_ino != ref_inode(ref))
-		return -ENOENT;
+	{
+		// A top level directory of the host that the prefix links to ("/dev") is named by that link:
+		// the directory the link leads to is the file. (tests/src/file_manager_node_ids.c in darling)
+		if (strchr(uargs.path + 1, '/') != NULL || file_handle_stat(uargs.path, &st) < 0
+			|| (uint32_t) st.st_dev != ref->device || st.st_ino != ref_inode(ref))
+			return -ENOENT;
+	}
 
 	strlcpy(name, uargs.path, 4096);
 	return 0;

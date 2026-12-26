@@ -133,8 +133,10 @@ extern int PAGE_SHIFT_CONST;
 
 /* system-wide values */
 #define MACH_VM_MIN_ADDRESS_RAW 0x0ULL
-/* Darling builds with -DPLATFORM_MacOSX, the name before xnu-12377 */
-#if defined(XNU_PLATFORM_MacOSX) || defined(XNU_PLATFORM_DriverKit) || defined(PLATFORM_MacOSX) || defined(PLATFORM_DriverKit)
+/* DARLING: Darling builds with -DPLATFORM_MacOSX, the name before xnu-12377. Programs built against the SDK define
+ * neither name, and they run on macOS, not iOS. */
+#if defined(XNU_PLATFORM_MacOSX) || defined(XNU_PLATFORM_DriverKit) || defined(PLATFORM_MacOSX) || \
+    defined(PLATFORM_DriverKit) || !defined(KERNEL)
 #define MACH_VM_MAX_ADDRESS_RAW 0x00007FFFFE000000ULL
 #else
 #define MACH_VM_MAX_ADDRESS_RAW 0x0000000FC0000000ULL

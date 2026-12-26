@@ -10,6 +10,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 
@@ -66,7 +67,8 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 		ret = errno_linux_to_bsd(ret);
 		if (local_datagram && ret == -EAGAIN)
 			ret = -ENOBUFS;
-	}
+	} else
+		route_socket_written(fd);
 
 	return ret;
 }

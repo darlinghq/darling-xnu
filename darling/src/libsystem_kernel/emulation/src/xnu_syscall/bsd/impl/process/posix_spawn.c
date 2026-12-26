@@ -22,7 +22,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
-#include <darling/emulation/xnu_syscall/bsd/impl/unistd/exit.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup2.h>
@@ -79,11 +78,9 @@ static void close_fileport_fds(const int* fds, size_t count)
 // suspends the task, 1651-1660). The child's task is the one task_for_pid() returns from then on. Here the exec pipe
 // closes at execve(), before the new image checks in with darlingserver, and darlingserver replaces the process' task at
 // that check-in, which kills the old task's ports: a debugger that called task_for_pid() right after the spawn would get
-// a port that dies under it. After its check-in the new image tells darlingserver that it is "stopped at start" and
-// then stops itself (sigexc_setup()). The flag comes first, and a SIGCONT that reaches the child in between is dropped,
-// so wait for the flag and then for Linux to show the stop (state T in /proc, which another waiter cannot consume the
-// way it can a wait event). A flag that is back to false means the child stopped and was resumed already; if that
-// happens between two polls, the "continued" event of the child shows it. Without /proc the Linux stop is not checked.
+// a port that dies under it. After its check-in the new image blocks its signals, tells darlingserver that it is
+// "stopped at start" and waits for SIGCONT (sigexc_setup()); a SIGCONT sent once the flag is set stays pending, so the
+// flag is enough. If the child is stopped and resumed between two polls, its "continued" event shows it.
 // How long a parent waits for the new image of a spawned child to check in (milliseconds, roughly).
 #define EXEC_CHECKIN_WAIT_MS 10000
 
@@ -129,7 +126,6 @@ static void wait_for_exec_checkin(int pid, int32_t forked_version)
 static long wait_for_stop_at_start(int pid)
 {
 	struct { long tv_sec; long tv_nsec; } ms = { 0, 1000000 };
-	bool flag_seen = false;
 	long ret = -ETIMEDOUT;
 
 	for (int i = 0; i < START_SUSPENDED_WAIT_MS; i++)
@@ -145,27 +141,19 @@ static long wait_for_stop_at_start(int pid)
 			break;
 		}
 		if (stopped)
-		{
-			int exit_code;
-			char state = tracee_proc_state(pid, &exit_code);
-
-			if (state == 'T' || state == 't' || state == 'Z' || state == 0)
-				return 0;
-			flag_seen = true;
-		}
-		else if (flag_seen)
-		{
 			return 0;
-		}
-		else
-		{
-			// stopped and resumed between two polls: the flag is gone and the state is not T, but Linux still has the
-			// "continued" event unless another waiter of the caller took it
-			siginfo_t si = { 0 };
 
-			if (sys_waitid_nocancel(1 /* P_PID */, pid, &si, BSD_WNOHANG | BSD_WCONTINUED | BSD_WNOWAIT) >= 0 && si.si_pid == pid)
-				return 0;
-		}
+		// stopped and resumed between two polls: the flag is gone, but the "continued" event is still there unless
+		// another waiter of the caller took it
+		siginfo_t si = { 0 };
+		if (sys_waitid_nocancel(1 /* P_PID */, pid, &si, BSD_WNOHANG | BSD_WCONTINUED | BSD_WNOWAIT) >= 0 && si.si_pid == pid)
+			return 0;
+
+		int exit_code;
+		char state = tracee_proc_state(pid, &exit_code);
+		if (state == 'Z' || state == 'X')
+			return 0; // died before it got there: its exit reports the rest
+
 		LINUX_SYSCALL(__NR_nanosleep, &ms, NULL);
 	}
 
@@ -203,6 +191,7 @@ static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64
 		uint32_t registered[TASK_PORT_REGISTER_MAX];
 		uint32_t bootstrap_count = 0;
 		uint32_t registered_count = 0;
+		bool has_exceptions = false;
 		for (int i = 0; i < actions->pspa_count; ++i) {
 			const _ps_port_action_t* action = &actions->pspa_actions[i];
 			if (action->port_type == PSPA_SPECIAL && action->which == TASK_BOOTSTRAP_PORT) {
@@ -212,17 +201,26 @@ static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64
 					return -EINVAL;
 				}
 				registered[registered_count++] = action->new_port;
+			} else if (action->port_type == PSPA_EXCEPTION) {
+				has_exceptions = true;
 			}
 		}
 
-		if (bootstrap_count == 0 && registered_count == 0) {
+		if (bootstrap_count == 0 && registered_count == 0 && !has_exceptions) {
 			return 0;
 		}
 		// Keep the relative order of both the bootstrap assignments and the registered slots.
 		for (uint32_t i = 0; i < registered_count; ++i) {
 			names[bootstrap_count + i] = registered[i];
 		}
-		return errno_linux_to_bsd(dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket));
+		int ret = dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket);
+		for (int i = 0; ret == 0 && i < actions->pspa_count; ++i) {
+			const _ps_port_action_t* action = &actions->pspa_actions[i];
+			if (action->port_type == PSPA_EXCEPTION)
+				ret = dserver_rpc_spawn_ports_add_exception(*ticket, action->mask, action->new_port,
+					action->behavior, action->flavor);
+		}
+		return errno_linux_to_bsd(ret);
 }
 
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
@@ -697,7 +695,8 @@ fail:
 		{
 			struct spawn_record record = { spawn_record_error, ret };
 			sys_write_nocancel(pipe[1], &record, sizeof(record));
-			sys_exit(127);
+			// not sys_exit(): it runs the exit handlers of the host libraries, and the parent waits for this child
+			LINUX_SYSCALL1(__NR_exit_group, 127);
 			__builtin_unreachable();
 		}
 	}
@@ -724,6 +723,7 @@ fail:
 
 		// records until execve() closes the pipe: the forked task's PID version, or an error
 		bool have_version = false;
+		bool child_failed = false;
 		int32_t forked_version = 0;
 		ret = 0;
 		for (;;)
@@ -743,6 +743,7 @@ fail:
 			if (record.kind == spawn_record_error)
 			{
 				ret = record.value;
+				child_failed = true;
 				break;
 			}
 			if (record.kind == spawn_record_version)
@@ -756,11 +757,11 @@ fail:
 		if (ret == 0 && have_version)
 			wait_for_exec_checkin(my_pid, forked_version);
 
-		if (ports_ticket && ret != 0) {
+		// As in XNU, a spawn that fails in the child leaves none to wait for, and *pid keeps its pid. Only the error record
+		// says that the child is exiting: after a failed read it may be running the new program.
+		if (child_failed) {
 			while (sys_wait4_nocancel(my_pid, NULL, 0, NULL) == -EINTR)
 				;
-			if (pid)
-				*pid = 0;
 		}
 
 		if (ret == 0 && desc && desc->attrp && (desc->attrp->psa_flags & POSIX_SPAWN_START_SUSPENDED))

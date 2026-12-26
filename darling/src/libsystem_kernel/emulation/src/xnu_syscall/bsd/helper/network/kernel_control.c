@@ -21,9 +21,13 @@
 #include <darlingserver/rpc.h>
 #include <string.h>
 
+// The name of the source-address control (NETSRC_CTLNAME in xnu's bsd/net/netsrc.h).
+#define NETSRC_CONTROL_NAME "com.apple.netsrc"
+
 // The identifier belongs to the kernel-control namespace of darlingserver.
 enum {
     utun_control_id = 1,
+    netsrc_control_id = 2,
     linux_tunsetiff = 0x400454ca,
     linux_iff_tun = 0x0001,
     linux_iff_tun_excl = 0x8000,
@@ -87,9 +91,12 @@ int kernel_control_ioctl(int fd, void *argument)
         return -EFAULT;
 
     struct ctl_info *info = argument;
-    if (strncmp(info->ctl_name, UTUN_CONTROL_NAME, sizeof info->ctl_name) != 0)
+    if (strncmp(info->ctl_name, UTUN_CONTROL_NAME, sizeof info->ctl_name) == 0)
+        info->ctl_id = utun_control_id;
+    else if (strncmp(info->ctl_name, NETSRC_CONTROL_NAME, sizeof info->ctl_name) == 0)
+        info->ctl_id = netsrc_control_id;
+    else
         return -ENOENT;
-    info->ctl_id = utun_control_id;
     return 0;
 }
 
@@ -109,6 +116,10 @@ int kernel_control_connect(int fd, const void *address, int length)
         return status;
     if (current)
         return -EISCONN;
+    // The source-address control answers from darlingserver; it has no unit.
+    // Test: darling/tests/netsrc-control.c
+    if (target.sc_id == netsrc_control_id)
+        return errno_linux_to_bsd(dserver_rpc_kernel_control_attach_netsrc(fd));
     if (target.sc_id != utun_control_id)
         return -ENOENT;
 

@@ -2,8 +2,12 @@
 
 #include <_libkernel_init.h>
 
+#include <libsimple/lock.h>
+
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/fchdir.h>
@@ -31,6 +35,20 @@
 
 extern _libkernel_functions_t _libkernel_functions;
 
+extern void ksyn_block_signals(unsigned long long* old);
+extern void ksyn_restore_signals(const unsigned long long* old);
+
+struct fork_sync_node {
+	int read_fd;
+	struct fork_sync_node* next;
+};
+
+// Serializes creating and closing the per-fork sync pipe's write end across
+// concurrent forks so no unrelated child inherits it and delays the parent's EOF,
+// and tracks waiting parent read ends so concurrent children close them.
+static libsimple_lock_t fork_sync_lock = LIBSIMPLE_LOCK_INITIALIZER;
+static struct fork_sync_node* fork_sync_readers = NULL;
+
 #if defined(__x86_64__) || defined(__i386__)
 // The ___fork stub reserves stack space of its own before it enters
 // __darling_bsd_syscall, so this function is not entered with the stack
@@ -42,30 +60,84 @@ long sys_fork(void)
 	int ret;
 	int wdfd = get_perthread_wd();
 	unsigned long long psynch_sigmask;
+	unsigned long long kqueue_sigmask;
 	// The child may check in after this process has died, when the kernel already reports the container's
 	// reaper as its parent, so it names the process that forked it itself.
 	int forker_pid = (int)LINUX_SYSCALL0(__NR_getpid);
 	int forker_tid = (int)LINUX_SYSCALL0(__NR_gettid);
 
+	// A signal handler that closes a descriptor needs the locks kqueue_prefork() holds.
+	ksyn_block_signals(&kqueue_sigmask);
+	// Before psynch: libkqueue takes pthread mutexes, which psynch serves.
+	kqueue_prefork();
 	psynch_inproc_prefork(&psynch_sigmask);
 
-	// Fork through the host libc rather than with a raw syscall. Its fork()
-	// runs the atfork handlers of host libraries, takes the host allocator's
-	// locks so that the child does not inherit them held by threads that no
-	// longer exist, and updates the thread state the host libc keeps (such as
-	// the cached thread ID). The child code below and the RPC socket refresh
-	// in the loader both use the host allocator.
-	ret = native_fork();
+	int sync_pipe[2] = { -1, -1 };
+	struct fork_sync_node sync_node = { -1, NULL };
+	libsimple_lock_lock(&fork_sync_lock);
+	long pipe_err = LINUX_SYSCALL(__NR_pipe2, sync_pipe, LINUX_O_CLOEXEC);
+	if (pipe_err < 0)
+	{
+		sync_pipe[0] = -1;
+		sync_pipe[1] = -1;
+		// Do not fall back to dserver_rpc_fork_wait_for_child(): darlingserver posts
+		// _dtapeForkWaitSemaphore on every fork check-in, so earlier pipe-sync forks
+		// leave stale tokens on it. Darling never lowers Linux RLIMIT_NOFILE, so pipe2
+		// fails only on real host fd or memory exhaustion.
+		ret = (pipe_err == -LINUX_ENOMEM) ? -LINUX_ENOMEM : -LINUX_EAGAIN;
+	}
+	else
+	{
+		// Keep the pipe out of the numbers the program uses: in a process with closed
+		// standard descriptors it would take 0-2, and another thread's dup2() onto
+		// them would replace the end we read.
+		sync_pipe[0] = darling_internal_fd(sync_pipe[0]);
+		sync_pipe[1] = darling_internal_fd(sync_pipe[1]);
+
+		// Fork through the host libc rather than with a raw syscall. Its fork()
+		// runs the atfork handlers of host libraries, takes the host allocator's
+		// locks so that the child does not inherit them held by threads that no
+		// longer exist, and updates the thread state the host libc keeps (such as
+		// the cached thread ID). The child code below and the RPC socket refresh
+		// in the loader both use the host allocator.
+		ret = native_fork();
+	}
 	if (ret != 0)
+	{
+		if (sync_pipe[1] >= 0)
+			LINUX_SYSCALL(__NR_close, sync_pipe[1]);
+		if (ret > 0 && sync_pipe[0] >= 0)
+		{
+			sync_node.read_fd = sync_pipe[0];
+			sync_node.next = fork_sync_readers;
+			fork_sync_readers = &sync_node;
+		}
+		else if (ret < 0 && sync_pipe[0] >= 0)
+		{
+			LINUX_SYSCALL(__NR_close, sync_pipe[0]);
+			sync_pipe[0] = -1;
+		}
+		libsimple_lock_unlock(&fork_sync_lock);
 		psynch_inproc_postfork_parent(&psynch_sigmask);
+		kqueue_postfork(false);
+		ksyn_restore_signals(&kqueue_sigmask);
+	}
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else if (ret == 0)
 	{
 		// in the child
+		libsimple_lock_init(&fork_sync_lock);
+		LINUX_SYSCALL(__NR_close, sync_pipe[0]);
+		for (struct fork_sync_node* n = fork_sync_readers; n != NULL; n = n->next)
+			LINUX_SYSCALL(__NR_close, n->read_fd);
+		fork_sync_readers = NULL;
+
 		dserver_ring_postfork_child();
 		psynch_inproc_postfork_child(&psynch_sigmask);
+		kqueue_postfork(true);
+		ksyn_restore_signals(&kqueue_sigmask);
 		mach_sq_postfork_child();
 
 		/* release the maximum-protection table lock if another, now-gone
@@ -116,6 +188,7 @@ long sys_fork(void)
 			__simple_abort();
 		}
 		dserver_ring_postfork_checkin();
+		LINUX_SYSCALL(__NR_close, sync_pipe[1]);
 		if (bsdthread_registered())
 			set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
 
@@ -132,12 +205,32 @@ long sys_fork(void)
 	}
 	else
 	{
-		// The child inherits our special ports (e.g. the bootstrap port) when it
-		// checks in with darlingserver, so we must not return before that.
-		// Only a fork that created a child waits: no child checks in after a
-		// failed one.
-		while (dserver_rpc_fork_wait_for_child() == -LINUX_EINTR)
-			;
+		// The child inherits our special ports (e.g. the bootstrap port) and
+		// becomes visible in darlingserver's process registry when it checks in,
+		// so we must not return before that. A per-fork pipe avoids cross-wakeups
+		// across concurrent forks and wakes on EOF if the child dies before check-in.
+		char buf[16];
+		long r;
+		do {
+			r = LINUX_SYSCALL(__NR_read, sync_pipe[0], buf, sizeof(buf));
+		} while (r > 0 || r == -LINUX_EINTR);
+
+		unsigned long long sync_sigmask;
+		ksyn_block_signals(&sync_sigmask);
+		libsimple_lock_lock(&fork_sync_lock);
+		for (struct fork_sync_node** pp = &fork_sync_readers; *pp != NULL; pp = &(*pp)->next)
+		{
+			if (*pp == &sync_node)
+			{
+				*pp = sync_node.next;
+				break;
+			}
+		}
+		// Close before unlocking: a fork between the two would leave its child with a
+		// descriptor that is no longer on the list.
+		LINUX_SYSCALL(__NR_close, sync_pipe[0]);
+		libsimple_lock_unlock(&fork_sync_lock);
+		ksyn_restore_signals(&sync_sigmask);
 	}
 
 #if defined(__ppc__)
