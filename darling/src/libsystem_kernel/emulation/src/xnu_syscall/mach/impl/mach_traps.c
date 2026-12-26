@@ -136,6 +136,8 @@ mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 {
 	int code;
 	mach_msg_return_t result;
+	struct darling_mach_msg_auxiliary receive_auxiliary;
+	bool held = false;
 
 	// simple messages to this task's own ports in shared-queue mode
 	if (!auxiliary && mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
@@ -152,6 +154,8 @@ retry:
 #endif
 
 		mach_msg_option_t rpc_options = nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option;
+		if (held)
+			rpc_options |= DSERVER_MACH_RCV_HELD;
 		if (auxiliary) {
 			code = dserver_rpc_mach_msg_overwrite_aux(msg, rpc_options, send_size, rcv_size, rcv_name, timeout, notify,
 				rcv_msg, auxiliary->send, auxiliary->send_size, auxiliary->receive, auxiliary->receive_size,
@@ -173,8 +177,9 @@ retry:
 				mr_base == MACH_RCV_BODY_ERROR ||
 				(mr_base == MACH_RCV_TOO_LARGE && !(option & MACH_RCV_LARGE)));
 			const bool too_large = (option & MACH_RCV_MSG) && (option & MACH_RCV_LARGE) && code >= 0 && mr_base == MACH_RCV_TOO_LARGE;
-			const bool sent = code >= 0 && ((code & DSERVER_MACH_MSG_OOL_COPIED_IN) || mr_base == MACH_MSG_SUCCESS ||
-				(mr_base & 0x10004000u) == 0x10004000u);
+			const bool sent = code == -DSERVER_RPC_RESTART_RECEIVE || (code >= 0 &&
+				((code & DSERVER_MACH_MSG_OOL_COPIED_IN) || mr_base == MACH_MSG_SUCCESS ||
+				(mr_base & 0x10004000u) == 0x10004000u));
 			if ((option & MACH_SEND_MSG) && !((received || too_large) && rcv_buffer == msg))
 				mach_msg_order_unsend(msg, send_size, sent);
 			if (received)
@@ -193,7 +198,8 @@ retry:
 #endif
 
 		// copied in (a send's restart only comes after its copyin): XNU has removed the memory by now
-		if (nool > 0 && ((code >= 0 && (code & DSERVER_MACH_MSG_OOL_COPIED_IN)) || code == -DSERVER_RPC_RESTART))
+		if (nool > 0 && ((code >= 0 && (code & DSERVER_MACH_MSG_OOL_COPIED_IN)) || code == -DSERVER_RPC_RESTART ||
+			code == -DSERVER_RPC_RESTART_RECEIVE))
 		{
 			for (int i = 0; i < nool; i++)
 				sys_munmap((void*) (uintptr_t) ool[i].start, ool[i].end - ool[i].start);
@@ -209,6 +215,20 @@ retry:
 			// the signal has been handled by now, so send it again. the caller never sees this, whatever its options.
 			goto retry;
 		}
+		if (code == -DSERVER_RPC_RESTART_RECEIVE) {
+			// the signal arrived while the server mapped the out-of-line memory of the message received. it holds that
+			// message for this thread; make the receive again, without the send, which is done.
+			held = true;
+			option &= ~MACH_SEND_MSG;
+			send_size = 0;
+			if (auxiliary) {
+				receive_auxiliary = *auxiliary;
+				receive_auxiliary.send = NULL;
+				receive_auxiliary.send_size = 0;
+				auxiliary = &receive_auxiliary;
+			}
+			goto retry;
+		}
 		if (code == -LINUX_EINTR) {
 			// when the RPC call returns EINTR, it means we didn't manage to send the RPC message to the server;
 			// when the RPC receive operation receives EINTR, it retries the call, meaning we should never see EINTR from an RPC receive.
@@ -218,7 +238,7 @@ retry:
 			// if they want receive interrupts, we tell them. otherwise, we retry the call.
 			if ((option & MACH_SEND_MSG) != 0 && (option & MACH_SEND_INTERRUPT) != 0) {
 				return MACH_SEND_INTERRUPTED;
-			} else if ((option & MACH_RCV_MSG) != 0 && (option & MACH_RCV_INTERRUPT) != 0) {
+			} else if ((option & MACH_RCV_MSG) != 0 && (option & MACH_RCV_INTERRUPT) != 0 && !held) {
 				return MACH_RCV_INTERRUPTED;
 			} else {
 				goto retry;

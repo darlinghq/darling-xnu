@@ -372,20 +372,25 @@ static mach_msg_return_t sq_server_receive(void* rcv_addr, mach_msg_option_t opt
 		mach_port_name_t rcv_name, mach_msg_timeout_t timeout, bool may_wait_locally)
 {
 	int code;
+	mach_msg_option_t held = 0;
 
+	option &= ~MACH_SEND_MSG;
 	for (;;)
 	{
-		if (may_wait_locally)
-			code = dserver_rpc_mach_msg_sq_receive(rcv_addr, option & ~MACH_SEND_MSG, rcv_size, rcv_name, timeout);
+		if (may_wait_locally && !held)
+			code = dserver_rpc_mach_msg_sq_receive(rcv_addr, option, rcv_size, rcv_name, timeout);
 		else
-			code = dserver_rpc_mach_msg_overwrite(rcv_addr, option & ~MACH_SEND_MSG, 0, rcv_size, rcv_name,
+			code = dserver_rpc_mach_msg_overwrite(rcv_addr, option | held, 0, rcv_size, rcv_name,
 				timeout, MACH_PORT_NULL, NULL);
 
-		if (code == -DSERVER_RPC_RESTART)
+		if (code == -DSERVER_RPC_RESTART_RECEIVE)
+		{
+			held = DSERVER_MACH_RCV_HELD;
 			continue;
+		}
 		if (code == -LINUX_EINTR)
 		{
-			if (option & MACH_RCV_INTERRUPT)
+			if ((option & MACH_RCV_INTERRUPT) && !held)
 				return MACH_RCV_INTERRUPTED;
 			continue;
 		}
