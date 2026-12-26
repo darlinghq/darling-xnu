@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <sys/queue.h>
 #include <sys/_types/_timespec.h>
+#include <string.h>
 #include <libsimple/lock.h>
 #include <pthread/tsd_private.h>
 #include <darling/emulation/common/tsd.h>

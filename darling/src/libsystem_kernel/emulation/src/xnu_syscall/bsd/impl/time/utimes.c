@@ -1,5 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/time/utimes.h>
 
+#include <string.h>
+
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/time/utimes.h>
