@@ -10,6 +10,7 @@
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/dot_name.h>
 
 
 extern char* strcpy(char* dst, const char* src);
@@ -20,18 +21,23 @@ long sys_unlinkat(int fd, const char* path, int flag)
 	struct vchroot_expand_args vc;
 	int linux_flags;
 
-	vc.flags = 0;
+	vc.flags = atflags_bsd_to_vchroot(flag);
 	vc.dfd = atfd(fd);
 	
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return errno_vchroot_to_bsd(ret);
+	vchroot_rebase_beneath(&vc);
 
-	linux_flags = atflags_bsd_to_linux(flag);
+	// Linux unlinkat() rejects AT_SYMLINK_NOFOLLOW; the lookup has dealt with NOFOLLOW_ANY
+	linux_flags = atflags_bsd_to_linux(flag & ~BSD_AT_SYMLINK_NOFOLLOW_ANY);
 	if (linux_flags == LINUX_AT_INVALID)
 		return -EINVAL;
+
+	if ((linux_flags & LINUX_AT_REMOVEDIR) && darling_last_component_dots(path) == 1)
+		return darling_refuse_dot_name(vc.dfd, vc.path);
 
 	// the AppleDouble file with the extended attributes of the file goes with it
 	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path);

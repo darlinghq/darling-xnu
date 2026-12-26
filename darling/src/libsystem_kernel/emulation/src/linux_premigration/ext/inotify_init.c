@@ -20,6 +20,6 @@ int inotify_init (void)
 
 		return rv;
 	#else
-		inotify_init1(0);
+		return inotify_init1(0);
 	#endif
 }

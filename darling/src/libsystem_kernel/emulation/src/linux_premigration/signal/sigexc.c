@@ -82,16 +82,6 @@ _Static_assert(sizeof(struct sigexc_thread_state) <= SIGEXC_STATE_SIZE, "state m
 // the low bits of the slot hold the guard's signal number (1-31), the rest the state's address
 #define SIGEXC_SLOT_SIGNAL_MASK ((uintptr_t) (SIGEXC_STATE_SIZE - 1))
 
-#if SIGALTSTACK_GUARD
-// The guard is one page, and mprotect needs its address page-aligned. A static array's
-// alignment is fixed at compile time, so reserve the largest page we cater for and take
-// vm_page_size within it.
-#define SIGEXC_GUARD_RESERVE (16ULL * 1024ULL)
-static char sigexc_altstack[SIGEXC_GUARD_RESERVE + SIGEXC_STATE_SIZE + SIGEXC_STACK_SIZE]
-		__attribute__((aligned(SIGEXC_GUARD_RESERVE)));
-#else
-static char sigexc_altstack[SIGEXC_STATE_SIZE + SIGEXC_STACK_SIZE] __attribute__((aligned(SIGEXC_STATE_SIZE)));
-#endif
 size_t default_sigaltstack_size = SIGEXC_STACK_SIZE;
 
 static uintptr_t sigexc_slot(void)
@@ -496,18 +486,30 @@ void sigexc_setup(void)
 	sigexc_setup2();
 
 #ifdef VARIANT_DYLD
+	// A process started suspended waits here for SIGCONT. Like XNU, which suspends such a process's task and does
+	// not stop it with a signal, it is not stopped by Linux: a Linux stop would send its parent a SIGCHLD that
+	// interrupts the parent's blocking calls. The signals that come meanwhile stay pending until it is resumed;
+	// only Darling's own real-time signals (thread suspension, server messages) are handled while it waits. Its
+	// parent's wait4/waitid learn of the stop and of the resume from darlingserver.
+	const linux_sigset_t keep_unblocked = (1ull << (SIGNAL_SIGEXC_SUSPEND - 1)) | (1ull << (SIGNAL_S2C - 1))
+		| (1ull << (SIGNAL_RESTARTABLE_SYNC - 1));
+	const linux_sigset_t wait_mask = ~keep_unblocked;
+	linux_sigset_t saved_mask;
 	bool started_suspended;
+
+	// blocked before darlingserver reports the process as stopped, so that a SIGCONT sent right after stays pending
+	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &wait_mask, &saved_mask, sizeof(linux_sigset_t));
 	int code = dserver_rpc_started_suspended(&started_suspended);
 	if (code < 0) {
 		__simple_printf("Failed to get started_suspended status: %d\n", code);
 		__simple_abort();
 	}
 	if (started_suspended) {
+		const linux_sigset_t cont = 1ull << (LINUX_SIGCONT - 1);
+
 		kern_printf("sigexc: start_suspended -> suspending (ret to %p)\n", __builtin_return_address(0));
-		// Stop the process, as POSIX_SPAWN_START_SUSPENDED documents: its parent sees it with waitpid(WUNTRACED) and
-		// resumes it with SIGCONT. This takes a Linux SIGSTOP directly: a SIGSTOP sent with kill() is turned into
-		// SIGSTKFLT so that sigexc can report it to a debugger, which is not wanted for a process that is not traced yet.
-		LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL0(__NR_getpid), LINUX_SIGSTOP);
+		while (LINUX_SYSCALL(__NR_rt_sigtimedwait, &cont, NULL, NULL, sizeof(linux_sigset_t)) != LINUX_SIGCONT)
+			; // interrupted by one of Darling's real-time signals
 		kern_printf("sigexc: start_suspended -> wokenup (ret to %p)\n", __builtin_return_address(0));
 		// resumed: darlingserver stops reporting this process as stopped at start-up (see wait4)
 		code = dserver_rpc_started_suspended(&started_suspended);
@@ -515,8 +517,11 @@ void sigexc_setup(void)
 			__simple_printf("Failed to clear started_suspended status: %d\n", code);
 			__simple_abort();
 		}
+		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &saved_mask, NULL, sizeof(linux_sigset_t));
 	} else {
 		int32_t tracer;
+
+		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &saved_mask, NULL, sizeof(linux_sigset_t));
 		code = dserver_rpc_get_tracer(&tracer);
 		if (code < 0) {
 			__simple_printf("Failed to get tracer status: %d\n", code);
@@ -684,34 +689,9 @@ void darling_sigexc_self(void)
 		install_sigexc_handler(i, true, true);
 	}
 
-#if SIGALTSTACK_GUARD
-	// mprotect needs a page-aligned address, and aligned(4096) is not page-aligned on a
-	// 16K-page host. vm_page_size must match the kernel's granularity: mprotect rounds
-	// the length up, so a smaller value would protect into the stack.
-	unsigned long guard = vm_page_size;
-
-	if (guard > SIGEXC_GUARD_RESERVE) {
-		// Rounding up from the reserve would PROT_NONE the whole stack instead.
-		__simple_kprintf("sigexc: page size %lu exceeds the guard reserve, alt stack unguarded\n", guard);
-		guard = 0;
-	}
-	else if (sys_mprotect(sigexc_altstack, guard, PROT_NONE) < 0) {
-		__simple_kprintf("sigexc: could not protect the alt stack guard page\n");
-	}
-#endif
-
-	// the thread's state (sigexc_thread_state) goes right below the stack
-	struct linux_stack newstack = {
-#if SIGALTSTACK_GUARD
-		.ss_sp = sigexc_altstack + guard + SIGEXC_STATE_SIZE,
-#else
-		.ss_sp = sigexc_altstack + SIGEXC_STATE_SIZE,
-#endif
-		.ss_flags = 0,
-		.ss_size = SIGEXC_STACK_SIZE
-	};
-	// not sys_sigaltstack(): that is the application's, and records the stack it replaces
-	LINUX_SYSCALL(__NR_sigaltstack, &newstack, NULL);
+	// Mapped like every other thread's: a guard page inside this image's own data would make a data segment that
+	// cannot be read as a whole, which conservative garbage collectors do with every loaded image.
+	sigexc_thread_setup();
 }
 
 

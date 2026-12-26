@@ -93,8 +93,17 @@ enum {
 #endif
 #define F_OFD_GETLKPID 94 // outside the guard: F_OFD_SETLK is public now, this one is still PRIVATE
 
+// PRIVATE in bsd/sys/fcntl.h as well
+#ifndef F_SETCONFINED
+#	define F_SETCONFINED 95
+#	define F_GETCONFINED 96
+#endif
+
 #ifndef FD_CLOEXEC
 #   define FD_CLOEXEC 1
+#endif
+#ifndef FD_CLOFORK
+#   define FD_CLOFORK 2
 #endif
 
 struct bsd_flock {

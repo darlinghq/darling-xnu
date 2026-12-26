@@ -16,17 +16,27 @@
 #define DARLING_EMULATION_XATTR_APPLEDOUBLE_H
 
 #define APPLEDOUBLE_UNUSABLE (-100000)
+// appledouble_write_rsrc cannot write the fork where it is (no sidecar, no fork in it, or a layout with something
+// after the fork): the caller writes the whole fork with appledouble_set.
+#define APPLEDOUBLE_REWRITE (-100001)
 
 #define APPLEDOUBLE_FINDERINFO_NAME "com.apple.FinderInfo"
 #define APPLEDOUBLE_RESOURCEFORK_NAME "com.apple.ResourceFork"
 
 // A named attribute, including the Finder Info and the resource fork, as getxattr(2) reads it. `pos` is only
 // valid for the resource fork. A NULL `value` asks for the size. -ENOATTR if there is no sidecar or no such attribute.
+// The resource fork is read where it is in the file (only the part asked for); the others from the whole file.
 long appledouble_get(int dfd, const char* path, const char* name, void* value, unsigned long size, unsigned long pos);
 
 // Replaces an attribute. `options` are the DARWIN_XATTR_CREATE / DARWIN_XATTR_REPLACE flags, judged against the
 // sidecar only. The sidecar is written to a new file that replaces the old one, so readers never see a half-written file.
 long appledouble_set(int dfd, const char* path, const char* name, const void* value, unsigned long size, int options);
+
+// Writes `size` bytes of a resource fork that the sidecar already has at `pos` of the fork, where the fork is in the
+// file, the way xnu writes it: the fork grows at the end of the file (zeroes between its old end and `pos`) and
+// never shrinks, and only the length in the header changes. A reader sees the old length or the new one. 0, a
+// negative BSD errno or APPLEDOUBLE_REWRITE.
+long appledouble_write_rsrc(int dfd, const char* path, const void* value, unsigned long size, unsigned long pos);
 
 // -ENOATTR if there is no such attribute. Removing the last attribute removes the sidecar.
 long appledouble_remove(int dfd, const char* path, const char* name);

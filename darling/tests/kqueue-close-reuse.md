@@ -15,6 +15,7 @@ Cases, each printing `<name>: lost N of M` (the exit status is 1 and the last li
 - `dup2`: a listener registered on fd N is replaced by `dup2(other_listener, N)`; a connection to the other listener must be reported against N.
 - `dup2-bad-source`: `dup2()` from a closed descriptor fails with `EBADF` and leaves the registration of the target alone.
 - `dup2-same`: `dup2(fd, fd)` leaves the registration alone.
+- `kqueue`: closing a kqueue that another kqueue watches removes that registration (`EV_DELETE` fails with `ENOENT`), and a listener that gets the number can be registered with a kqueue that watched it. Not yet run in a guest; `run-close-kqueue-host.sh` checks the `close()` side on the host.
 
 Guest runs on a clone of a slot with darlingserver 6133d56, libkqueue 3ac3c83 and darling-xnu bd9c03a; only `close.c` and `dup2.c` differ between the two libsystem_kernel builds (control = parent of the fix, fixed = this branch's `close.c` and `dup2.c`). Both runs used the same two library builds, run four times.
 

@@ -1,6 +1,15 @@
 #include <darling/emulation/other/mach/lkm.h>
 #if defined(__aarch64__)
 #include <darling/emulation/linux_premigration/elfcalls_size.h>
+// The commpage layout (a private header)
+#define PRIVATE 1
+#include <arm/cpu_capabilities.h>
+#undef PRIVATE
+#elif defined(__ppc__)
+// The commpage layout (a private header)
+#define PRIVATE 1
+#include <machine/cpu_capabilities.h>
+#undef PRIVATE
 #endif
 
 #include <fcntl.h>
@@ -206,8 +215,68 @@ uint64_t darling_monotonic_ns(void)
 	return out;
 }
 
+#if defined(__aarch64__)
+// The commpage's USER_TIMEBASE says whether user space may read the timebase counter itself. Then
+// mach_absolute_time() is CNTVCT_EL0 plus the commpage's TIMEBASE_OFFSET, which is read on both sides
+// of the counter so that an offset changed meanwhile is noticed (Darwin's arm64 commpage layout).
+// mldr sets it for the translator, whose counter runs at the timebase's 24 MHz on CLOCK_MONOTONIC.
+// A native host leaves it clear: its counter has another rate and origin.
+static inline bool user_timebase(uint64_t* now)
+{
+	if (*(volatile uint8_t*)_COMM_PAGE_USER_TIMEBASE == USER_TIMEBASE_NONE)
+		return false;
+
+	volatile uint64_t* offset = (volatile uint64_t*)_COMM_PAGE_TIMEBASE_OFFSET;
+	uint64_t before, count;
+
+	// keeps the counter read from moving before earlier instructions
+	__builtin_arm_isb(15);
+	do {
+		before = *offset;
+		count = __builtin_arm_rsr64("CNTVCT_EL0");
+	} while (before != *offset);
+
+	*now = count + before;
+	return true;
+}
+#endif
+
+#if defined(__ppc__)
+// A PowerPC Mac's mach_absolute_time() is its time base. mldr's commpage gives the length of a tick (TIMEBASE_NS,
+// version 4 and later), and its time base runs on CLOCK_MONOTONIC in ticks of that length, the unit of
+// DARLING_MACH_TIMEBASE_NUMER/DENOM. An older mldr has no such field: then the time comes from the system call.
+static inline bool user_timebase(uint64_t* now)
+{
+	if (*(volatile uint16_t*)_COMM_PAGE_VERSION < 4
+		|| *(volatile uint32_t*)_COMM_PAGE_TIMEBASE_NS != DARLING_MACH_TIMEBASE_NUMER / DARLING_MACH_TIMEBASE_DENOM)
+		return false;
+
+	uint32_t upper, lower, again;
+	// the upper half again: a carry out of the lower half between the two reads is noticed
+	do {
+		__asm__ volatile("mftbu %0" : "=r"(upper));
+		__asm__ volatile("mftb %0" : "=r"(lower));
+		__asm__ volatile("mftbu %0" : "=r"(again));
+	} while (upper != again);
+
+	*now = ((uint64_t)upper << 32) | lower;
+	return true;
+}
+#endif
+
+// Out of line, so that the counter path of mach_absolute_time() needs no stack frame
+static __attribute__((noinline)) uint64_t monotonic_mach_time(void)
+{
+	return darling_ns_to_mach(darling_monotonic_ns());
+}
+
 VISIBLE
 uint64_t mach_absolute_time(void)
 {
-	return darling_ns_to_mach(darling_monotonic_ns());
+#if defined(__aarch64__) || defined(__ppc__)
+	uint64_t now;
+	if (user_timebase(&now))
+		return now;
+#endif
+	return monotonic_mach_time();
 }

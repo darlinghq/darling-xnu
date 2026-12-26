@@ -8,7 +8,9 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/dot_name.h>
 
 extern char* strcpy(char* dst, const char* src);
 
@@ -34,6 +36,11 @@ long sys_renameat(int oldfd, const char* oldpath, int newfd, const char* newpath
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	if (darling_last_component_dots(oldpath))
+		return darling_refuse_dot_name(vc.dfd, vc.path);
+	if (darling_last_component_dots(newpath))
+		return darling_refuse_dot_name(vc2.dfd, vc2.path);
+
 	ret = LINUX_SYSCALL(__NR_renameat, vc.dfd, vc.path, vc2.dfd, vc2.path);
 
 	if (ret < 0)
@@ -41,6 +48,7 @@ long sys_renameat(int oldfd, const char* oldpath, int newfd, const char* newpath
 
 	// the AppleDouble file with the extended attributes of the file is renamed with it
 	appledouble_rename(vc.dfd, vc.path, vc2.dfd, vc2.path);
+	darling_id_paths_renamed(vc.path, vc2.path);
 
 	return 0;
 }

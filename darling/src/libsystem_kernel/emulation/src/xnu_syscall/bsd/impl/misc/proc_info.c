@@ -229,7 +229,7 @@ static bool parse_smaps_firstline(
 	uint64_t* pri_offset,
 	uint32_t* vst_dev,
 	uint64_t* vst_ino,
-	char* vip_path
+	const char** name
 );
 static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes);
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -549,7 +549,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	char proc_path[50];
 	int fd;
 
-	__simple_sprintf(proc_path, "/proc/%d/smaps", pid);
+	__simple_sprintf(proc_path, "/proc/%d/maps", pid);
 	fd = sys_open_nocancel(proc_path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
@@ -558,6 +558,31 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	return fd;
 };
 
+// maps names a mapped file by its host path; callers get the guest path, as from PROC_PIDPATHINFO.
+// Names that are not paths ([stack], [heap]) are left alone, and so is a " (deleted)" suffix.
+static int _proc_region_path(const char* line, const char* name, char* out, size_t size)
+{
+	struct vchroot_unexpand_args args;
+
+	// a line filling the buffer was cut, and with a long prefix what is left of the path can still fit
+	if (strlen(line) >= sizeof(((struct rdline_buffer*)0)->buffer) - 1)
+		return -ENAMETOOLONG;
+
+	if (name[0] == '/')
+	{
+		strcpy(args.path, name);
+		int rv = vchroot_unexpand(&args);
+		if (rv != 0)
+			return rv;
+		name = args.path;
+	}
+	if (strlen(name) >= size)
+		return -ENAMETOOLONG;
+
+	strcpy(out, name);
+	return 0;
+}
+
 static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes)
 {
 	struct rdline_buffer buf;
@@ -565,6 +590,8 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	const char* line;
 	struct proc_regionwithpathinfo my_rpi;
 	bool foundRegion = false;
+	const char* name;
+	int path_rv = 0;
 
 	if (!buffer)
 		return -EFAULT;
@@ -575,40 +602,41 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	if (fd < 0)
 		return fd;
 
+	// there may be no mapping at all
+	my_rpi.prp_vip.vip_path[0] = '\0';
+
 	while ((line = _readline(fd, &buf)) != NULL)
 	{
-		if (!foundRegion)
+		// Searching for matching memory region.
+		// This call returns true if we see the start of another mapping.
+		if (parse_smaps_firstline(
+			line,
+			&my_rpi.prp_prinfo.pri_address,
+			&my_rpi.prp_prinfo.pri_size,
+			&my_rpi.prp_prinfo.pri_protection,
+			&my_rpi.prp_prinfo.pri_share_mode,
+			&my_rpi.prp_prinfo.pri_offset,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
+			&name
+		))
 		{
-			// Searching for matching memory region.
-			// This call returns true if we see the start of another mapping.
-			if (parse_smaps_firstline(
-				line,
-				&my_rpi.prp_prinfo.pri_address,
-				&my_rpi.prp_prinfo.pri_size,
-				&my_rpi.prp_prinfo.pri_protection,
-				&my_rpi.prp_prinfo.pri_share_mode,
-				&my_rpi.prp_prinfo.pri_offset,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
-				my_rpi.prp_vip.vip_path
-			))
+			if (only_vnodes)
 			{
-				if (only_vnodes)
-				{
-					// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
-					// a path) that ends above the address: the one containing it, or else the next one.
-					if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && my_rpi.prp_vip.vip_path[0] == '/')
-						foundRegion = true;
-				}
-				else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
-				{
+				// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
+				// a path) that ends above the address: the one containing it, or else the next one.
+				if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && name[0] == '/')
 					foundRegion = true;
-				}
 			}
-		}
-		else
-		{
-			// TODO: Parse additional information (e.g. RSS)
+			else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
+			{
+				foundRegion = true;
+			}
+			if (foundRegion)
+			{
+				path_rv = _proc_region_path(line, name, my_rpi.prp_vip.vip_path, sizeof(my_rpi.prp_vip.vip_path));
+				break;
+			}
 		}
 	}
 	close_internal(fd);
@@ -624,6 +652,9 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 		// (observed on macOS 26.7.3 and 10.14.4); PROC_PIDREGIONPATHINFO keeps ESRCH.
 		return -EINVAL;
 	}
+
+	if (path_rv != 0)
+		return path_rv;
 
 	memcpy(buffer, &my_rpi, sizeof(my_rpi));
 	// proc_pidinfo returns the number of bytes it filled in
@@ -641,6 +672,8 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 	struct rdline_buffer readline_buffer;
 	const char* line;
 	bool found = false;
+	const char* name;
+	int path_rv = 0;
 
 	if (!buffer)
 		return -EFAULT;
@@ -650,6 +683,9 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 	fd = _proc_pidinfo_regionpath_setup(pid, &readline_buffer);
 	if (fd < 0)
 		return fd;
+
+	// there may be no mapping at all
+	my_rp.prpo_path[0] = '\0';
 
 	while ((line = _readline(fd, &readline_buffer)) != NULL) {
 		if (parse_smaps_firstline(
@@ -661,16 +697,23 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 			NULL,
 			NULL,
 			NULL,
-			my_rp.prpo_path
+			&name
 		)) {
 			if (arg >= my_rp.prpo_addr && arg < (my_rp.prpo_addr + my_rp.prpo_regionlength)) {
-				found = true;
+				// XNU's proc_pidregionpath() answers EINVAL for a region with no vnode behind it
+				if (name[0] == '/') {
+					found = true;
+					path_rv = _proc_region_path(line, name, my_rp.prpo_path, sizeof(my_rp.prpo_path));
+				}
 				break;
 			}
 		}
 	}
 
 	close_internal(fd);
+
+	if (path_rv != 0)
+		return path_rv;
 
 	memcpy(buffer, &my_rp, sizeof(my_rp));
 	return found ? strlen(my_rp.prpo_path) : -EINVAL;
@@ -687,7 +730,7 @@ static bool parse_smaps_firstline(
 	uint64_t* pri_offset,
 	uint32_t* vst_dev,
 	uint64_t* vst_ino,
-	char* vip_path
+	const char** name
 )
 {
 	const char* p;
@@ -761,8 +804,8 @@ static bool parse_smaps_firstline(
 	// Read file name (may be empty)
 	while (*p == ' ')
 		p++;
-	if (*p && vip_path) // Is file name present? (and the caller wants it)
-		strcpy(vip_path, p);
+	if (name)
+		*name = p; // empty for a mapping without one
 
 	return true;
 }
