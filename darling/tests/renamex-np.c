@@ -1,6 +1,8 @@
 // renamex_np(2) and renameatx_np(2): RENAME_SWAP exchanges two existing names atomically, RENAME_EXCL refuses to
 // replace an existing destination, flags 0 behave like rename(2). Black-box checks of the documented contract
 // (renamex_np(2) on macOS); a missing syscall (ENOSYS) fails the rename checks.
+// Optional argument: a directory on a file system without RENAME_NOREPLACE / RENAME_EXCHANGE (on Linux a FUSE mount
+// such as libfuse's passthrough_ll, or NFS), where the same checks run again: Darling emulates both there (x86sim#630).
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -11,7 +13,7 @@
 #include <unistd.h>
 
 static int g_failures;
-static char g_dir[] = "/tmp/renamex-np-XXXXXX";
+static char g_dir[1024] = "/tmp/renamex-np-XXXXXX";
 
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %d: %s (errno %d)\n", __LINE__, #cond, errno); g_failures++; } } while (0)
 
@@ -65,13 +67,14 @@ static int remove_entry(const char* entry, const struct stat* st, int type, stru
 	return remove(entry);
 }
 
-int main(void)
+static int run(void)
 {
 	int dirfd, subfd;
 
 	if (mkdtemp(g_dir) == NULL)
 	{
-		printf("FAIL: mkdtemp (errno %d)\n", errno);
+		printf("FAIL: mkdtemp %s (errno %d)\n", g_dir, errno);
+		g_failures++;
 		return 1;
 	}
 
@@ -136,8 +139,30 @@ int main(void)
 	close(dirfd);
 	close(subfd);
 
-	CHECK(nftw(g_dir, remove_entry, 16, FTW_DEPTH | FTW_PHYS) == 0);
+	// a directory moved below itself is EINVAL, with RENAME_EXCL as without (macOS 26.7.3 on APFS and on FAT)
+	CHECK(mkdir(path("up"), 0700) == 0);
+	errno = 0;
+	CHECK(renamex_np(path("up"), path("up/down"), RENAME_EXCL) == -1 && errno == EINVAL);
+	errno = 0;
+	CHECK(renamex_np(path("up"), path("up/down"), 0) == -1 && errno == EINVAL);
+	CHECK(exists("up") && !exists("up/down"));
 
+	// a directory takes a free name with RENAME_EXCL
+	CHECK(renamex_np(path("up"), path("up2"), RENAME_EXCL) == 0);
+	CHECK(!exists("up") && exists("up2"));
+
+	CHECK(nftw(g_dir, remove_entry, 16, FTW_DEPTH | FTW_PHYS) == 0);
+	return 0;
+}
+
+int main(int argc, char** argv)
+{
+	run();
+	if (argc > 1)
+	{
+		snprintf(g_dir, sizeof(g_dir), "%s/renamex-np-XXXXXX", argv[1]);
+		run();
+	}
 	if (g_failures == 0)
 		printf("PASS: renamex_np and renameatx_np\n");
 	return g_failures != 0;

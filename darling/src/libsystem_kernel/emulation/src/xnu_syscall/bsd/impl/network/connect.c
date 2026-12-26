@@ -15,6 +15,27 @@ extern __SIZE_TYPE__ strlen(const char* src);
 extern char* strcpy(char* dest, const char* src);
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 
+// libkqueue's, when it's there (for-libkqueue.h)
+__attribute__((weak))
+__attribute__((visibility("default")))
+void kqueue_socket_changed(int fd)
+{
+	// x86Sim: on the simulator's libSystem libkqueue is libkqueue_sim, found by name (foreign_hook.h)
+	FOREIGN_HOOK(void (*)(int), foreign, "__darling_sim_kqueue_socket_changed");
+	if (foreign)
+		foreign(fd);
+}
+
+// x86Sim: libkqueue's, when it's there (for-libkqueue.h)
+__attribute__((weak))
+__attribute__((visibility("default")))
+void kqueue_socket_unpark(int fd)
+{
+	FOREIGN_HOOK(void (*)(int), foreign, "__darling_sim_kqueue_socket_unpark");
+	if (foreign)
+		foreign(fd);
+}
+
 // Must be included after strncpy
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
@@ -88,6 +109,12 @@ static long sys_connect_common(int fd, const void* name, int socklen, bool cance
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
+
+	// connected, or failed; a connect still in progress changes nothing yet
+	if (ret != -EINPROGRESS && ret != -EALREADY)
+		SOCKET_CHANGED(fd);
+	// x86Sim: but it ends the hang-up of a socket that was never connected (libkqueue parks knotes on that)
+	SOCKET_UNPARK(fd);
 
 	return ret;
 }
