@@ -25,6 +25,8 @@ long sockopt_extra_get_dontfrag(int fd, int level, void* optval, int* optlen);
 
 // TCP_CONNECTION_INFO (<netinet/tcp.h>), filled in from Linux's TCP_INFO
 long sockopt_extra_get_tcp_connection_info(int fd, void* optval, int* optlen);
+// It can only be read: always an error
+long sockopt_extra_set_tcp_connection_info(int fd, const void* optval, int optlen);
 
 // Track the program's own IP_PKTINFO separately from the one enabled for IP_RECVIF/IP_RECVDSTADDR.
 void sockopt_extra_note_pktinfo(int fd, int on);

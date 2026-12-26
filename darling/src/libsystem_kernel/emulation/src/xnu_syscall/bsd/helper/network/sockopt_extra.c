@@ -257,28 +257,51 @@ static uint32_t segments_to_bytes(uint32_t segments, uint32_t segment_size)
 	return bytes > UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
 }
 
+static long get_socket_int(int fd, int optname)
+{
+	int value = 0;
+	unsigned int len = sizeof(value);
+	const long r = l_getsockopt(fd, L_SOL_SOCKET, optname, &value, &len);
+	return r < 0 ? errno_linux_to_bsd(r) : value;
+}
+
+// What macOS says to a TCP option on a socket of this domain (SO_DOMAIN's value or an error): 0 if it is TCP
+static long check_tcp_socket(int fd, long domain)
+{
+	if (domain < 0)
+		return domain;
+	if (domain != L_AF_INET && domain != L_AF_INET6)
+		return -EOPNOTSUPP;
+	const long protocol = get_socket_int(fd, L_SO_PROTOCOL);
+	if (protocol < 0)
+		return protocol;
+	return protocol == L_IPPROTO_TCP ? 0 : -EINVAL;
+}
+
+long sockopt_extra_set_tcp_connection_info(int fd, const void* optval, int optlen)
+{
+	if (optval == NULL && optlen != 0)
+		return -EFAULT; // comes first on macOS, even for a bad descriptor
+	const long r = check_tcp_socket(fd, get_socket_int(fd, L_SO_DOMAIN));
+	return r < 0 ? r : -ENOPROTOOPT;
+}
+
 // Fields Linux has no counterpart for stay 0: the most recent round trip time, the out of order bytes (Linux counts
 // packets) and most of the TCP Fast Open flags. So do those the running kernel is too old to fill in.
 // Test: tests/src/tcp_connection_info.c in darling
 long sockopt_extra_get_tcp_connection_info(int fd, void* optval, int* optlen)
 {
-	int domain = 0, protocol = 0;
-	unsigned int len = sizeof(domain);
-	long r = l_getsockopt(fd, L_SOL_SOCKET, L_SO_DOMAIN, &domain, &len);
+	const long domain = get_socket_int(fd, L_SO_DOMAIN);
+	// macOS looks at the descriptor before this pointer, and at the kind of socket after it
+	if (domain >= 0 && optlen == NULL)
+		return -EFAULT;
+	long r = check_tcp_socket(fd, domain);
 	if (r < 0)
-		return errno_linux_to_bsd(r);
-	if (domain != L_AF_INET && domain != L_AF_INET6)
-		return -EOPNOTSUPP;
-	len = sizeof(protocol);
-	r = l_getsockopt(fd, L_SOL_SOCKET, L_SO_PROTOCOL, &protocol, &len);
-	if (r < 0)
-		return errno_linux_to_bsd(r);
-	if (protocol != L_IPPROTO_TCP)
-		return -EINVAL;
+		return r;
 
 	struct l_tcp_info in;
 	memset(&in, 0, sizeof(in));
-	len = sizeof(in);
+	unsigned int len = sizeof(in);
 	r = l_getsockopt(fd, L_IPPROTO_TCP, L_TCP_INFO, &in, &len);
 	if (r < 0)
 		return errno_linux_to_bsd(r);
@@ -316,8 +339,6 @@ long sockopt_extra_get_tcp_connection_info(int fd, void* optval, int* optlen)
 	out.tcpi_rxpackets = in.data_segs_in;
 	out.tcpi_rxbytes = in.bytes_received;
 
-	if (optlen == NULL)
-		return -EFAULT;
 	if (optval == NULL)
 	{
 		*optlen = 0;
