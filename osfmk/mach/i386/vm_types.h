@@ -67,7 +67,8 @@
 #ifndef _MACH_I386_VM_TYPES_H_
 #define _MACH_I386_VM_TYPES_H_
 
-#if defined (__i386__) || defined (__x86_64__)
+/* mldr includes this one on every Linux host, see src/startup/mldr/include/mach/machine/vm_types.h. */
+#if defined (__i386__) || defined (__x86_64__) || defined (__linux__)
 
 #ifndef ASSEMBLER
 
@@ -157,6 +158,6 @@ typedef uint32_t                vm32_size_t;
  */
 #define MACH_MSG_TYPE_INTEGER_T MACH_MSG_TYPE_INTEGER_32
 
-#endif /* defined (__i386__) || defined (__x86_64__) */
+#endif /* defined (__i386__) || defined (__x86_64__) || defined (__linux__) */
 
 #endif  /* _MACH_I386_VM_TYPES_H_ */
