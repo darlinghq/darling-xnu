@@ -103,7 +103,10 @@ struct thsc_time_energy_cpi {
 
 #include <stddef.h>
 #include <Availability.h>
+/* DARLING: the SDK has no AvailabilityInternalPrivate.h; Availability.h defines __SPI_AVAILABLE */
+#if __has_include(<AvailabilityInternalPrivate.h>)
 #include <AvailabilityInternalPrivate.h>
+#endif
 
 __BEGIN_DECLS
 

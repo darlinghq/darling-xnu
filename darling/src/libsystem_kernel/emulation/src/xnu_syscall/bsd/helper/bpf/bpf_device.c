@@ -61,6 +61,8 @@
 #include <libsimple/lock.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
@@ -117,6 +119,24 @@ extern __SIZE_TYPE__ strlen(const char* s);
 #ifndef BIOCGPKTHDRV2
 #	define BIOCGPKTHDRV2 _IOW('B', 133, int)
 #endif
+#ifndef BIOCSHDRCOMP
+#	define BIOCSHDRCOMP _IOW('B', 135, int)
+#endif
+#ifndef BIOCGHDRCOMPON
+#	define BIOCGHDRCOMPON _IOR('B', 137, int)
+#endif
+#ifndef BIOCGDIRECTION
+#	define BIOCGDIRECTION _IOR('B', 138, int)
+#endif
+#ifndef BIOCSDIRECTION
+#	define BIOCSDIRECTION _IOW('B', 139, int)
+#endif
+// BIOCSDIRECTION values, a mask of the directions to capture.
+#ifndef BPF_D_IN
+#	define BPF_D_IN 0x1
+#	define BPF_D_OUT 0x2
+#	define BPF_D_INOUT 0x3
+#endif
 
 // The extended record header selected with BIOCSEXTHDR (Darwin's
 // struct bpf_hdr_ext). The first fields are those of struct bpf_hdr.
@@ -126,24 +146,28 @@ struct bpf_ext_record_header {
 	uint32_t caplen;
 	uint32_t datalen;
 	uint16_t hdrlen;
-	uint16_t flags;
+	uint8_t complen;
+	uint8_t flags;
 	int32_t pid;
 	char comm[17];
-	uint8_t pad;
 	uint8_t pktflags;
-	uint8_t proto;
+	uint16_t trace_tag;
 	uint32_t svc;
 	uint32_t flowid;
 	uint32_t unsent_bytes;
 	uint32_t unsent_snd;
+	uint32_t comp_gencnt;
 };
-_Static_assert(sizeof(struct bpf_ext_record_header) == 60, "bpf_hdr_ext is 60 bytes");
-_Static_assert(offsetof(struct bpf_ext_record_header, flags) == 18, "bh_flags offset");
+_Static_assert(sizeof(struct bpf_ext_record_header) == 64, "bpf_hdr_ext is 64 bytes");
+_Static_assert(offsetof(struct bpf_ext_record_header, flags) == 19, "bh_flags offset");
 _Static_assert(offsetof(struct bpf_ext_record_header, svc) == 44, "bh_svc offset");
 #define BPF_EXT_FLAG_DIR_OUT 0x0001
 
 // struct bpf_hdr without its trailing padding (SIZEOF_BPF_HDR).
 #define BPF_RECORD_HEADER_SIZE 18
+// struct bpf_comp_hdr, used after BIOCSHDRCOMP. Records are never compressed
+// (bh_complen stays 0), but readers look at that byte.
+#define BPF_COMP_RECORD_HEADER_SIZE 20
 
 // Defaults of XNU's debug.bpf_bufsize and debug.bpf_maxbufsize.
 #define BPF_DEFAULT_BUFSIZE 4096
@@ -167,6 +191,7 @@ _Static_assert(offsetof(struct bpf_ext_record_header, svc) == 44, "bh_svc offset
 #define LINUX_SO_DETACH_FILTER 27
 // Linux classic BPF ancillary load: 1 if the frame's VLAN tag was taken out.
 #define LINUX_SKF_AD_VLAN_TAG_PRESENT (0xfffff000u + 48)
+#define LINUX_SKF_AD_PKTTYPE (0xfffff000u + 4)
 #define LINUX_SO_TIMESTAMP 29
 #define LINUX_SCM_TIMESTAMP LINUX_SO_TIMESTAMP
 #define LINUX_SOL_PACKET 263
@@ -284,6 +309,7 @@ struct bpf_desc {
 
 	// Interface (BIOCSETIF)
 	int bound;
+	int loopback_tx;     // socket for writes on loopback; -1 until the first one
 	int ifindex;
 	char ifname[IFNAMSIZ];
 	uint16_t hatype;
@@ -294,7 +320,8 @@ struct bpf_desc {
 	// Flags set with ioctls
 	int promisc;
 	int immediate;
-	int seesent;
+	u_int direction;     // BPF_D_*
+	int hdrcomp;         // BIOCSHDRCOMP
 	int hdrcmplt;
 	int exthdr;
 	int wantpktap;
@@ -407,6 +434,7 @@ static struct bpf_desc* desc_alloc(void)
 	memset(d, 0, sizeof(*d));
 	libsimple_lock_init(&d->lock);
 	d->refs = 1;
+	d->loopback_tx = -1;
 	return d;
 }
 
@@ -426,6 +454,11 @@ static void desc_release(struct bpf_desc* d)
 		sys_munmap(d->filter, d->filter_alloc);
 	if (d->scratch)
 		sys_munmap(d->scratch, d->bufs_alloc);
+	if (d->loopback_tx >= 0)
+	{
+		guard_table_remove(d->loopback_tx);
+		close_internal(d->loopback_tx);
+	}
 	sys_munmap(d, sizeof(*d));
 }
 
@@ -614,7 +647,7 @@ long bpf_device_open(int minor, int bsd_flags)
 	d->minor = minor;
 	d->oflags = bsd_flags;
 	d->blen = BPF_DEFAULT_BUFSIZE;
-	d->seesent = 1;
+	d->direction = BPF_D_INOUT;
 	d->signal = SIGIO;
 
 	// Receive timestamps, and the original length and VLAN tag of each
@@ -637,7 +670,8 @@ long bpf_device_open(int minor, int bsd_flags)
 
 static uint32_t record_header_len(const struct bpf_desc* d)
 {
-	uint32_t size = d->exthdr ? sizeof(struct bpf_ext_record_header) : BPF_RECORD_HEADER_SIZE;
+	uint32_t size = d->exthdr ? sizeof(struct bpf_ext_record_header)
+		: d->hdrcomp ? BPF_COMP_RECORD_HEADER_SIZE : BPF_RECORD_HEADER_SIZE;
 	// Pad so that the data after the link header is 32-bit aligned.
 	return WORDALIGN(d->linkhdr + size) - d->linkhdr;
 }
@@ -685,6 +719,22 @@ static void apply_filter_locked(int fd, struct bpf_desc* d)
 	if (!d->bound)
 		return;
 
+	// Linux also delivers the received copy of each loopback packet, which
+	// Darwin's lo0 does not tap. Dropped in the kernel, it takes no room in the
+	// socket and is not counted.
+	if (d->dlt == DLT_NULL)
+	{
+		struct bpf_program_insn outgoing_only[] = {
+			{ 0x20 /* ld w abs */, 0, 0, LINUX_SKF_AD_PKTTYPE },
+			{ 0x15 /* jeq k */, 0, 1, LINUX_PACKET_OUTGOING },
+			{ 0x06 /* ret k */, 0, 0, 0xffffffffu },
+			{ 0x06 /* ret k */, 0, 0, 0 },
+		};
+		struct linux_sock_fprog prog = { 4, outgoing_only };
+		l_setsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_ATTACH_FILTER, &prog, sizeof(prog));
+		return;
+	}
+
 	// The Linux kernel sees the same bytes as the program only for these
 	// link types; DLT_NULL frames are rewritten here first.
 	if (d->filter && (d->dlt == DLT_EN10MB || d->dlt == DLT_RAW))
@@ -729,11 +779,9 @@ static void apply_direction_locked(int fd, struct bpf_desc* d)
 {
 	if (!d->bound)
 		return;
-	// On loopback every packet also comes back in as received, so the
-	// outgoing copy is always dropped. Elsewhere it is wanted unless
-	// BIOCSSEESENT turned it off. Packets are filtered on direction in
-	// read() as well; this only spares the kernel the work.
-	int ignore = d->hatype == LINUX_ARPHRD_LOOPBACK || !d->seesent;
+	// Packets are filtered on direction in read() as well; this only spares
+	// the kernel the work.
+	int ignore = !(d->direction & BPF_D_OUT);
 	l_setsockopt(fd, LINUX_SOL_PACKET, LINUX_PACKET_IGNORE_OUTGOING, &ignore, sizeof(ignore));
 }
 
@@ -913,7 +961,9 @@ static int prepare_capture(struct bpf_desc* d, uint8_t* frame, uint32_t got, uin
 	const struct linux_sockaddr_ll* from, struct bpf_capture* cap)
 {
 	cap->outgoing = from->sll_pkttype == LINUX_PACKET_OUTGOING;
-	if (cap->outgoing && (d->hatype == LINUX_ARPHRD_LOOPBACK || !d->seesent))
+	// As on Darwin, loopback packets are only ever outgoing.
+	if (cap->outgoing ? !(d->direction & BPF_D_OUT)
+		: d->dlt == DLT_NULL || !(d->direction & BPF_D_IN))
 		return 0;
 
 	switch (d->dlt)
@@ -1192,6 +1242,28 @@ static long bpf_read(int fd, struct bpf_desc* d, uint8_t* buf, uint32_t len)
 
 // --- write ----------------------------------------------------------------
 
+// Linux hides a socket's own transmissions from it, and on loopback only the
+// outgoing copy is captured, so writes there go through a socket of their own.
+static int loopback_tx_locked(struct bpf_desc* d)
+{
+	if (d->loopback_tx < 0)
+	{
+		long tx = l_socket(LINUX_AF_PACKET, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, 0);
+		if (tx < 0)
+			return errno_linux_to_bsd(tx);
+		tx = darling_internal_fd(tx);
+		// Kept because closing a packet socket takes milliseconds.
+		int rv = guard_table_add(tx, guard_flag_prevent_close, NULL);
+		if (rv < 0)
+		{
+			close_internal(tx);
+			return rv;
+		}
+		d->loopback_tx = tx;
+	}
+	return d->loopback_tx;
+}
+
 static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t len)
 {
 	if ((d->oflags & O_ACCMODE) == O_RDONLY)
@@ -1204,12 +1276,15 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	int hdrcmplt = d->hdrcmplt;
 	uint8_t hwaddr[6];
 	memcpy(hwaddr, d->hwaddr, sizeof(hwaddr));
+	int tx = bound && len != 0 && dlt == DLT_NULL ? loopback_tx_locked(d) : fd;
 	libsimple_lock_unlock(&d->lock);
 
 	if (!bound)
 		return -ENXIO;
 	if (len == 0)
 		return 0;
+	if (tx < 0)
+		return tx;
 
 	struct linux_sockaddr_ll to;
 	memset(&to, 0, sizeof(to));
@@ -1296,7 +1371,7 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	msg.msg_iov = iov;
 	msg.msg_iovlen = iovcnt;
 
-	long rv = l_sendmsg(fd, &msg, 0);
+	long rv = l_sendmsg(tx, &msg, 0);
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 	return len;
@@ -1485,11 +1560,36 @@ static int bpf_ioctl(int fd, struct bpf_desc* d, unsigned int cmd, void* arg)
 			return 0;
 
 		case BIOCGSEESENT:
-			*(u_int*) arg = d->seesent;
+			*(u_int*) arg = (d->direction & BPF_D_OUT) != 0;
 			return 0;
 		case BIOCSSEESENT:
-			d->seesent = *(u_int*) arg;
+			d->direction = *(u_int*) arg ? BPF_D_INOUT : BPF_D_IN;
 			apply_direction_locked(fd, d);
+			return 0;
+		case BIOCGDIRECTION:
+			*(u_int*) arg = d->direction;
+			return 0;
+		case BIOCSDIRECTION:
+		{
+			u_int direction = *(u_int*) arg;
+			if (direction > BPF_D_INOUT)
+				return -EINVAL;
+			d->direction = direction;
+			apply_direction_locked(fd, d);
+			return 0;
+		}
+		case BIOCSHDRCOMP:
+		{
+			int hdrcomp = *(int*) arg;
+			// XNU cannot change the record layout once an interface is attached.
+			if ((hdrcomp != 0 && hdrcomp != 1) || d->bound)
+				return -EINVAL;
+			d->hdrcomp = hdrcomp;
+			return 0;
+		}
+		case BIOCGHDRCOMPON:
+			// Requested or not, records are never compressed.
+			*(int*) arg = 0;
 			return 0;
 
 		case BIOCGRSIG:
