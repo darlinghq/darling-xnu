@@ -12,6 +12,7 @@
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+#include <darling/emulation/common/xsym.h>
 
 long sys_lstat(const char* path, struct stat* stat)
 {
@@ -46,6 +47,7 @@ long sys_lstat(const char* path, struct stat* stat)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	xsym_stat_fixup(LINUX_AT_FDCWD, vc.path, &lstat);
 	stat_linux_to_bsd(&lstat, stat);
 	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 #if defined(__aarch64__) || defined(__arm64__)
@@ -92,6 +94,7 @@ long sys_lstat64(const char* path, darling_stat64_t* stat)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	xsym_stat_fixup(LINUX_AT_FDCWD, vc.path, &lstat);
 	stat_linux_to_bsd64(&lstat, stat);
 	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 	struct darling_birthtime birth;
