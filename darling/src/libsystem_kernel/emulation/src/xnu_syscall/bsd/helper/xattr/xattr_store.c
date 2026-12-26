@@ -11,6 +11,9 @@
  * - The resource fork is written the way macOS writes it: setxattr writes the data at `position` and the fork
  *   keeps its old end if the data stops short of it, so a position other than 0 and a shorter value both work
  *   on the part of the fork they cover; getxattr reads from `position` and stops at the end of the buffer.
+ *   A fork in the sidecar is written and read where it is, as xnu does (appledouble_write_rsrc), so a fork
+ *   that is written in pieces costs what is written; a native one is rewritten whole, which the host's limit
+ *   on the size of an attribute keeps small.
  */
 
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
@@ -333,8 +336,35 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 	if (len > 0)
 		existing = (unsigned long) len;
 
+	// QUIRK: an empty write at a position other than 0 succeeds and changes nothing, also beyond the end of the
+	// fork: it does not grow it. Not documented. Evidence: black-box observation on macOS 26.7.3 and 10.14.4, APFS
+	// volumes (tier 2). (On a FAT volume, 10.14.4 leaves a file whose attributes cannot be read any more, and 26.7.3
+	// refuses to write the fork at all; neither is followed.) Test: test_resource_fork_empty_write in
+	// darling's xattr_appledouble
+	if (size == 0 && pos != 0)
+		return 0;
+
 	if (pos == 0 && size >= existing)
 		return xs_set_plain(t, name, value, size, 0);
+
+	// a fork in the sidecar stays there (it only grows) and is written where it is
+	if (existing != 0)
+	{
+		char lname[XATTR_LINUX_NAME_BUFSIZE];
+		char buf[XS_PATH_MAX];
+		const char* path;
+		int dfd;
+
+		r = xattr_name_to_linux(name, lname);
+		if (r < 0)
+			return r;
+		if (xs_is_missing(xs_nat_get(t, lname, NULL, 0)) && xs_location(t, &dfd, &path, buf) == 0)
+		{
+			r = appledouble_write_rsrc(dfd, path, value, size, pos);
+			if (r != APPLEDOUBLE_REWRITE)
+				return r;
+		}
+	}
 
 	// QUIRK: setxattr of the resource fork writes the data at `position` and leaves the rest of the fork alone:
 	// the fork grows if the data ends beyond its end and never shrinks, and the bytes between an old end and a

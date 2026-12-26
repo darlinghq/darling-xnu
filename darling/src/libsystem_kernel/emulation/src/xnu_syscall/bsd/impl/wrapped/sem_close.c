@@ -10,7 +10,7 @@
 
 extern struct elf_calls* elfcalls(void);
 
-long sys_sem_close(int sem)
+long sys_sem_close(int* sem)
 {
 #ifndef VARIANT_DYLD
 	int ret;
