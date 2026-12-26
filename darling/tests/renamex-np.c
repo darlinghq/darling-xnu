@@ -2,7 +2,7 @@
 // replace an existing destination, flags 0 behave like rename(2). Black-box checks of the documented contract
 // (renamex_np(2) on macOS); a missing syscall (ENOSYS) fails the rename checks.
 // Optional argument: a directory on a file system without RENAME_NOREPLACE / RENAME_EXCHANGE (on Linux a FUSE mount
-// such as libfuse's passthrough_ll, or NFS), where the same checks run again: Darling emulates both there (x86sim#630).
+// such as libfuse's passthrough_ll, or NFS), where the same checks run again: Darling emulates both there.
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>

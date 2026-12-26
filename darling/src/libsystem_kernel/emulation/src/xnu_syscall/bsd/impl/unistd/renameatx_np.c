@@ -53,13 +53,11 @@ static int rename_exists(const char* path)
 	return LINUX_SYSCALL(RENAMEX_NR_FSTATAT, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW) == 0;
 }
 
-// x86Sim: RENAME_EXCL and RENAME_SWAP where the Linux file system has neither (FUSE, NFS, SMB, 9p: renameat2 says
-// EINVAL). The iOS simulator only runs on APFS, which has both, and its daemons count on them: containermanagerd puts
-// a new container's metadata in place with one, so on such a data root no system container was made, lsd aborted at
-// every launch ("Error getting container url") and the phone stayed at the Apple logo (x86sim#630). Here they keep
-// their outcome but not their atomicity: EXCL is a hard link and an unlink (a check and a rename for a directory or a
-// file system without hard links), SWAP three renames through a free name, undone as far as they got when one fails.
-// Linux error codes. Test: darling/tests/renamex-np.c with a directory on such a file system.
+// RENAME_EXCL and RENAME_SWAP where the Linux file system has neither (FUSE, NFS, SMB, 9p: renameat2 says EINVAL).
+// macOS programs count on them (APFS has both). Here they keep their outcome but not their atomicity: EXCL is a hard
+// link and an unlink (a check and a rename for a directory or a file system without hard links), SWAP three renames
+// through a free name, undone as far as they got when one fails. Linux error codes.
+// Test: darling/tests/renamex-np.c with a directory on such a file system.
 static long rename_emulated(const char* from, const char* to, unsigned int linux_flags)
 {
 	long ret;
