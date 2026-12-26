@@ -233,6 +233,11 @@ retry:
 	if (ret >= sizeof(dserver_s2c_callhdr_t)) {
 		dserver_s2c_callhdr_t* callhdr = out_message->msg_iov->iov_base;
 
+		if (callhdr->call_number == DSERVER_S2C_CALL_NUMBER_WITHOUT_SEQUENCE) {
+			__simple_printf("darlingserver is older than libsystem_kernel; install both from the same build\n");
+			__simple_abort();
+		}
+
 		if (callhdr->call_number == DSERVER_S2C_CALL_NUMBER) {
 			// this is an S2C call
 			// handle it
