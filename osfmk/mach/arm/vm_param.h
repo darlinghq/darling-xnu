@@ -167,7 +167,8 @@ extern int PAGE_SHIFT_CONST;
 
 /* system-wide values */
 #define MACH_VM_MIN_ADDRESS_RAW 0x0ULL
-#if defined(PLATFORM_MacOSX) || defined(PLATFORM_DriverKit)
+/* DARLING: programs built against the SDK don't define PLATFORM_<name>, and they run on macOS, not iOS. */
+#if defined(PLATFORM_MacOSX) || defined(PLATFORM_DriverKit) || !defined(KERNEL)
 #define MACH_VM_MAX_ADDRESS_RAW 0x00007FFFFE000000ULL
 #else
 #define MACH_VM_MAX_ADDRESS_RAW 0x0000000FC0000000ULL
