@@ -191,6 +191,7 @@ static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64
 		uint32_t registered[TASK_PORT_REGISTER_MAX];
 		uint32_t bootstrap_count = 0;
 		uint32_t registered_count = 0;
+		bool has_exceptions = false;
 		for (int i = 0; i < actions->pspa_count; ++i) {
 			const _ps_port_action_t* action = &actions->pspa_actions[i];
 			if (action->port_type == PSPA_SPECIAL && action->which == TASK_BOOTSTRAP_PORT) {
@@ -200,17 +201,26 @@ static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64
 					return -EINVAL;
 				}
 				registered[registered_count++] = action->new_port;
+			} else if (action->port_type == PSPA_EXCEPTION) {
+				has_exceptions = true;
 			}
 		}
 
-		if (bootstrap_count == 0 && registered_count == 0) {
+		if (bootstrap_count == 0 && registered_count == 0 && !has_exceptions) {
 			return 0;
 		}
 		// Keep the relative order of both the bootstrap assignments and the registered slots.
 		for (uint32_t i = 0; i < registered_count; ++i) {
 			names[bootstrap_count + i] = registered[i];
 		}
-		return errno_linux_to_bsd(dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket));
+		int ret = dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket);
+		for (int i = 0; ret == 0 && i < actions->pspa_count; ++i) {
+			const _ps_port_action_t* action = &actions->pspa_actions[i];
+			if (action->port_type == PSPA_EXCEPTION)
+				ret = dserver_rpc_spawn_ports_add_exception(*ticket, action->mask, action->new_port,
+					action->behavior, action->flavor);
+		}
+		return errno_linux_to_bsd(ret);
 }
 
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
