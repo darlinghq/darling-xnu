@@ -166,14 +166,21 @@ retry:
 		{
 			mach_msg_header_t* const rcv_buffer = rcv_msg ? rcv_msg : msg;
 			const mach_msg_return_t mr = (code >= 0) ? (code & ~DSERVER_MACH_MSG_OOL_COPIED_IN) : MACH_MSG_SUCCESS;
-			const bool received = (option & MACH_RCV_MSG) && code >= 0 && mr == MACH_MSG_SUCCESS;
-			const bool too_large = (option & MACH_RCV_MSG) && (option & MACH_RCV_LARGE) && code >= 0 && mr == MACH_RCV_TOO_LARGE;
+			const mach_msg_return_t mr_base = mr & ~MACH_MSG_MASK;
+			const bool received = (option & MACH_RCV_MSG) && code >= 0 && (
+				mr_base == MACH_MSG_SUCCESS ||
+				mr_base == MACH_RCV_HEADER_ERROR ||
+				mr_base == MACH_RCV_BODY_ERROR ||
+				(mr_base == MACH_RCV_TOO_LARGE && !(option & MACH_RCV_LARGE)));
+			const bool too_large = (option & MACH_RCV_MSG) && (option & MACH_RCV_LARGE) && code >= 0 && mr_base == MACH_RCV_TOO_LARGE;
+			const bool sent = code >= 0 && ((code & DSERVER_MACH_MSG_OOL_COPIED_IN) || mr_base == MACH_MSG_SUCCESS ||
+				(mr_base & 0x10004000u) == 0x10004000u);
 			if ((option & MACH_SEND_MSG) && !((received || too_large) && rcv_buffer == msg))
-				mach_msg_order_unsend(msg, send_size);
+				mach_msg_order_unsend(msg, send_size, sent);
 			if (received)
 				mach_msg_order_received(rcv_buffer, rcv_size);
 			else if (too_large)
-				mach_msg_order_header(rcv_buffer);
+				mach_msg_order_header(rcv_buffer, rcv_size, (option & MACH_RCV_LARGE_IDENTITY) != 0);
 			if (auxiliary && auxiliary->receive_size && (option & MACH_RCV_MSG) &&
 			    (received || mr == MACH_RCV_TOO_LARGE)) {
 				uint32_t header[2];

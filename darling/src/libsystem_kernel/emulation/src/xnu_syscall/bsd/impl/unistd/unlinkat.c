@@ -10,6 +10,7 @@
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/dot_name.h>
 
 
 extern char* strcpy(char* dst, const char* src);
@@ -34,6 +35,9 @@ long sys_unlinkat(int fd, const char* path, int flag)
 	linux_flags = atflags_bsd_to_linux(flag & ~BSD_AT_SYMLINK_NOFOLLOW_ANY);
 	if (linux_flags == LINUX_AT_INVALID)
 		return -EINVAL;
+
+	if ((linux_flags & LINUX_AT_REMOVEDIR) && darling_last_component_dots(path) == 1)
+		return darling_refuse_dot_name(vc.dfd, vc.path);
 
 	// the AppleDouble file with the extended attributes of the file goes with it
 	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path);

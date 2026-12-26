@@ -1452,6 +1452,19 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 		return -LINUX_ENAMETOOLONG;
 	link[rv] = '\0';
 
+	// Linux appends " (deleted)" once the file is unlinked; macOS (observed on 26.1) keeps the original path. The
+	// suffix is real only if that exact name exists and is this very file. See vchroot-fdpath-unlinked.md.
+	if (rv > 10 && memcmp(link + rv - 10, " (deleted)", 10) == 0)
+	{
+		stat_t fst, nst;
+		if (LINUX_SYSCALL(VCH_NR_FSTAT, args->fd, &fst) == 0 &&
+			!(vch_lstat(link, &nst) == 0 && nst.st_dev == fst.st_dev && nst.st_ino == fst.st_ino))
+		{
+			rv -= 10;
+			link[rv] = '\0';
+		}
+	}
+
 	if (rv >= prefix_path_len && strncmp(link, prefix_path, prefix_path_len) == 0 &&
 		(link[prefix_path_len] == '\0' || link[prefix_path_len] == '/'))
 	{
