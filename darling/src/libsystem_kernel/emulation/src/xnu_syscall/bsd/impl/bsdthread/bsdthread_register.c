@@ -91,7 +91,8 @@ long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
 	// libpthread has set up the TSD of this thread, and it does so for every thread it creates later
 	g_registered = true;
 
-#if defined(VARIANT_DYLD) || (!defined(__x86_64__) && !defined(__i386__))
+	// The PowerPC slice has no workqueue threads (wqueue_entry_point_asm_jump).
+#if defined(VARIANT_DYLD) || defined(__ppc__)
 	return 0;
 #else
 	return PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_KEVENT | PTHREAD_FEATURE_WORKLOOP;
