@@ -374,6 +374,8 @@ static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t s
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 	*parent = parentStat.st_ino;
+	// the caller learns this ID too, see ATTR_CMN_IDS below
+	darling_id_paths_note(parentStat.st_dev, parentStat.st_ino, vc.path);
 	return 0;
 }
 
