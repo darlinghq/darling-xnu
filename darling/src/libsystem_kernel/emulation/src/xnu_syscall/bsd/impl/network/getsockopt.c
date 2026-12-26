@@ -103,6 +103,9 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 		(level == 0 && (optname == BSD_IP_RECVIF || optname == BSD_IP_RECVDSTADDR_OPT)))
 		return sockopt_extra_get_flag(fd, level, optname, optval, optlen);
 
+	if (level == XNU_IPPROTO_TCP && optname == BSD_TCP_CONNECTION_INFO)
+		return sockopt_extra_get_tcp_connection_info(fd, optval, optlen);
+
 	linux_level = level;
 	linux_optname = optname;
 
