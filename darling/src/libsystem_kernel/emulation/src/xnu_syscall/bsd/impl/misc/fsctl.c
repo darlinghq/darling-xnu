@@ -3,6 +3,7 @@
 #include <sys/errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>

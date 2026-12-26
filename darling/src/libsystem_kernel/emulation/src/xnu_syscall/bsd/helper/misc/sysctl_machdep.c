@@ -34,6 +34,7 @@ static sysctl_handler(handle_virtual_address_size);
 // ARM64: provide stub sysctl tables (no CPUID on ARM)
 
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);
 
 static sysctl_handler(handle_arm_stub)
 {

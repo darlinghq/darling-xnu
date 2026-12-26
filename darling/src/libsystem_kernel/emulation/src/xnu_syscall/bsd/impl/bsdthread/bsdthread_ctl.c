@@ -41,9 +41,13 @@ static long set_self_qos(pthread_priority_t priority)
 static long qos_max_parallelism(thread_qos_t qos, uintptr_t flags)
 {
 	const uintptr_t valid_flags = _PTHREAD_QOS_PARALLELISM_COUNT_LOGICAL |
-		_PTHREAD_QOS_PARALLELISM_REALTIME;
+		_PTHREAD_QOS_PARALLELISM_REALTIME | _PTHREAD_QOS_PARALLELISM_CLUSTER_SHARED_RSRC;
 	if (flags & ~valid_flags)
 		return -EINVAL;
+
+	// CPU clusters are not exposed. libpthread traps on any other error here.
+	if (flags & _PTHREAD_QOS_PARALLELISM_CLUSTER_SHARED_RSRC)
+		return -ENOTSUP;
 
 	if (flags & _PTHREAD_QOS_PARALLELISM_REALTIME) {
 		if (qos != THREAD_QOS_UNSPECIFIED)
