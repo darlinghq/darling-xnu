@@ -51,7 +51,8 @@ extern void free(void* ptr);
 // by inode number without privileges (open_by_handle_at() needs CAP_DAC_READ_SEARCH and a handle, not a number), and
 // a search of the volume would take seconds on every ID that is gone. So only objects the process can name are found:
 //  - those whose IDs stat(), lstat(), fstatat(), getattrlist(), fgetattrlist() or getattrlistbulk() gave it, at the
-//    path they had then (see id_paths.c), also after it renamed them;
+//    path they had then (see id_paths.c), also after it renamed them; also the parent directories whose IDs
+//    ATTR_CMN_PARENTID gave it;
 //  - one of those that was since given another name in the same directory, by reading that directory;
 //  - its open descriptors and file mappings (a mapped file stays mapped after its descriptor is closed, as dyld does
 //    with its shared cache), and the roots of the volumes the guest sees.
