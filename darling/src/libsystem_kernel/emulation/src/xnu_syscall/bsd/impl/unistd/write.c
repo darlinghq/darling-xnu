@@ -48,11 +48,15 @@ static long sys_write_common(int fd, const void* mem, int len, bool cancelable)
 			: sys_sendto_nocancel(fd, mem, len, 0, NULL, 0);
 		if (sent != -ENOTSOCK)
 			return sent;
-		// The option was left behind by a descriptor that is no socket.
-		nosigpipe_close(fd);
-	}
 
-	ret = LINUX_SYSCALL_C(cancelable, __NR_write, fd, mem, len);
+		// F_SETNOSIGPIPE on a descriptor that is no socket
+		struct nosigpipe_guard guard;
+		nosigpipe_guard_begin(&guard);
+		ret = LINUX_SYSCALL_C(cancelable, __NR_write, fd, mem, len);
+		nosigpipe_guard_end(&guard, ret != len);
+	}
+	else
+		ret = LINUX_SYSCALL_C(cancelable, __NR_write, fd, mem, len);
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 

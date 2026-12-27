@@ -28,7 +28,8 @@ static long sys_writev_common(int fd, struct iovec* iovp, unsigned int len, bool
 {
 	int ret;
 
-	if (nosigpipe_get(fd))
+	bool nosigpipe = nosigpipe_get(fd);
+	if (nosigpipe)
 	{
 		// See sys_write_common(). sendmsg() limits the vector to IOV_MAX
 		// entries with EMSGSIZE where writev() fails with EINVAL.
@@ -36,7 +37,6 @@ static long sys_writev_common(int fd, struct iovec* iovp, unsigned int len, bool
 		long sent = cancelable ? sys_sendmsg(fd, &msg, 0) : sys_sendmsg_nocancel(fd, &msg, 0);
 		if (sent != -ENOTSOCK)
 			return sent;
-		nosigpipe_close(fd);
 	}
 
 	struct linux_iovec_copy copy;
@@ -46,7 +46,12 @@ static long sys_writev_common(int fd, struct iovec* iovp, unsigned int len, bool
 	if (ret < 0)
 		return ret;
 
+	struct nosigpipe_guard guard;
+	if (nosigpipe)
+		nosigpipe_guard_begin(&guard);
 	ret = LINUX_SYSCALL_C(cancelable, __NR_writev, fd, liov, len);
+	if (nosigpipe)
+		nosigpipe_guard_end(&guard, true);
 	iovec_linux_release(&copy);
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
