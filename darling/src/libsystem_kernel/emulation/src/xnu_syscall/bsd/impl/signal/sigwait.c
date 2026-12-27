@@ -6,8 +6,12 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
+
+extern void ksyn_block_signals(unsigned long long* old);
+extern void ksyn_restore_signals(const unsigned long long* old);
 
 static long sys_sigwait_common(sigset_t* set, int* sig, bool cancelable);
 
@@ -34,8 +38,18 @@ static long sys_sigwait_common(sigset_t* set, int* sig, bool cancelable)
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else if (sig)
-		*sig = signum_linux_to_bsd(si.si_signo);
+	else
+	{
+		if (ret < 32 && sigexc_kqueue_watched(ret))
+		{
+			unsigned long long saved;
+			ksyn_block_signals(&saved);
+			sigexc_kqueue_notify(ret);
+			ksyn_restore_signals(&saved);
+		}
+		if (sig)
+			*sig = signum_linux_to_bsd(si.si_signo);
+	}
 
 	return ret;
 }
