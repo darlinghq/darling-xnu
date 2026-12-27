@@ -475,6 +475,33 @@ kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(
 	}
 }
 
+// Purgeable memory is never purged here, so it always reports to be nonvolatile, with its contents in place. darlingserver
+// gives the same answer for the memory of other tasks.
+kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
+				mach_port_name_t target,
+				mach_vm_address_t address,
+				vm_purgable_t control,
+				int* state
+)
+{
+	// libsyscall sends a message to the task then
+	if (target != 0 && target != mach_task_self())
+		return MACH_SEND_INVALID_DEST;
+
+	switch (control) {
+		case VM_PURGABLE_SET_STATE:
+		case VM_PURGABLE_GET_STATE:
+			if (!state)
+				return KERN_INVALID_ARGUMENT;
+			*state = VM_PURGABLE_NONVOLATILE;
+			return KERN_SUCCESS;
+		case VM_PURGABLE_PURGE_ALL:
+			return KERN_SUCCESS;
+		default:
+			return KERN_INVALID_ARGUMENT;
+	}
+}
+
 kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 				mach_port_name_t target,
 				mach_vm_address_t address,
