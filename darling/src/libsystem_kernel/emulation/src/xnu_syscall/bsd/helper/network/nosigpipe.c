@@ -1,6 +1,6 @@
-// SO_NOSIGPIPE bookkeeping; see nosigpipe.h.
+// SO_NOSIGPIPE and F_SETNOSIGPIPE bookkeeping; see nosigpipe.h.
 //
-// The option lives on the open socket on Darwin, so descriptors made by
+// The option lives on the open file on Darwin, so descriptors made by
 // dup(2) share it and a fork()ed child inherits it. A bitmap indexed by
 // descriptor gives the same behavior inside one process: dup copies the bit,
 // fork copies the memory. Lookups are one load, which is what write(2) pays
@@ -11,7 +11,11 @@
 
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 
+#include <stddef.h>
 #include <sys/errno.h>
+
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 #define NOSIGPIPE_MAX_FDS	65536
 #define NOSIGPIPE_WORD_BITS	(8 * sizeof(unsigned long))
@@ -62,4 +66,28 @@ void nosigpipe_dup(int oldfd, int newfd)
 	if (oldfd == newfd)
 		return;
 	nosigpipe_set(newfd, nosigpipe_get(oldfd));
+}
+
+static const linux_sigset_t sigpipe_mask = 1ull << (LINUX_SIGPIPE - 1);
+
+void nosigpipe_guard_begin(struct nosigpipe_guard* guard)
+{
+	linux_sigset_t pending = 0;
+
+	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* LINUX_SIG_BLOCK */, &sigpipe_mask, &guard->mask, sizeof(linux_sigset_t));
+	// It can only be pending already if it was blocked.
+	if (guard->mask & sigpipe_mask)
+		LINUX_SYSCALL(__NR_rt_sigpending, &pending, sizeof(linux_sigset_t));
+	guard->pending = (pending & sigpipe_mask) != 0;
+}
+
+void nosigpipe_guard_end(const struct nosigpipe_guard* guard, bool may_have_raised)
+{
+	if (may_have_raised && !guard->pending)
+	{
+		const long timeout[2] = { 0, 0 }; // struct timespec
+		LINUX_SYSCALL(__NR_rt_sigtimedwait, &sigpipe_mask, NULL, timeout, sizeof(linux_sigset_t));
+	}
+	if (!(guard->mask & sigpipe_mask))
+		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &guard->mask, NULL, sizeof(linux_sigset_t));
 }
