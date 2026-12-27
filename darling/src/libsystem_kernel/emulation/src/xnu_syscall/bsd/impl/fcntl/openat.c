@@ -4,6 +4,7 @@
 
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -77,11 +78,15 @@ static int reopen_non_symlink(int pfd, int linux_flags)
 #define LINUX_LOCK_EX 2
 #define LINUX_LOCK_NB 4
 
+LINUX_ABI_BEGIN
+struct linux_open_how { unsigned long long flags, mode, resolve; };
+LINUX_ABI_END
+
 // openat() of a path from a strict lookup. The lookup has resolved every link that may be followed, so a link the
 // kernel meets now was put there since: openat2() refuses it, closing the gap between the check and the open.
 static long open_resolved(bool cancelable, int dfd, const char* path, int linux_flags, unsigned int mode, bool beneath)
 {
-	struct { unsigned long long flags, mode, resolve; } how = {
+	struct linux_open_how how = {
 		.flags = linux_flags,
 		.mode = (linux_flags & LINUX_O_CREAT) ? (mode & 07777) : 0,
 		// an absolute path is one the lookup could not keep on dfd (see vchroot_rebase_beneath)
