@@ -737,10 +737,10 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
 	memcpy(&ctxt->uc_mcontext.gregs, tstate, sizeof(struct bsd_thread_state));
 	const struct bsd_float_vector_state* state = fstate;
 	memcpy(&ctxt->uc_mcontext.fs, &state->fs, sizeof(state->fs));
-	memcpy(&ctxt->uc_mcontext.vs, &state->vs, sizeof(state->vs));
 	// thread_set_state() can give vector registers to a thread that has not used AltiVec yet
-	if (state->vs.save_vrvalid != 0)
+	if (memcmp(&ctxt->uc_mcontext.vs, &state->vs, sizeof(state->vs)) != 0)
 		ctxt->uc_flags |= LINUX_PPC_UC_VECTORS;
+	memcpy(&ctxt->uc_mcontext.vs, &state->vs, sizeof(state->vs));
 #endif
 }
 
