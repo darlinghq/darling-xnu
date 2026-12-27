@@ -174,8 +174,9 @@ long sys_fork(void)
 		options.close = __dserver_close_socket;
 		guard_table_add(__dserver_per_thread_socket(), guard_flag_prevent_close | guard_flag_close_on_fork, &options);
 
-		// only guard the lifetime pipe if it's used.
-		if (newReadFd != -1)
+		// only guard the lifetime pipe if it's used. Where there is no pipe to check in (newReadFd is -1),
+		// mldr may still hold a descriptor in its place, which the program must not close.
+		if (__dserver_get_process_lifetime_pipe() != -1)
 		{
 			options.close = __dserver_close_process_lifetime_pipe;
 			guard_table_add(__dserver_get_process_lifetime_pipe(), guard_flag_prevent_close | guard_flag_close_on_fork, &options);
