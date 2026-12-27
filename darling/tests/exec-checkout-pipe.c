@@ -103,9 +103,9 @@ static int checkout(int read_fd, int write_fd, int managed)
 }
 
 static int spawn_checkout(int read_fd, int materialize, uint64_t ports_ticket, void* requirement, size_t requirement_size,
-	uint64_t* generation)
+	int disclaim, uint64_t* generation)
 {
-	(void)read_fd; (void)materialize; (void)ports_ticket; (void)requirement; (void)requirement_size; (void)generation;
+	(void)read_fd; (void)materialize; (void)ports_ticket; (void)requirement; (void)requirement_size; (void)disclaim; (void)generation;
 	check(0, "a plain exec uses the plain checkout");
 	return 0;
 }

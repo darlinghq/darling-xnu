@@ -187,7 +187,7 @@ static int relocate_exec_pipe_descriptor(int* descriptor)
 }
 
 long sys_execve_with_spawn_options(const char* fname, const char** argvp, const char** envp,
-		const bool* materialize, uint64_t ports_ticket, const void* requirement, size_t requirement_size)
+		const bool* materialize, uint64_t ports_ticket, const void* requirement, size_t requirement_size, bool disclaim)
 {
 	int ret;
 	static const char* empty_envp[] = { NULL };
@@ -544,11 +544,15 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		close_internal(dserver_execve_pipe[1]);
 		return -ENOTSUP;
 	}
-	bool checkout_with_options = managed && (materialize || ports_ticket || requirement_size);
+	// A program of the host is no process of the guest, so there is nothing to record. It starts all the same:
+	// disclaiming only says who answers for the new program.
+	if (!managed)
+		disclaim = false;
+	bool checkout_with_options = managed && (materialize || ports_ticket || requirement_size || disclaim);
 	uint64_t exec_generation = 0;
 	if (checkout_with_options)
 		ret = dserver_rpc_spawn_exec_checkout(dserver_execve_pipe[0],
-			materialize ? *materialize : -1, ports_ticket, (void*) requirement, requirement_size, &exec_generation);
+			materialize ? *materialize : -1, ports_ticket, (void*) requirement, requirement_size, disclaim, &exec_generation);
 	else
 		ret = dserver_rpc_checkout(dserver_execve_pipe[0], managed);
 	if (ret < 0) {
@@ -618,5 +622,5 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 
 long sys_execve(const char* fname, const char** argvp, const char** envp)
 {
-	return sys_execve_with_spawn_options(fname, argvp, envp, NULL, 0, NULL, 0);
+	return sys_execve_with_spawn_options(fname, argvp, envp, NULL, 0, NULL, 0, false);
 }
