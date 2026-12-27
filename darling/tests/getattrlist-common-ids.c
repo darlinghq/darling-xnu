@@ -221,10 +221,10 @@ static void test_returned(const char* file)
 static void test_still_unsupported(const char* file)
 {
 	char buffer[256];
-	struct attrlist parent_object = request(ATTR_CMN_PAROBJID, 0, 0, 0);
+	struct attrlist document = request(ATTR_CMN_DOCUMENT_ID, 0, 0, 0);
 
 	errno = 0;
-	CHECK(getattrlist(file, &parent_object, buffer, sizeof(buffer), 0) == -1 && errno == ENOTSUP);
+	CHECK(getattrlist(file, &document, buffer, sizeof(buffer), FSOPT_ATTR_CMN_EXTENDED) == -1 && errno == ENOTSUP);
 }
 
 int main(int argc, char** argv)
