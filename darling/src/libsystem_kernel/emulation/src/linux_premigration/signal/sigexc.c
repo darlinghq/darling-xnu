@@ -9,6 +9,7 @@
 #include <_libkernel_init.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/exit.h>
@@ -77,6 +78,8 @@ struct sigexc_thread_state
 	// (LINUX_SS_DISABLE in ss_flags when none is), and where that handler's stack started
 	struct linux_stack parked;
 	uintptr_t handler_sp;
+	// the mask that sigsuspend() or pselect() waits with (sigexc_set_wait_mask())
+	const linux_sigset_t* wait_mask;
 };
 #define SIGEXC_STATE_SIZE 64
 _Static_assert(sizeof(struct sigexc_thread_state) <= SIGEXC_STATE_SIZE, "state must fit its reserve");
@@ -139,6 +142,7 @@ static struct sigexc_thread_state* thread_state(void)
 	state->darling.ss_flags = 0;
 	state->parked.ss_flags = LINUX_SS_DISABLE;
 	state->handler_sp = 0;
+	state->wait_mask = NULL;
 	record_state(state);
 	return state;
 }
@@ -244,6 +248,27 @@ static uintptr_t interrupted_sp(const struct linux_ucontext* ctxt)
 #elif defined(__ppc__)
 	return ctxt->uc_mcontext.gregs.r[1];
 #endif
+}
+
+// The result register of ctxt, which is -EINTR if the signal ended a system call.
+static long interrupted_result(const struct linux_ucontext* ctxt)
+{
+#if defined(__x86_64__)
+	return ctxt->uc_mcontext.gregs.rax;
+#elif defined(__i386__)
+	return ctxt->uc_mcontext.gregs.eax;
+#elif defined(__aarch64__) || defined(__arm64__)
+	return ctxt->uc_mcontext.gregs.regs[0];
+#elif defined(__ppc__)
+	return ctxt->uc_mcontext.gregs.r[3];
+#endif
+}
+
+void sigexc_set_wait_mask(const linux_sigset_t* mask)
+{
+	struct sigexc_thread_state* state = thread_state();
+	if (state != NULL)
+		state->wait_mask = mask;
 }
 
 // Where the application's handler for the signal of ctxt runs: 0 for right here, on the stack the
@@ -369,19 +394,43 @@ void sigexc_run_app_handler(int linux_signum, struct linux_siginfo* info, struct
 	const unsigned int states_before = debug_registers_for_app_handler(ctxt);
 #endif
 
+	// The signals that were blocked stay blocked. In sigsuspend() and pselect() these are the ones of the
+	// mask given to the call, but the frame has the mask from before it. A signal that came right before the
+	// system call has interrupted the thread with its own mask, and the call is still to come.
+	linux_sigset_t blocked = *mask;
+	struct sigexc_thread_state* state = recorded_state();
+	const linux_sigset_t* wait_mask = NULL;
+	if (state != NULL && state != &sigexc_no_altstack)
+	{
+		wait_mask = state->wait_mask;
+		state->wait_mask = NULL;
+	}
+	if (ctxt != NULL)
+	{
+		if (wait_mask != NULL && interrupted_result(ctxt) == -LINUX_EINTR)
+		{
+			blocked |= *wait_mask;
+			wait_mask = NULL;
+		}
+		else
+			blocked |= ctxt->uc_sigmask;
+	}
+
 	uintptr_t stack = ctxt ? app_handler_stack(linux_signum, ctxt) : 0;
 	const linux_sigset_t all = ~0ull;
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */,
-		stack != 0 ? &all : mask, NULL, sizeof(linux_sigset_t));
+		stack != 0 ? &all : &blocked, NULL, sizeof(linux_sigset_t));
 
 	if (stack != 0)
 	{
-		struct app_handler_call call = { linux_signum, info, ctxt, *mask, stack };
+		struct app_handler_call call = { linux_signum, info, ctxt, blocked, stack };
 		sigexc_call_on_stack(stack, run_app_handler_off_altstack, &call);
 	}
 	else
 		handler_linux_to_bsd(linux_signum, info, ctxt);
 
+	if (wait_mask != NULL)
+		state->wait_mask = wait_mask;
 	if (ctxt != NULL)
 		keep_current_altstack(ctxt);
 
