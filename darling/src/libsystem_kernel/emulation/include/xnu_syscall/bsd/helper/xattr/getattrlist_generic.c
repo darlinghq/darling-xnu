@@ -7,6 +7,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/dirent/getdirentries.h>
 #include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/conversion/stat/dev.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/common_at.h>
@@ -27,7 +28,9 @@
 #define COMMON_SUPPORTED (ATTR_CMN_FNDRINFO | ATTR_CMN_OBJTAG | 0x00000001 | 0x00000002 | 0x00000004 | \
 	0x00000008 | ATTR_CMN_OBJID | 0x00000200 | 0x00000400 | 0x00000800 | 0x00001000 | \
 	0x00008000 | 0x00010000 | 0x00020000 | 0x00040000 | \
-	0x00200000 | 0x02000000 | ATTR_CMN_PARENTID | 0x08000000 | ATTR_CMN_DATA_PROTECT_FLAGS)
+	0x00200000 | 0x02000000 | ATTR_CMN_PARENTID | 0x08000000 | ATTR_CMN_DATA_PROTECT_FLAGS | \
+	ATTR_CMN_OBJPERMANENTID | ATTR_CMN_PAROBJID | ATTR_CMN_SCRIPT | ATTR_CMN_EXTENDED_SECURITY | \
+	ATTR_CMN_UUID | ATTR_CMN_GRPUUID)
 // Attributes that are answered without ENOTSUP but never have a value here (Linux keeps no backup time, and no time of
 // arrival in a directory): they are packed as zero and left out of ATTR_CMN_RETURNED_ATTRS.
 #define COMMON_NO_VALUE (ATTR_CMN_BKUPTIME | ATTR_CMN_ADDEDTIME)
@@ -65,12 +68,15 @@
 // the volume attributes that are strings (an attrreference_t in the fixed part, the text in the variable part)
 #define VOLUME_STRING_ATTRS (ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_FSTYPENAME)
 #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
-#define DIR_SUPPORTED_ALL (DIR_SUPPORTED | 0x00000001 | 0x00000004)
+#define DIR_SUPPORTED_ALL (DIR_SUPPORTED | 0x00000001 | 0x00000004 | ATTR_DIR_ALLOCSIZE | ATTR_DIR_IOBLOCKSIZE | \
+	ATTR_DIR_DATALENGTH)
 #define FILE_SUPPORTED (ATTR_FILE_RSRCLENGTH | ATTR_FILE_RSRCALLOCSIZE)
 #define FILE_SUPPORTED_ALL (FILE_SUPPORTED | 0x00000001 | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE | \
-	ATTR_FILE_IOBLOCKSIZE | 0x00000200 | 0x00000400)
+	ATTR_FILE_IOBLOCKSIZE | ATTR_FILE_DEVTYPE | 0x00000200 | 0x00000400)
 #define FORK_SUPPORTED 0
-#define EXTENDED_SUPPORTED (0x00000040)
+// Not answered: ATTR_CMNEXT_PRIVATESIZE, CLONEID and EXT_FLAGS, as the host does not say which blocks a clone shares.
+#define EXTENDED_SUPPORTED (ATTR_CMNEXT_RELPATH | ATTR_CMNEXT_LINKID | ATTR_CMNEXT_NOFIRMLINKPATH | 0x00000040 | \
+	ATTR_CMNEXT_REALFSID | ATTR_CMNEXT_RECURSIVE_GENCOUNT)
 
 #define ATTR_CMN_NAME 0x00000001
 #define ATTR_CMN_OBJTYPE 0x00000008
@@ -84,13 +90,32 @@
 #define ATTR_CMN_RETURNED_ATTRS 0x80000000
 #define ATTR_CMN_ERROR 0x20000000
 #define ATTR_CMN_OBJID 0x00000020
+#define ATTR_CMN_OBJPERMANENTID 0x00000040
+#define ATTR_CMN_PAROBJID 0x00000080
+#define ATTR_CMN_SCRIPT 0x00000100
 #define ATTR_CMN_BKUPTIME 0x00002000
+#define ATTR_CMN_EXTENDED_SECURITY 0x00400000
+#define ATTR_CMN_UUID 0x00800000
+#define ATTR_CMN_GRPUUID 0x01000000
 #define ATTR_CMN_PARENTID 0x04000000
 #define ATTR_CMN_ADDEDTIME 0x10000000
 // DEVID, FSID, OBJID, OBJPERMANENTID, FILEID and PARENTID: what names an object to fsgetpath()
-#define ATTR_CMN_IDS (0x00000002 | 0x00000004 | ATTR_CMN_OBJID | 0x00000040 | 0x02000000 | ATTR_CMN_PARENTID)
+#define ATTR_CMN_IDS (0x00000002 | 0x00000004 | ATTR_CMN_OBJID | ATTR_CMN_OBJPERMANENTID | ATTR_CMN_PAROBJID | \
+	0x02000000 | ATTR_CMN_PARENTID)
 #define ATTR_CMN_DATA_PROTECT_FLAGS 0x40000000
 #define ATTR_DIR_ENTRYCOUNT 0x00000002
+#define ATTR_DIR_ALLOCSIZE 0x00000008
+#define ATTR_DIR_IOBLOCKSIZE 0x00000010
+#define ATTR_DIR_DATALENGTH 0x00000020
+#define ATTR_FILE_DEVTYPE 0x00000020
+#define ATTR_CMNEXT_RELPATH 0x00000004
+#define ATTR_CMNEXT_LINKID 0x00000010
+#define ATTR_CMNEXT_NOFIRMLINKPATH 0x00000020
+#define ATTR_CMNEXT_REALFSID 0x00000080
+#define ATTR_CMNEXT_RECURSIVE_GENCOUNT 0x00000400
+#define ATTR_CMNEXT_PATHS (ATTR_CMNEXT_RELPATH | ATTR_CMNEXT_NOFIRMLINKPATH)
+// the value File Manager text encodings give Unicode, getattrlist(2): what a file system without encodings returns
+#define TEXT_ENCODING_MAC_UNICODE 0x7e
 
 // bsd/sys/attr.h. These are the subset of ATTR_VOL_CAPABILITIES bits backed by
 // real emulation behavior. CLONE follows clonefileat()/fclonefileat() through
@@ -118,6 +143,7 @@
 #define VOL_CAP_INT_RENAME_EXCL         0x00080000
 
 extern int strcmp(const char* a, const char* b);
+extern int strncmp(const char*, const char*, __SIZE_TYPE__);
 
 // Fills the eight words of struct vol_capabilities_attr: capabilities[4] and
 // valid[4]. Only bits we actually answer are marked valid.
@@ -377,6 +403,30 @@ static int attribute_parent_id(const char* guestPath, int volumeRoot, uint64_t s
 	// the caller learns this ID too, see ATTR_CMN_IDS below
 	darling_id_paths_note(parentStat.st_dev, parentStat.st_ino, vc.path);
 	return 0;
+}
+
+// ATTR_CMNEXT_RELPATH: the part of a path below its mount point, with its slash, and "/" for the mount point itself
+// (observed on macOS 26.7.3 for "/", "/dev" and files below them). NULL if the path is not below the mount point.
+static const char* attribute_path_below(const char* path, const char* mountPoint)
+{
+	__SIZE_TYPE__ length = strlen(mountPoint);
+
+	if (length == 1 && mountPoint[0] == '/')
+		return path;
+	if (strncmp(path, mountPoint, length) != 0)
+		return NULL;
+	if (path[length] == '\0')
+		return "/";
+	return path[length] == '/' ? path + length : NULL;
+}
+
+// Packs a string of the given size, with its NUL, as an attrreference_t and the text in the variable part.
+static void attribute_pack_string(char* next, char** variable, const char* text, __SIZE_TYPE__ size)
+{
+	((int32_t*)next)[0] = *variable - next;
+	((uint32_t*)next)[1] = size;
+	memcpy(*variable, text, size);
+	*variable += (size + 3) & ~((__SIZE_TYPE__)3);
 }
 
 // What the volume attributes of an object are made of.
@@ -651,6 +701,11 @@ int bulk)
 	uint32_t mountStatus = 0;
 	uint32_t availableDir = DIR_SUPPORTED_ALL;
 	uint32_t availableCommon = COMMON_SUPPORTED;
+	uint32_t availableExtended = EXTENDED_SUPPORTED;
+	// ATTR_CMNEXT_RELPATH: the end of fullPath, or "/"
+	const char* relativePath = "/";
+	__SIZE_TYPE__ relativePathLength = 0;
+	__SIZE_TYPE__ canonicalPathLength = 0;
 	struct darling_birthtime birthStat = {0};
 	uint32_t userAccess = 0;
 	uint32_t bsdFlags = 0;
@@ -694,7 +749,8 @@ int bulk)
 	}
 
 	// the caller learns the object's IDs: remember where it is, for fsgetpath()
-	if (alist->commonattr & ATTR_CMN_IDS) {
+	if ((alist->commonattr & ATTR_CMN_IDS) ||
+		((options & FSOPT_ATTR_CMN_EXTENDED) && (alist->forkattr & ATTR_CMNEXT_LINKID))) {
 #if HAS_PATH
 		darling_id_paths_note(fileStat.st_dev, fileStat.st_ino, vc.path);
 #else
@@ -720,7 +776,9 @@ int bulk)
 	}
 
 	// the mount status also tells ATTR_CMN_PARENTID that a directory is the root of its volume
-	int parentNeeded = (alist->commonattr & availableCommon & ATTR_CMN_PARENTID) != 0;
+	int parentNeeded = (alist->commonattr & availableCommon & (ATTR_CMN_PARENTID | ATTR_CMN_PAROBJID)) != 0;
+	uint32_t extendedPaths = (alist->volattr || !(options & FSOPT_ATTR_CMN_EXTENDED)) ? 0 :
+		(alist->forkattr & ATTR_CMNEXT_PATHS);
 	int directoryRootKnown = 1;
 	if (((alist->dirattr & 4) || parentNeeded) && S_ISDIR(fileStat.st_mode)) {
 #if HAS_PATH
@@ -734,7 +792,7 @@ int bulk)
 		}
 	}
 
-	int needGuestPath = (alist->commonattr & 0x08000000) || parentNeeded ||
+	int needGuestPath = (alist->commonattr & 0x08000000) || parentNeeded || extendedPaths ||
 		(!bulk && (alist->commonattr & ATTR_CMN_NAME));
 #if HAS_PATH
 	int haveGuestPath = 0;
@@ -754,6 +812,19 @@ int bulk)
 			rv = vchroot_fdpath(&args);
 			if (rv < 0)
 				rv = errno_linux_to_bsd(rv);
+			else if (extendedPaths & ATTR_CMNEXT_RELPATH) {
+				char hostPath[4096];
+				struct bsd_statfs64 mount;
+				long found = attribute_host_fdpath(pathfd, hostPath, sizeof(hostPath));
+				if (found >= 0)
+					found = guest_mount_statfs(hostPath, &mount);
+				if (found >= 0)
+					relativePath = attribute_path_below(fullPath, mount.f_mntonname);
+				if (found < 0 || !relativePath)
+					availableExtended &= ~ATTR_CMNEXT_RELPATH;
+				else
+					relativePathLength = strlen(relativePath) + 1;
+			}
 #if HAS_PATH
 			close_internal(pathfd);
 #endif
@@ -763,7 +834,8 @@ int bulk)
 			if (alist->commonattr & ATTR_CMN_NAME)
 				return rv;
 #endif
-			availableCommon &= ~(alist->commonattr & (0x08000000 | ATTR_CMN_PARENTID));
+			availableCommon &= ~(alist->commonattr & (0x08000000 | ATTR_CMN_PARENTID | ATTR_CMN_PAROBJID));
+			availableExtended &= ~ATTR_CMNEXT_PATHS;
 		} else {
 			fullPathValid = 1;
 #if HAS_PATH
@@ -771,6 +843,9 @@ int bulk)
 #endif
 			if (alist->commonattr & 0x08000000)
 				fullPathLength = strlen(fullPath) + 1;
+			// there are no firmlinks here, so the path without them is the path
+			if (extendedPaths & ATTR_CMNEXT_NOFIRMLINKPATH)
+				canonicalPathLength = strlen(fullPath) + 1;
 		}
 	}
 
@@ -778,7 +853,7 @@ int bulk)
 		rv = fullPathValid ? attribute_parent_id(fullPath,
 			S_ISDIR(fileStat.st_mode) ? (directoryRootKnown ? (int)mountStatus : -1) : 0, fileStat.st_ino, &parentId) : -1;
 		if (rv < 0)
-			availableCommon &= ~ATTR_CMN_PARENTID;
+			availableCommon &= ~(ATTR_CMN_PARENTID | ATTR_CMN_PAROBJID);
 	}
 
 	// ATTR_CMN_DATA_PROTECT_FLAGS: a file or directory has the class macOS gives one whose class was never set;
@@ -909,7 +984,7 @@ int bulk)
 	else
 		packedDir = 0;
 	packedExtended = alist->volattr ? 0 :
-		(reserveAllRequested ? alist->forkattr : (alist->forkattr & EXTENDED_SUPPORTED));
+		(reserveAllRequested ? alist->forkattr : (alist->forkattr & availableExtended));
 	packedVolume = reserveAllRequested ? alist->volattr : (alist->volattr & VOLUME_SUPPORTED);
 	volume.device = fileStat.st_dev;
 
@@ -930,6 +1005,10 @@ int bulk)
 		variableSize += (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
 	if (packedCommon & 0x08000000)
 		variableSize += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
+	if (packedExtended & ATTR_CMNEXT_RELPATH)
+		variableSize += (relativePathLength + 3) & ~((__SIZE_TYPE__)3);
+	if (packedExtended & ATTR_CMNEXT_NOFIRMLINKPATH)
+		variableSize += (canonicalPathLength + 3) & ~((__SIZE_TYPE__)3);
 	variableSize += volume_strings_size(packedVolume, &volume);
 	spaceNeeded += variableSize;
 	spaceNeeded += packed_width(packedVolume, volume_attr_widths);
@@ -953,7 +1032,7 @@ int bulk)
 		returned[1] = alist->volattr & VOLUME_SUPPORTED & ~ATTR_VOL_INFO;
 		returned[2] = packedDir & availableDir;
 		returned[3] = packedFile & FILE_SUPPORTED_ALL;
-		returned[4] = alist->volattr ? 0 : (alist->forkattr & EXTENDED_SUPPORTED);
+		returned[4] = alist->volattr ? 0 : (alist->forkattr & availableExtended);
 		next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT;
 	}
 	// ERROR is ordered immediately after RETURNED_ATTRS, not by bit value.
@@ -985,11 +1064,32 @@ int bulk)
 		} else if (width->bit == 0x00000008) {
 			if (!alist->volattr)
 				*((uint32_t*)next) = linux_mode_to_vtype(fileStat.st_mode);
-		} else if (width->bit == ATTR_CMN_OBJID) {
+		} else if (width->bit == ATTR_CMN_OBJID || width->bit == ATTR_CMN_OBJPERMANENTID) {
 			// A volume with 64-bit object IDs (VOL_CAP_FMT_64BIT_OBJECT_IDS, as ours) leaves the 32-bit
 			// fid_objno undefined: it is the low half of the file ID, with no generation.
 			((uint32_t*)next)[0] = (uint32_t)fileStat.st_ino;
 			((uint32_t*)next)[1] = 0;
+		} else if (width->bit == ATTR_CMN_PAROBJID) {
+			// in the form of ATTR_CMN_OBJID
+			if (availableCommon & ATTR_CMN_PAROBJID)
+				((uint32_t*)next)[0] = (uint32_t)parentId;
+		} else if (width->bit == ATTR_CMN_SCRIPT) {
+			*((uint32_t*)next) = TEXT_ENCODING_MAC_UNICODE;
+		} else if (width->bit == ATTR_CMN_EXTENDED_SECURITY) {
+			// QUIRK: an object without an access control list (none are stored here) has an empty value, and with
+			// ATTR_CMN_RETURNED_ATTRS the attribute is left out like an empty ATTR_CMN_FNDRINFO.
+			// Not documented. Evidence: observed on macOS 26.7.3 and 27.3 (tier 2).
+			// Test: darling/tests/getattrlist-extended-attributes.c
+			if (returnSupportedAttributes && !packInvalidAttributes && !bulk) {
+				returned[0] &= ~ATTR_CMN_EXTENDED_SECURITY;
+				continue;
+			}
+			if (availableCommon & ATTR_CMN_EXTENDED_SECURITY)
+				((int32_t*)next)[0] = variable - next;
+		} else if (width->bit == ATTR_CMN_UUID || width->bit == ATTR_CMN_GRPUUID) {
+			// QUIRK: zero for an object whose owner or group was never set as a UUID, also when it has an owner ID.
+			// Not documented. Evidence: observed on macOS 26.7.3 and 27.3, APFS (tier 2).
+			// Test: darling/tests/getattrlist-extended-attributes.c
 		} else if (width->bit == ATTR_CMN_OBJTAG) {
 			*((uint32_t*)next) = VT_HFS;
 		} else if (width->bit == 0x00000200) {
@@ -1074,6 +1174,12 @@ int bulk)
 			memcpy(next, &directoryCount, sizeof(directoryCount));
 		else if (width->bit == 0x00000004)
 			*((uint32_t*)next) = mountStatus;
+		else if (width->bit == ATTR_DIR_ALLOCSIZE)
+			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512);
+		else if (width->bit == ATTR_DIR_IOBLOCKSIZE)
+			*((uint32_t*)next) = (uint32_t)fileStat.st_blksize;
+		else if (width->bit == ATTR_DIR_DATALENGTH)
+			pack_uint64(next, (uint64_t)fileStat.st_size);
 		next += width->width;
 	}
 	int64_t resourceLength = 0, resourceAllocation = 0;
@@ -1113,6 +1219,9 @@ int bulk)
 			pack_uint64(next, (uint64_t)fileStat.st_blocks * 512 + (uint64_t)resourceAllocation);
 		} else if (width->bit == ATTR_FILE_IOBLOCKSIZE) {
 			*((uint32_t*)next) = (uint32_t)fileStat.st_blksize;
+		} else if (width->bit == ATTR_FILE_DEVTYPE) {
+			*((uint32_t*)next) = (S_ISCHR(fileStat.st_mode) || S_ISBLK(fileStat.st_mode)) ?
+				dev_linux_to_bsd(fileStat.st_rdev) : (uint32_t)fileStat.st_rdev;
 		} else if (width->bit == 0x00000200) {
 			pack_uint64(next, fileStat.st_size);
 		} else if (width->bit == 0x00000400) {
@@ -1129,6 +1238,22 @@ int bulk)
 			continue;
 		if (width->bit == 0x00000040)
 			*((uint32_t*)next) = (uint32_t)fileStat.st_dev;
+		else if (width->bit == ATTR_CMNEXT_RELPATH) {
+			if (availableExtended & ATTR_CMNEXT_RELPATH)
+				attribute_pack_string(next, &variable, relativePath, relativePathLength);
+		} else if (width->bit == ATTR_CMNEXT_NOFIRMLINKPATH) {
+			if (availableExtended & ATTR_CMNEXT_NOFIRMLINKPATH)
+				attribute_pack_string(next, &variable, fullPath, canonicalPathLength);
+		} else if (width->bit == ATTR_CMNEXT_LINKID) {
+			// The host has no ID for each link: every link answers the ID of the object, which fsgetpath() takes.
+			pack_uint64(next, fileStat.st_ino);
+		} else if (width->bit == ATTR_CMNEXT_REALFSID) {
+			unsigned long long fsid = guest_mount_fsid(fileStat.st_dev);
+			((uint32_t*)next)[0] = (uint32_t)fsid;
+			((uint32_t*)next)[1] = (uint32_t)(fsid >> 32);
+		} else if (width->bit == ATTR_CMNEXT_RECURSIVE_GENCOUNT)
+			// getattrlist(2): zero for a directory that does not maintain statistics; none does here
+			pack_uint64(next, 0);
 		else if (width->bit == 0x00000200)
 			// Clone sharing, sync-root and purgeability flags are not
 			// queried. Keep only PACK_INVAL's unknown-field placeholder.
@@ -1142,7 +1267,6 @@ int bulk)
 	return 0;
 }
 
-extern int strncmp(const char*, const char*, __SIZE_TYPE__);
 #include "mountroot.h"
 
 static int attribute_directory_mount_status(int fd, const char* path, uint32_t* status)
