@@ -895,10 +895,22 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 #else
 	int rv = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, buf, out, outsize - 1);
 #endif
+	if (rv > 0 && rv < outsize - 1)
+	{
+		out[rv] = '\0';
+		// The file can be unlinked or replaced (rename) since the open: Linux then appends " (deleted)", which
+		// must not be taken for a name. The walk looks the path up again.
+		if (rv > 10 && memcmp(out + rv - 10, " (deleted)", 10) == 0)
+		{
+			stat_t fst, nst;
+			if (LINUX_SYSCALL(VCH_NR_FSTAT, fd, &fst) != 0 || vch_lstat(out, &nst) != 0 ||
+				nst.st_dev != fst.st_dev || nst.st_ino != fst.st_ino)
+				rv = 0;
+		}
+	}
 	LINUX_SYSCALL(__NR_close, fd);
 	if (rv <= 0 || rv >= outsize - 1)
 		return VCH_FALLBACK;
-	out[rv] = '\0';
 	if (in_prefix)
 	{
 		// must be the prefix or below it, and not inside its /proc or /Volumes/SystemRoot mounts
