@@ -18,6 +18,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/pthread_canceled.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/psynch/psynch_inproc.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
@@ -340,6 +341,15 @@ static void run_app_handler_off_altstack(void* arg)
 	}
 }
 
+// The slot counts the guest's handlers in its low half and the signals the guest does not see in its high half.
+#define SIGEXC_UNSEEN ((uintptr_t) 1 << (sizeof(uintptr_t) * 4))
+
+// Does not ask whether there is a TSD: sigexc_handler() has used it for its fault guard by then.
+void sigexc_count_unseen(void)
+{
+	_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN, (void*)(sigexc_interruptions() + SIGEXC_UNSEEN));
+}
+
 void sigexc_run_app_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt,
 		const linux_sigset_t* mask)
 {
@@ -347,8 +357,7 @@ void sigexc_run_app_handler(int linux_signum, struct linux_siginfo* info, struct
 	// signal stays blocked, and so it stays after that handler (the rest of the caller,
 	// dserver_rpc_interrupt_exit() included, runs with it until sigreturn restores the interrupted
 	// mask; faults then cannot be caught there).
-	_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN,
-			(void*)((uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN) + 1));
+	_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN, (void*)(sigexc_interruptions() + 1));
 
 	uintptr_t stack = ctxt ? app_handler_stack(linux_signum, ctxt) : 0;
 	const linux_sigset_t all = ~0ull;
@@ -883,7 +892,18 @@ static void handle_signal_without_server(int linux_signum, struct linux_siginfo*
 
 unsigned long sigexc_handlers_run(void)
 {
-	return (unsigned long)(uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN);
+	return sigexc_interruptions() & (SIGEXC_UNSEEN - 1);
+}
+
+uintptr_t sigexc_interruptions(void)
+{
+	return bsdthread_registered() ? (uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN) : 0;
+}
+
+bool sigexc_only_unseen_since(uintptr_t interruptions)
+{
+	uintptr_t now = sigexc_interruptions();
+	return now != interruptions && ((now ^ interruptions) & (SIGEXC_UNSEEN - 1)) == 0;
 }
 
 #if defined(__aarch64__) || defined(__arm64__)
@@ -1095,6 +1115,9 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 		set_guard_signal(in_sigexc_handler_signal);
 		return;
 	}
+
+	if (!runs_app_handler(linux_signum))
+		sigexc_count_unseen();
 
 	if (!is_thread_fault(linux_signum, info))
 		sigexc_kqueue_notify(linux_signum);
