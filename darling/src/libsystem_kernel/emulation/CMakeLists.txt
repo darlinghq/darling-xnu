@@ -222,6 +222,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/getrusage.c
 	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
 	src/xnu_syscall/bsd/impl/misc/memorystatus_control.c
+	src/xnu_syscall/bsd/impl/misc/memorystatus_get_level.c
 	src/xnu_syscall/bsd/impl/misc/kdebug_trace.c
 	src/xnu_syscall/bsd/impl/misc/mac_syscall.c
 	src/xnu_syscall/bsd/impl/misc/os_fault_with_payload.c
