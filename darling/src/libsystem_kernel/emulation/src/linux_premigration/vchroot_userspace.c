@@ -33,6 +33,8 @@
 
 #	define __simple_sprintf sprintf
 #	define linux_dirent64 dirent
+#	define LINUX_ABI_BEGIN
+#	define LINUX_ABI_END
 typedef struct stat stat_t;
 static locale_t vch_c_locale(void)
 {
@@ -47,6 +49,7 @@ static locale_t vch_c_locale(void)
 
 #	include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #	include <darling/emulation/common/base.h>
+#	include <darling/emulation/common/linux_abi.h>
 #	include <darling/emulation/other/mach/lkm.h>
 #	include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #	include <darling/emulation/common/simple.h>
@@ -797,7 +800,9 @@ static void init_vchroot_path(void)
 #define VCH_FALLBACK (-100000)
 #define VCH_F_DUPFD_CLOEXEC 1030
 #define VCH_HIGH_FD 1000
+LINUX_ABI_BEGIN
 struct vch_open_how { unsigned long long flags, mode, resolve; };
+LINUX_ABI_END
 static int vch_fast_off;
 static int vch_prefix_fd = -1;
 static unsigned long long vch_prefix_dev, vch_prefix_ino;
