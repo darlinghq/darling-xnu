@@ -134,8 +134,10 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 			optval, optlen);
 #endif
 
-	// LOCAL_PEERPID and LOCAL_PEEREPID are the same numbers as IP_HDRINCL and IP_TOS, which Linux refuses for a local socket
-	if (ret == -LINUX_EOPNOTSUPP && level == SOL_LOCAL && (optname == LOCAL_PEERPID || optname == LOCAL_PEEREPID))
+	// LOCAL_PEERPID, LOCAL_PEEREPID and LOCAL_PEERTOKEN are the same numbers as IP_HDRINCL, IP_TOS and IP_RECVRETOPTS, which
+	// Linux refuses for a local socket
+	if (ret == -LINUX_EOPNOTSUPP && level == SOL_LOCAL &&
+		(optname == LOCAL_PEERPID || optname == LOCAL_PEEREPID || optname == LOCAL_PEERTOKEN))
 	{
 		int local = local_peercred_get(fd, optname, optval, optlen);
 		if (local != LOCAL_PEERCRED_NOT_LOCAL)
