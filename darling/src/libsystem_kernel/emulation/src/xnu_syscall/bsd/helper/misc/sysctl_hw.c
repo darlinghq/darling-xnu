@@ -193,6 +193,70 @@ static const struct known_sysctl sysctls_hw_optional[] = {
 	{ .oid = 30, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512vbmi", .handler = handle_optional_avx512vbmi },
 	{ .oid = -1 }
 };
+#elif defined(__ppc__)
+// The commpage layout (a private header)
+#define PRIVATE 1
+#include <machine/cpu_capabilities.h>
+
+// The processor is the one the commpage describes. As XNU, hw.optional has only the names of what the processor has;
+// the value of the ones that a processor can have without a gain from their use is 1 only if they are recommended.
+static long copyout_capability(uint32_t available, uint32_t recommended, void* old, unsigned long* oldlen)
+{
+	const uint32_t capabilities = *(const volatile uint32_t*) _COMM_PAGE_CPU_CAPABILITIES;
+
+	if (!(capabilities & available))
+		return -ENOENT;
+	sysctl_handle_size(sizeof(int));
+	*((int*) old) = (capabilities & recommended) != 0;
+	return 0;
+}
+
+#define optional_handler(_name, _available, _recommended) \
+	static sysctl_handler(handle_optional_##_name) \
+	{ \
+		return copyout_capability(_available, _recommended, old, oldlen); \
+	}
+
+optional_handler(altivec, kHasAltivec, kHasAltivec)
+optional_handler(graphicsops, kHasGraphicsOps, kHasGraphicsOps)
+optional_handler(64bitops, k64Bit, k64Bit)
+optional_handler(fsqrt, kHasFsqrt, kHasFsqrt)
+optional_handler(stfiwx, kHasStfiwx, kHasStfiwx)
+optional_handler(dcba, kDcbaAvailable, kDcbaRecommended)
+optional_handler(datastreams, kDataStreamsAvailable, kDataStreamsRecommended)
+optional_handler(dcbtstreams, kDcbtStreamsAvailable, kDcbtStreamsRecommended)
+
+static sysctl_handler(handle_optional_floatingpoint)
+{
+	sysctl_handle_size(sizeof(int));
+	*((int*) old) = 1;
+	return 0;
+}
+
+// hw.vectorunit: 1 if the processor has AltiVec, 0 if not
+static sysctl_handler(handle_vectorunit)
+{
+	sysctl_handle_size(sizeof(int));
+	*((int*) old) = (*(const volatile uint32_t*) _COMM_PAGE_CPU_CAPABILITIES & kHasAltivec) != 0;
+	return 0;
+}
+
+#define optional_entry(_oid, _name) \
+	{ .oid = _oid, .type = CTLTYPE_INT, .exttype = "I", .name = #_name, .handler = handle_optional_##_name }
+
+// XNU registers these with OID_AUTO, so the numbers here are arbitrary.
+static const struct known_sysctl sysctls_hw_optional[] = {
+	optional_entry(1, floatingpoint),
+	optional_entry(2, altivec),
+	optional_entry(3, graphicsops),
+	optional_entry(4, 64bitops),
+	optional_entry(5, fsqrt),
+	optional_entry(6, stfiwx),
+	optional_entry(7, dcba),
+	optional_entry(8, datastreams),
+	optional_entry(9, dcbtstreams),
+	{ .oid = -1 }
+};
 #elif defined(__aarch64__)
 /* On native ARM64, read AT_HWCAP and AT_HWCAP2 from /proc/self/auxv once. */
 static int read_hwcaps(uint64_t caps[2])
@@ -391,6 +455,10 @@ const struct known_sysctl sysctls_hw[] = {
 	{ .oid = HW_L1DCACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l1dcachesize", .handler = handle_l1dcachesize },
 	{ .oid = HW_L2CACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l2cachesize", .handler = handle_l2cachesize },
 	{ .oid = HW_L3CACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l3cachesize", .handler = handle_l3cachesize },
+#if defined(__ppc__)
+	{ .oid = HW_VECTORUNIT, .type = CTLTYPE_INT, .exttype = "I", .name = "vectorunit", .handler = handle_vectorunit },
+	{ .oid = _HW_OPTIONAL, .type = CTLTYPE_NODE, .exttype = "", .name = "optional", .subctls = sysctls_hw_optional },
+#endif
 #if defined(__i386__) || defined(__x86_64__) || defined(__aarch64__)
 	{ .oid = _HW_PACKAGES, .type = CTLTYPE_INT, .exttype = "I", .name = "packages", .handler = handle_packages },
 	{ .oid = _HW_OPTIONAL, .type = CTLTYPE_NODE, .exttype = "", .name = "optional", .subctls = sysctls_hw_optional },
@@ -556,6 +624,9 @@ sysctl_handler(handle_cpufamily)
 	*((int*) old) = CPUFAMILY_ARM_FIRESTORM_ICESTORM;
 #elif defined(__x86_64__) || defined(__i386__)
 	*((int*) old) = CPUFAMILY_INTEL_SKYLAKE;
+#elif defined(__ppc__)
+	*((int*) old) = (*(const volatile uint32_t*) _COMM_PAGE_CPU_CAPABILITIES & kHasAltivec)
+		? CPUFAMILY_POWERPC_G4 : CPUFAMILY_POWERPC_G3;
 #else
 	*((int*) old) = CPUFAMILY_UNKNOWN;
 #endif
@@ -596,7 +667,11 @@ sysctl_handler(handle_cpufrequency_compat)
 sysctl_handler(handle_cpu64bitcapable)
 {
 	sysctl_handle_size(sizeof(int));
+#if defined(__ppc__)
+	*((int*) old) = 0; // the emulated processors are 32-bit ones
+#else
 	*((int*) old) = 1; // Darling only supports 64-bit CPUs
+#endif
 	return 0;
 }
 
@@ -617,7 +692,12 @@ sysctl_handler(handle_cachelinesize)
 	// (osfmk/arm64/proc_reg.h), i.e. 64 bytes on arm64; on arm, MMU_CLINE is 6 for
 	// the same reason (osfmk/arm/proc_reg.h).
 	sysctl_handle_size(sizeof(unsigned long long));
+#if defined(__ppc__)
+	// what the commpage says, and what dcbz clears
+	*((unsigned long long*) old) = *(const volatile uint16_t*) _COMM_PAGE_CACHE_LINESIZE;
+#else
 	*((unsigned long long*) old) = 64;
+#endif
 	return 0;
 }
 
