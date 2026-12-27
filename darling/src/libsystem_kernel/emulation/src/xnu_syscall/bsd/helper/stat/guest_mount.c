@@ -5,6 +5,7 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/mount_table.h>
@@ -212,14 +213,15 @@ long guest_mount_volume_name(const char* host_path, char* name, __SIZE_TYPE__ na
 	return 0;
 }
 
-// The user who mounted a volume: for a FUSE mount the user_id Linux records (in the guest's user namespace, as
-// /proc/self/mounts shows it), otherwise root, as on macOS for the volumes the system mounts.
-static unsigned int guest_mount_owner(const char* fstype, const char* options)
+// The user who mounted a volume: for a FUSE mount the user_id Linux records, otherwise root, as on macOS for the
+// volumes the system mounts. Rootless mode maps the invoking user to id 0, so the user_id of a volume mounted in the
+// guest (`in_guest`) is 0 there and is mapped back. The guest's root volume and the host's mounts keep theirs.
+static unsigned int guest_mount_owner(const char* fstype, const char* options, int in_guest)
 {
 	unsigned int owner = 0;
 
-	if (strncmp(fstype, "fuse", 4) == 0)
-		mount_options_fuse_user_id(options, &owner);
+	if (strncmp(fstype, "fuse", 4) == 0 && mount_options_fuse_user_id(options, &owner) && in_guest)
+		owner = stat_uid_linux_to_bsd(owner);
 	return owner;
 }
 
@@ -279,10 +281,10 @@ long guest_mount_describe(const char* host_path, unsigned long long fsid, struct
 		char fstype[sizeof(buf->f_fstypename)];
 		char options[1024];
 
+		guest_mount_name(&root, mnton, buf->f_mntonname, sizeof(buf->f_mntonname), &listed);
 		buf->f_owner = 0;
 		if (mount_table_mount_at(mnton, fstype, sizeof(fstype), options, sizeof(options)) == 0)
-			buf->f_owner = guest_mount_owner(fstype, options);
-		guest_mount_name(&root, mnton, buf->f_mntonname, sizeof(buf->f_mntonname), &listed);
+			buf->f_owner = guest_mount_owner(fstype, options, listed && strcmp(mnton, root.volume) != 0);
 		strlcpy(fstype, buf->f_fstypename, sizeof(fstype));
 		int has_kind = guest_mount_kind(mnton, buf->f_fstypename, sizeof(buf->f_fstypename));
 		buf->f_flags |= guest_mount_flags(&root, mnton, buf->f_mntonname, fstype, has_kind);
@@ -362,7 +364,7 @@ static long list_visit(void* context, const char* mnton, const char* fstype, con
 		if (!has_kind)
 			guest_mount_macos_kind(entry->f_fstypename, sizeof(entry->f_fstypename), is_root);
 		strlcpy(entry->f_mntfromname, mntfrom, sizeof(entry->f_mntfromname));
-		entry->f_owner = guest_mount_owner(fstype, options);
+		entry->f_owner = guest_mount_owner(fstype, options, !is_root);
 		guest_mount_set_subtype(entry);
 		entry->f_fsid = fsid;
 		if (state->legacy)
