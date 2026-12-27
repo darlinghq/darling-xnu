@@ -574,9 +574,9 @@ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext
 	arm_thread_state64_t tstate;
 	arm_neon_state64_t_linux fstate;
 #elif defined(__ppc__)
-	// Darwin's ppc thread and float states (the frame holds them already, sigaction.h)
+	// Darwin's ppc thread, float and vector states (the frame holds them already, sigaction.h)
 	struct bsd_thread_state tstate;
-	struct bsd_float_state fstate;
+	struct bsd_float_vector_state fstate;
 #endif
 
 	kern_printf("sigexc: sigrt_handler SUSPEND\n");
@@ -711,7 +711,9 @@ static void state_to_kernel(struct linux_ucontext* ctxt, void* tstate, void* fst
 	mcontext_to_float_state(ctxt->uc_mcontext.__reserved, (arm_neon_state64_t_linux*) fstate);
 #elif defined(__ppc__)
 	memcpy(tstate, &ctxt->uc_mcontext.gregs, sizeof(struct bsd_thread_state));
-	memcpy(fstate, &ctxt->uc_mcontext.fs, sizeof(struct bsd_float_state));
+	struct bsd_float_vector_state* state = fstate;
+	memcpy(&state->fs, &ctxt->uc_mcontext.fs, sizeof(state->fs));
+	memcpy(&state->vs, &ctxt->uc_mcontext.vs, sizeof(state->vs));
 #endif
 
 }
@@ -733,7 +735,12 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
 	float_state_to_mcontext((const arm_neon_state64_t_linux*) fstate, ctxt->uc_mcontext.__reserved);
 #elif defined(__ppc__)
 	memcpy(&ctxt->uc_mcontext.gregs, tstate, sizeof(struct bsd_thread_state));
-	memcpy(&ctxt->uc_mcontext.fs, fstate, sizeof(struct bsd_float_state));
+	const struct bsd_float_vector_state* state = fstate;
+	memcpy(&ctxt->uc_mcontext.fs, &state->fs, sizeof(state->fs));
+	// thread_set_state() can give vector registers to a thread that has not used AltiVec yet
+	if (memcmp(&ctxt->uc_mcontext.vs, &state->vs, sizeof(state->vs)) != 0)
+		ctxt->uc_flags |= LINUX_PPC_UC_VECTORS;
+	memcpy(&ctxt->uc_mcontext.vs, &state->vs, sizeof(state->vs));
 #endif
 }
 
@@ -1105,9 +1112,9 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	arm_thread_state64_t tstate;
 	arm_neon_state64_t_linux fstate;
 #elif defined(__ppc__)
-	// Darwin's ppc thread and float states (the frame holds them already, sigaction.h)
+	// Darwin's ppc thread, float and vector states (the frame holds them already, sigaction.h)
 	struct bsd_thread_state tstate;
-	struct bsd_float_state fstate;
+	struct bsd_float_vector_state fstate;
 #endif
 
 	state_to_kernel(ctxt, &tstate, &fstate);
@@ -1129,6 +1136,14 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 		exception_fault_address = ctxt->uc_mcontext.gregs.cr2;
 		exception_trapno = ctxt->uc_mcontext.gregs.trapno;
 		exception_err = ctxt->uc_mcontext.gregs.err;
+	}
+#elif defined(__ppc__)
+	if (is_thread_fault(linux_signum, info))
+	{
+		has_exception_state = true;
+		exception_fault_address = ctxt->uc_mcontext.es.dar;
+		exception_trapno = ctxt->uc_mcontext.es.exception;
+		exception_err = ctxt->uc_mcontext.es.dsisr;
 	}
 #endif
 
