@@ -21,7 +21,8 @@ long sys_sigsuspend_nocancel(sigset_t set)
 
 	sigset_bsd_to_linux(&set, &set_linux);
 
-	ret = LINUX_SYSCALL(__NR_rt_sigsuspend, &set_linux, 8);
+	// waits again after a signal that ran no handler of the application
+	ret = pthread_syscall_restart(false, (long) &set_linux, 8, 0, 0, 0, 0, __NR_rt_sigsuspend);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
