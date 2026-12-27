@@ -3,7 +3,7 @@
 // posix_spawn() with the spawn policy that libquarantine's responsibility_spawnattrs_setdisclaim() sets: the new program is
 // its own responsible process, and that of its children. The policy is set directly here, so that the test does not depend
 // on libquarantine; the behaviour itself is compared with macOS in the darling repository
-// (tests/src/responsibility-disclaim.c). A program that cannot carry the policy is not started.
+// (tests/src/responsibility-disclaim.c). A program of the host, which cannot carry the policy, starts without it.
 // Prints PASS or FAIL lines; exits with the number of failures.
 #include <errno.h>
 #include <mach-o/dyld.h>
@@ -72,7 +72,9 @@ int main(int argc, char **argv)
 	check("a process that replaces itself", run("replace", 0), 1);
 	check("a replacement that fails changes nothing", run("replace-fails", 0), 0);
 
-	// a Linux program is no process of the guest, so it cannot be a responsible process
-	check("a program of the host is refused", spawn("/Volumes/SystemRoot/bin/true", "", 0, 1, &pid), ENOTSUP);
+	// a Linux program is no process of the guest, so there is nothing to record for it, but it still starts
+	int status = -1;
+	check("a program of the host starts", spawn("/Volumes/SystemRoot/bin/true", "", 0, 1, &pid), 0);
+	check("and runs", pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0);
 	return failures;
 }

@@ -539,11 +539,15 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 
 	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
 	bool managed = is_script || is_macho;
-	if ((ports_ticket || disclaim) && !managed) {
+	if (ports_ticket && !managed) {
 		close_internal(dserver_execve_pipe[0]);
 		close_internal(dserver_execve_pipe[1]);
 		return -ENOTSUP;
 	}
+	// A program of the host is no process of the guest, so there is nothing to record. It starts all the same:
+	// disclaiming only says who answers for the new program.
+	if (!managed)
+		disclaim = false;
 	bool checkout_with_options = managed && (materialize || ports_ticket || requirement_size || disclaim);
 	uint64_t exec_generation = 0;
 	if (checkout_with_options)
