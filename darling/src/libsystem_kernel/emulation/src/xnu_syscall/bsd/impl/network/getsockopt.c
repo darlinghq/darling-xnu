@@ -9,6 +9,7 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
@@ -113,7 +114,7 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 	// the socket's domain tells which one is meant.
 	if (level == XNU_IPPROTO_IP && optname == LOCAL_PEERCRED)
 	{
-		ret = local_peercred_get(fd, optval, optlen);
+		ret = local_peercred_get(fd, optname, optval, optlen);
 		if (ret != LOCAL_PEERCRED_NOT_LOCAL)
 			return ret;
 		linux_optname = LINUX_IP_OPTIONS;
@@ -132,6 +133,14 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 	ret = LINUX_SYSCALL(__NR_getsockopt, fd, linux_level, linux_optname,
 			optval, optlen);
 #endif
+
+	// LOCAL_PEERPID and LOCAL_PEEREPID are the same numbers as IP_HDRINCL and IP_TOS, which Linux refuses for a local socket
+	if (ret == -LINUX_EOPNOTSUPP && level == SOL_LOCAL && (optname == LOCAL_PEERPID || optname == LOCAL_PEEREPID))
+	{
+		int local = local_peercred_get(fd, optname, optval, optlen);
+		if (local != LOCAL_PEERCRED_NOT_LOCAL)
+			return local;
+	}
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
