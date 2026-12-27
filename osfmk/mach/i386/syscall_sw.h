@@ -116,7 +116,7 @@ END(_##trap_name)
 
 #ifndef KERNEL
 
-#ifndef DARLING
+#if !defined(DARLING) || defined(DARLING_HOST_XNU)
 #define UNIX_SYSCALL_TRAP	\
 	syscall
 #define MACHDEP_SYSCALL_TRAP	\
@@ -135,7 +135,7 @@ END(_##trap_name)
  * macro above, we negate those numbers here for the 64-bit
  * code path.
  */
-#ifndef DARLING
+#if !defined(DARLING) || defined(DARLING_HOST_XNU)
 #define kernel_trap(trap_name,trap_number,number_args) \
 LEAF(_##trap_name,0) ;\
 	movq	%rcx, %r10	;\

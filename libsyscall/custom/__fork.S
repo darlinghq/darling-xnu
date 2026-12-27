@@ -83,7 +83,7 @@ L2:
 LEAF(___fork, 0)
 	subq  $24, %rsp   // Align the stack, plus room for local storage
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	movl	$ SYS_fork, %eax
 	call	__darling_bsd_syscall
 	cmpq	$0, %rax
@@ -101,7 +101,7 @@ LEAF(___fork, 0)
 	ret
 	
 L1:
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	testl	%eax, %eax
 	jnz	L2
 #else
@@ -153,7 +153,7 @@ Lparent:
 MI_ENTRY_POINT(___fork)
 	ARM64_STACK_PROLOG
 	PUSH_FRAME
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	// Darling: route through __darling_bsd_syscall instead of svc trap
 	// (svc would enter the Linux kernel, which does not know XNU syscalls).
 	// __darling_bsd_syscall returns: x0 > 0 parent (child PID), x0 == 0 child,

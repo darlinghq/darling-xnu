@@ -136,7 +136,7 @@ LEAF(___vfork, 0)
 	lock
 	cmpxchgl	%ecx, (%rdx)
 	jne		0b
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	// a failure comes back as -errno
 	movl	$ SYS_vfork, %eax
 	call	__darling_bsd_syscall
@@ -157,7 +157,7 @@ LEAF(___vfork, 0)
 	BRANCH_EXTERN(_cerror)
 
 L1:
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	testl		%eax, %eax
 	jnz		L2
 #else
@@ -165,7 +165,7 @@ L1:
 	jz		L2			// parent, since r1 == 0 in parent, 1 in child
 #endif
 	xorq		%rax, %rax		// zero rax
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	ret
 #else
 	jmp		*%rdi
@@ -175,12 +175,12 @@ L2:
 	movq		__current_pid@GOTPCREL(%rip), %rdx
 	lock
 	addl		$1, (%rdx)
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	ret
-	UNWIND_EPILOGUE
 #else
 	jmp		*%rdi
 #endif
+	UNWIND_EPILOGUE
 
 #elif defined(__arm__)
 
@@ -252,6 +252,12 @@ Lparent:
 #elif defined(__arm64__)
 
 	MI_ENTRY_POINT(___vfork)
+#if defined(DARLING_HOST_XNU)
+	// QUIRK: a vfork system call raises SIGSYS in an arm64 process, so this is a fork, which vfork may behave as.
+	// Not documented. Evidence: black-box call of system call 66 on macOS 26.1 (tier 2).
+	// Test: "(f) arm64: stubs, errno, fork and vfork with the TSD in a key slot" in Darling's tests/host-xnu/run.sh.
+	b	___fork
+#else
 	ARM64_STACK_PROLOG
 
 #ifdef DARLING
@@ -315,6 +321,7 @@ Lparent:
 	cbnz	w11, Lparent		// If exclusive store failed, retry
 	ARM64_STACK_EPILOG		// Done, return
 #endif // DARLING
+#endif // DARLING_HOST_XNU
 
 #elif defined(__ppc__)
 

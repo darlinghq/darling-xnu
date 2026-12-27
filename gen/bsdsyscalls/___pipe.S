@@ -60,7 +60,7 @@ MI_ENTRY_POINT(___pipe)
 #elif defined(__arm64__)
 
 MI_ENTRY_POINT(___pipe)
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	// Darling's DO_SYSCALL expands to `bl __darling_bsd_syscall`, which clobbers
 	// caller-saved regs (x9..x18). Native macOS uses `svc` (preserves all GPRs),
 	// so the upstream code stashes the FD array in x9 across the syscall. On

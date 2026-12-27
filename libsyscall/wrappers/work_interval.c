@@ -274,9 +274,18 @@ work_interval_copy_port(work_interval_t interval_handle, mach_port_t *port)
 }
 
 #ifdef DARLING
+#ifdef DARLING_HOST_XNU
+// no darlingserver to report to: the phases exist only for report_instance's callers
+typedef enum {
+	dserver_work_interval_start,
+	dserver_work_interval_update,
+	dserver_work_interval_finish,
+} dserver_work_interval_phase_t;
+#else
 #include <darling/emulation/conversion/errno.h>
 #include <darlingserver/rpc.h>
 #include <darlingserver/rpc-supplement.h>
+#endif
 
 struct work_interval_instance {
 	uint64_t interval_id;
@@ -307,6 +316,10 @@ void work_interval_instance_clear(work_interval_instance_t instance) {
 }
 
 static int report_instance(work_interval_instance_t instance, dserver_work_interval_phase_t phase) {
+#ifdef DARLING_HOST_XNU
+	errno = ENOTSUP;
+	return -1;
+#else
 	int32_t darwin_errno = 0;
 	int result = dserver_rpc_work_interval_instance(phase, instance->interval_id, instance->start,
 	    instance->deadline, instance->finish, instance->complexity, &darwin_errno);
@@ -318,6 +331,7 @@ static int report_instance(work_interval_instance_t instance, dserver_work_inter
 		return -1;
 	}
 	return 0;
+#endif
 }
 
 int work_interval_instance_finish(work_interval_instance_t instance) {
