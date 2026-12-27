@@ -62,6 +62,27 @@ int main(void)
 	CHECK(table, paths + 2 * length + 2, 0, 0);
 	CHECK(table, paths + 2 * length + 1, 0, ENOENT);
 
+	// where a path may start: in the last byte it is empty, from the end of the table on the call is refused
+	const size_t size = paths + 2 * length + 2;
+	entries[1].ad_name_offset = size - 1;
+	CHECK(table, size, 0, ENOENT);
+	for (int i = 0; i < 2; i++)
+	{
+		const unsigned int offsets[] = { size, size + 1, size + 64, 0x7fffffff, 0xffffffff };
+		for (size_t j = 0; j < sizeof(offsets) / sizeof(offsets[0]); j++)
+		{
+			int results[2];
+			entries[i].ad_name_offset = offsets[j];
+			errno = 0;
+			if (accessx_np(entries, size, results, getuid()) != -1 || errno != EINVAL)
+			{
+				printf("FAIL: name offset %#x of entry %d was not refused with EINVAL (errno %d)\n", offsets[j], i, errno);
+				failures++;
+			}
+			entries[i].ad_name_offset = paths;
+		}
+	}
+
 	unlink(file);
 	rmdir(dir);
 	if (failures)
