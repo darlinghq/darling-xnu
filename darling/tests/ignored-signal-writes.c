@@ -31,7 +31,7 @@ static int fds[2]; // written to: [1]
 static volatile int stop, pipe_signals;
 
 // what the helper thread does, in milliseconds from the start of the call; 0: not at all
-static int signal_every_us, read_from, close_at;
+static int signal_every_us, signal_until, read_from, close_at;
 static double start;
 static size_t received_bytes;
 
@@ -59,7 +59,8 @@ static void* helper(void* arg)
 	while (!stop)
 	{
 		double now = now_ms();
-		if (signal_every_us && (now - last_signal) * 1000 >= signal_every_us)
+		if (signal_every_us && (!signal_until || now - start < signal_until)
+				&& (now - last_signal) * 1000 >= signal_every_us)
 		{
 			kill(getpid(), SIGUSR1);
 			last_signal = now;
@@ -155,6 +156,8 @@ static void check(enum call which, int is_socket)
 
 	read_from = 0;
 	signal_every_us = 100;
+	// Signals can come faster than a process handles them; the writer then does not run until they end.
+	signal_until = 50;
 	for (int i = 0; i < 200; i++)
 	{
 		make(is_socket);
@@ -162,6 +165,7 @@ static void check(enum call which, int is_socket)
 		result = timed_call(which, &error, &ms);
 		wrong += result <= 0 || result == BYTES || ms > 100;
 	}
+	signal_until = 0;
 	report(wrong == 0, which, is_socket, "non-blocking");
 	printf(": %d of 200 did not return a part at once\n", wrong);
 
