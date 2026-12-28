@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/ptrace.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -58,8 +59,11 @@ static void target(int go, int code, int sig)
 static void tracer(pid_t pid, int go, int expected)
 {
 	int status = 0;
+	struct rusage usage, untouched;
 	pid_t got;
 
+	memset(&untouched, 0xff, sizeof(untouched));
+	usage = untouched;
 	if (ptrace(PT_ATTACH, pid, 0, 0) != 0)
 		tracer_failed(pid, "PT_ATTACH");
 	while ((got = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
@@ -74,7 +78,7 @@ static void tracer(pid_t pid, int go, int expected)
 	if (write(go, "g", 1) != 1)
 		tracer_failed(pid, "write");
 	for (;;) {
-		while ((got = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
+		while ((got = wait4(pid, &status, 0, &usage)) < 0 && errno == EINTR)
 			;
 		if (got != pid || !WIFSTOPPED(status))
 			break;
@@ -83,7 +87,11 @@ static void tracer(pid_t pid, int go, int expected)
 			tracer_failed(pid, "PT_CONTINUE with a signal");
 	}
 	if (got != pid || status != expected) {
-		printf("tracer: waitpid gave %d, status %#x instead of %#x\n", got, status, expected);
+		printf("tracer: wait4 gave %d, status %#x instead of %#x\n", got, status, expected);
+		exit(1);
+	}
+	if (memcmp(&usage, &untouched, sizeof(usage)) == 0) {
+		printf("tracer: wait4 did not fill in the resource usage\n");
 		exit(1);
 	}
 	exit(0);
