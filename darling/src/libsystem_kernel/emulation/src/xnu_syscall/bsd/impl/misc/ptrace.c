@@ -11,6 +11,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
+#include <darling/emulation/conversion/signal/sigaction.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/waitid.h>
@@ -312,7 +313,10 @@ static long ptrace_continue(int pid, void* addr, int data)
 		dserver_rpc_take_sigexc_stop(pid, &stop_signal);
 
 	// resume first: a stop signal passed in `data` must stop the target again, not be cancelled by the SIGCONT
-	ret = sys_kill(pid, SIGCONT, 1);
+	struct linux_siginfo resume = { .si_signo = LINUX_SIGCONT, .si_code = SIGEXC_SI_RESUME };
+	ret = LINUX_SYSCALL(__NR_rt_sigqueueinfo, pid, LINUX_SIGCONT, &resume);
+	if (ret < 0)
+		ret = errno_linux_to_bsd(ret);
 	if (ret >= 0 && data != 0)
 		ret = sys_kill(pid, data, 1);
 	return ret;

@@ -950,11 +950,11 @@ static bool default_action_ignores(int bsd_signum)
 
 // Whether this handler will run a handler of the application for the signal (unless the server changes the signal,
 // as a debugger can). Only such a signal ends a wait of the thread in XNU: psignal_internal() calls
-// thread_abort_safely() for a signal it delivers, not for one that is ignored, by SIG_IGN or by default, nor for
-// SIGCONT, which this handler passes over. For any other, the interrupt is transparent, as Darling's own are.
+// thread_abort_safely() for a signal it delivers, not for one that is ignored, by SIG_IGN or by default. For any other,
+// the interrupt is transparent, as Darling's own are.
 static bool runs_app_handler(int linux_signum)
 {
-	if (linux_signum == LINUX_SIGCONT || linux_signum <= 0 || linux_signum >= 32)
+	if (linux_signum <= 0 || linux_signum >= 32)
 		return false;
 	if (signum_linux_to_bsd(linux_signum) <= 0)
 		return false;
@@ -1065,7 +1065,9 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	if (ctxt != NULL)
 		sigexc_unpark_abandoned_altstack(ctxt);
 
-	int status = sigexc_interrupt_enter(!runs_app_handler(linux_signum));
+	// XNU resumes a process for PT_CONTINUE without a signal
+	const bool debugger_resume = linux_signum == LINUX_SIGCONT && info != NULL && info->si_code == SIGEXC_SI_RESUME;
+	int status = sigexc_interrupt_enter(debugger_resume || !runs_app_handler(linux_signum));
 
 	if (status != 0) {
 		handle_signal_without_server(linux_signum, info, ctxt);
@@ -1079,7 +1081,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	kern_printf("sigexc_handler(%d, %p, %p)\n", linux_signum, info, ctxt);
 
 
-	if (linux_signum == LINUX_SIGCONT)
+	if (debugger_resume || (linux_signum == LINUX_SIGCONT && !runs_app_handler(linux_signum)))
 		goto out;
 
 	int bsd_signum = signum_linux_to_bsd(linux_signum);
