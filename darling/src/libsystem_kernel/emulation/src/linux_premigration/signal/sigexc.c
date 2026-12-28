@@ -1142,8 +1142,16 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	kern_printf("sigexc_handler(%d, %p, %p)\n", linux_signum, info, ctxt);
 
 
-	if (debugger_resume || (linux_signum == LINUX_SIGCONT && !runs_app_handler(linux_signum)))
+	if (debugger_resume)
 		goto out;
+	if (linux_signum == LINUX_SIGCONT && !runs_app_handler(linux_signum))
+	{
+		// only a classically traced process (PT_ATTACH, PT_TRACE_ME) reports it: it stops for this signal, too
+		bool classic = false;
+		dserver_rpc_ptrace_resume(getpid(), 0, false, &classic);
+		if (!classic)
+			goto out;
+	}
 
 	int bsd_signum = signum_linux_to_bsd(linux_signum);
 	if (bsd_signum <= 0)

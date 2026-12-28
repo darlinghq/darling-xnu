@@ -7,6 +7,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/process/wait4.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/waitid.h>
 #include <darling/emulation/conversion/process/rusage.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
@@ -17,6 +18,10 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 
 extern int getpid(void);
+
+// si_code of a stopped child in the siginfo of waitid()
+#define LINUX_CLD_TRAPPED 4
+#define LINUX_CLD_STOPPED 5
 
 static long sys_wait4_common(int pid, int* status, int options, void* rusage, bool cancelable);
 
@@ -76,6 +81,42 @@ int wait_start_stop_event(int pid, bool stopped, bool continued, bool consume, i
 	}
 }
 
+// A wait that does not ask for stopped children still reports those this process traces, such as a child after
+// PT_TRACE_ME, which only Linux's wait with WUNTRACED sees. So the event is peeked at first, leaving it to be
+// waited for: a stop of a child that is not traced stays for a later wait that asks for it. A continued child ends
+// the peek as well if the caller asks for it. Returns the child and
+// its BSD status for a traced stop, 0 to go on with wait4 (*poll: without blocking in it), or a negative errno.
+static long wait_traced_child(int pid, int* bsd_status, int linux_options, bool nohang, bool cancelable, bool* poll)
+{
+	const int idtype = pid > 0 ? 1 /* P_PID */ : (pid == -1 ? 0 /* P_ALL */ : 2 /* P_PGID */);
+	const int id = pid > 0 ? pid : (pid < -1 ? -pid : 0);
+	linux_siginfo_t info;
+
+	// waitid takes process group 0 for the caller's own only from Linux 5.4; wait4 handles that one as before
+	if (pid == 0)
+		return 0;
+
+	__builtin_memset(&info, 0, sizeof(info));
+	long ret = LINUX_SYSCALL_C(cancelable, __NR_waitid, idtype, id, &info,
+			LINUX_WEXITED | LINUX_WSTOPPED | LINUX_WNOWAIT | (linux_options & LINUX_WCONTINUED)
+				| (nohang ? LINUX_WNOHANG : 0), NULL);
+	if (ret == -LINUX_EINTR)
+		return errno_linux_to_bsd(ret);
+	if (ret < 0 || info.linux_si_pid == 0 || (info.si_code != LINUX_CLD_STOPPED && info.si_code != LINUX_CLD_TRAPPED))
+		return 0;
+
+	int child = info.linux_si_pid;
+	int32_t signal = 0;
+	if (dserver_rpc_take_sigexc_stop(child, &signal) < 0 || signal <= 0)
+	{
+		*poll = true;
+		return 0;
+	}
+	LINUX_SYSCALL(__NR_waitid, 1 /* P_PID */, child, &info, LINUX_WSTOPPED | LINUX_WNOHANG, NULL);
+	*bsd_status = 0x7f | (signal << 8);
+	return child;
+}
+
 static long sys_wait4_common(int pid, int* status, int options, void* rusage, bool cancelable)
 {
 	int ret, linux_options;
@@ -129,6 +170,20 @@ restart:
 		if (ret > 0)
 			return ret;
 	}
+	if (!want_stopped && !(linux_options & LINUX_WNOHANG && !nohang))
+	{
+		bool poll = false;
+		ret = wait_traced_child(pid, status, linux_options, nohang, cancelable, &poll);
+		if (ret != 0)
+		{
+			if (ret > 0 && rusage != NULL)
+				__builtin_memset(rusage, 0, sizeof(struct rusage));
+			return ret;
+		}
+		// a stopped child that is not traced would end every peek at once
+		if (poll && !nohang)
+			linux_options |= LINUX_WNOHANG;
+	}
 	ret = LINUX_SYSCALL_C(cancelable, __NR_wait4, pid, status, linux_options, rusage);
 	// only Linux's wait4 writes rusage, and only when it reports a child
 	if (ret > 0)
@@ -149,7 +204,12 @@ restart:
 		// as the blocking Linux wait4 it replaces, the nap ends with EINTR when a signal handler ran or the thread is
 		// being canceled
 		if (slept < 0)
+		{
+			// a tracer's SIGCHLD ends the nap; the stop it tells about is reported first
+			if (poll_tracees && (ret = ptrace_wait_tracee_stop(pid, status)) > 0)
+				return ret;
 			return errno_linux_to_bsd(slept);
+		}
 		sleep_ns = (sleep_ns * 2 > 20000000) ? 20000000 : sleep_ns * 2;
 		goto restart;
 	}
@@ -172,6 +232,16 @@ restart:
 		*status = 0x7f | (0x13 << 8);
 	else if ((*status & 0x7f) == 0x7f) // process stopped
 	{
+		// the Linux stop of a traced process stands for the signal darlingserver holds it for
+		int32_t held = 0;
+		if (dserver_rpc_take_sigexc_stop(ret, &held) >= 0 && held != 0)
+		{
+			if (held < 0)
+				goto restart;
+			*status = 0x7f | (held << 8);
+			return ret;
+		}
+
 		int signal = *status >> 8;
 		signal = signum_linux_to_bsd(signal);
 		*status = (*status & 0x7f) | (signal << 8);
