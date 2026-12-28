@@ -18,6 +18,9 @@ void sigexc_setup(void);
 
 // for PT_SIGEXC to handle this operation synchronously
 void darling_sigexc_self(void);
+// si_code of the SIGCONT with which PT_CONTINUE resumes a process (one that Linux accepts from another process)
+#define SIGEXC_SI_RESUME (-100)
+
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt);
 
 // Whether sigexc_handler is the Linux handler of this signal once the application has called
