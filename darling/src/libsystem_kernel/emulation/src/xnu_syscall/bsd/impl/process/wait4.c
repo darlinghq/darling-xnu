@@ -193,6 +193,8 @@ restart:
 		// A process this one attached to with ptrace is not a Linux child,
 		// but XNU lets the tracer wait for it.
 		ret = ptrace_wait_tracee(pid, status, nohang || poll_tracees);
+		if (ret > 0 && rusage != NULL)
+			__builtin_memset(rusage, 0, sizeof(struct rusage)); // Linux tells only the parent what it used
 		if (ret > 0 || (ret == 0 && (nohang || !poll_tracees)))
 			return ret;
 	}
