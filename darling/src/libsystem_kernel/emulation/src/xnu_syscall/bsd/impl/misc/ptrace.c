@@ -132,16 +132,36 @@ char tracee_proc_state(int pid, int* out_exit_code)
 	return state;
 }
 
-// Reads the exit status (Linux wait status format) of a process that has just exited
-// from /proc. Returns 0 if it cannot be known, for example because its real parent
-// already reaped it.
-static int tracee_exit_status(int pid)
+int exit_status_linux_to_bsd(int linux_status)
 {
-	int exit_code;
-	return tracee_proc_state(pid, &exit_code) == 'Z' ? exit_code : 0;
+	return (linux_status & ~0x7f) | signum_linux_to_bsd(linux_status & 0x7f);
 }
 
-long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
+// The BSD wait status of a traced process that has exited. Linux keeps it until the real parent reaps the process; the
+// parent then reports it to darlingserver (see sys_wait4_common()), which may take a moment. Returns 0 if the status
+// does not become known, which is when the parent does not wait for its children (SIGCHLD ignored).
+static int tracee_exit_status(int pid)
+{
+	for (int attempt = 0; attempt < 100; attempt++)
+	{
+		int exit_code;
+		int32_t status = 0;
+		bool known = false;
+
+		if (tracee_proc_state(pid, &exit_code) == 'Z')
+			return exit_status_linux_to_bsd(exit_code);
+		if (dserver_rpc_take_tracee_status(pid, &known, &status) < 0)
+			break;
+		if (known)
+			return status;
+
+		struct linux_timespec_tracee nap = { 0, 1000000 };
+		LINUX_SYSCALL(__NR_nanosleep, &nap, NULL);
+	}
+	return 0;
+}
+
+long ptrace_wait_tracee(int pid, int* bsd_status, int nohang)
 {
 	int candidates[TRACEE_MAX];
 	struct linux_pollfd_tracee fds[TRACEE_MAX];
@@ -165,11 +185,11 @@ long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
 		int pidfd = LINUX_SYSCALL(__NR_pidfd_open, candidates[i], 0);
 		if (pidfd < 0)
 		{
-			// gone already, and reaped by its real parent: nothing left to learn about it
+			// gone already, and reaped by its real parent
 			for (int j = 0; j < nfds; j++)
 				LINUX_SYSCALL(__NR_close, fds[j].fd);
 			tracee_remove(candidates[i]);
-			*linux_status = 0;
+			*bsd_status = tracee_exit_status(candidates[i]);
 			return candidates[i];
 		}
 		candidates[nfds] = candidates[i];
@@ -196,7 +216,7 @@ long ptrace_wait_tracee(int pid, int* linux_status, int nohang)
 		return 0;
 
 	tracee_remove(candidates[ready]);
-	*linux_status = tracee_exit_status(candidates[ready]);
+	*bsd_status = tracee_exit_status(candidates[ready]);
 	return candidates[ready];
 }
 

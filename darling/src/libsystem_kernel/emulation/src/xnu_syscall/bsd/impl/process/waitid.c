@@ -9,6 +9,7 @@
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darlingserver/rpc.h>
 
 static void siginfo_linux_to_bsd(const linux_siginfo_t* linux_si, siginfo_t* si);
 
@@ -83,6 +84,18 @@ restart:
 	}
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
+
+	// reaped: a process that traces the child learns its status from darlingserver, as in wait4
+	if (linux_si.linux_si_pid != 0 && !(options & BSD_WNOWAIT))
+	{
+		const int value = linux_si.linux_si_status;
+
+		if (linux_si.si_code == CLD_EXITED)
+			dserver_rpc_child_reaped(linux_si.linux_si_pid, (value & 0xff) << 8);
+		else if (linux_si.si_code == CLD_KILLED || linux_si.si_code == CLD_DUMPED)
+			dserver_rpc_child_reaped(linux_si.linux_si_pid,
+				signum_linux_to_bsd(value) | (linux_si.si_code == CLD_DUMPED ? 0x80 : 0));
+	}
 
 	if (si != NULL)
 	{

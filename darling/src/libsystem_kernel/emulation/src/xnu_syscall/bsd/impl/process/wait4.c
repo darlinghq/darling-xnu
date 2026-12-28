@@ -193,8 +193,8 @@ restart:
 		// A process this one attached to with ptrace is not a Linux child,
 		// but XNU lets the tracer wait for it.
 		ret = ptrace_wait_tracee(pid, status, nohang || poll_tracees);
-		if (ret == 0 && (nohang || !poll_tracees))
-			return 0;
+		if (ret > 0 || (ret == 0 && (nohang || !poll_tracees)))
+			return ret;
 	}
 	if (ret == 0 && (linux_options & LINUX_WNOHANG) && !nohang)
 	{
@@ -220,11 +220,9 @@ restart:
 
 	if ((*status & 0x7f) != 0x7f) // process terminated
 	{
-		int signum;
-
-		signum = *status & 0x7f;
-		*status &= ~0x7f;
-		*status |= signum_linux_to_bsd(signum);
+		*status = exit_status_linux_to_bsd(*status);
+		// Linux has forgotten the child now; a process that traces it learns its status from darlingserver
+		dserver_rpc_child_reaped(ret, *status);
 		// gone: nothing left to poll for (the slot would make every later wait4 of this process poll)
 		ptrace_forget_tracee(ret);
 	}
