@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <sys/errno.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
@@ -37,6 +38,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/lstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
@@ -278,16 +280,20 @@ static long fsgetpath_from_volumes(struct fsgetpath_query* q)
 	struct bsd_statfs64* list;
 	long count, i;
 	long result = -ENOTSUP;
+	unsigned long length;
 
 	count = guest_mount_list(NULL, 0);
 	if (count <= 0)
 		return -ENOTSUP;
 
-	list = (struct bsd_statfs64*) malloc(count * sizeof(*list));
-	if (list == NULL)
+	// Mapped rather than allocated: the list grows with the number of mounts, and dyld, which calls this for every
+	// program it starts, only has a small fixed pool behind malloc() at that point.
+	length = count * sizeof(*list);
+	list = sys_mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	if ((unsigned long) list > -4096ul)
 		return -ENOMEM;
 
-	count = guest_mount_list(list, count * sizeof(*list));
+	count = guest_mount_list(list, length);
 	for (i = 0; i < count; i++)
 	{
 		darling_stat64_t st;
@@ -309,7 +315,7 @@ static long fsgetpath_from_volumes(struct fsgetpath_query* q)
 		}
 	}
 
-	free(list);
+	sys_munmap(list, length);
 	return result;
 }
 
