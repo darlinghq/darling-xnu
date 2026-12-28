@@ -30,7 +30,7 @@ static long sys_sigwait_common(sigset_t* set, int* sig, bool cancelable)
 
 	sigset_bsd_to_linux(set, &set_linux);
 
-	ret = LINUX_SYSCALL_C(cancelable, __NR_rt_sigtimedwait, &set_linux, &si, NULL, 8);
+	ret = pthread_syscall_restart(cancelable, (long) &set_linux, (long) &si, 0, 8, 0, 0, __NR_rt_sigtimedwait);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
