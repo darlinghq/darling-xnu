@@ -241,6 +241,12 @@ long ptrace_wait_tracee_stop(int pid, int* bsd_status)
 	return 0;
 }
 
+// The stop of an attach. The target handles it (SIGSTKFLT) also if its signals are not reported to the debugger yet.
+static void send_attach_stop(int pid)
+{
+	LINUX_SYSCALL(__NR_kill, pid, LINUX_SIGSTKFLT);
+}
+
 // A process started with POSIX_SPAWN_START_SUSPENDED waits for SIGCONT with its signals blocked, so it cannot run the
 // handler that reports the attach stop (the SIGSTOP just sent) to the debugger. Let it continue: the handler runs
 // first, and the process is then held by the debugger's exception handling like any other attached process.
@@ -373,7 +379,7 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 			}
 
 			tracee_add(pid);
-			sys_kill(pid, SIGSTOP, 1);
+			send_attach_stop(pid);
 			resume_stopped_at_start(pid);
 
 			ret = dserver_rpc_ptrace_sigexc(pid, true);
@@ -398,7 +404,7 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 				// the signal-based variant of PT_ATTACHEXC: the target is stopped,
 				// and PT_CONTINUE resumes it
 				tracee_add(pid);
-				sys_kill(pid, SIGSTOP, 1);
+				send_attach_stop(pid);
 				resume_stopped_at_start(pid);
 			}
 			cmd = "PT_ATTACH"; break;
