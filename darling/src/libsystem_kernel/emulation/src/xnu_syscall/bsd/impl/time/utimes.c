@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/utimes.h>
 
 #include <darling/emulation/common/base.h>
@@ -21,7 +22,15 @@ long sys_utimes(const char* path, struct bsd_timeval* tv)
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(get_perthread_wd(), path);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_linux_to_bsd(ret);
+	}
 
 	// utimensat on every architecture (arm64 has no utimes syscall), with
 	// the microseconds converted to nanoseconds.
@@ -30,6 +39,12 @@ long sys_utimes(const char* path, struct bsd_timeval* tv)
 		utimes_timeval_to_timespec(tv, times);
 
 	ret = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, tv ? times : 0, 0);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(get_perthread_wd(), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

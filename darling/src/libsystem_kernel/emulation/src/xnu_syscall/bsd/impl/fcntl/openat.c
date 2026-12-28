@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/openat.h>
 
 #include <sys/fcntl.h>
@@ -284,6 +285,12 @@ lookup:
 	strcpy(vc.path, filename);
 	ret = vchroot_expand(&vc);
 	if (ret < 0) {
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_open(atfd(fd), filename, flags, linux_flags);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_vchroot_to_bsd(ret);
 	}
 
@@ -314,6 +321,12 @@ lookup:
 		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
 	if (ret >= 0 && (flags & BSD_O_EXEC))
 		ret = check_exec_only(ret, flags);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_open(atfd(fd), filename, flags, linux_flags);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret < 0)
 		// under O_RESOLVE_BENEATH, EXDEV is openat2() refusing to leave dfd
 		ret = (flags & BSD_O_RESOLVE_BENEATH) ? errno_vchroot_to_bsd(ret) : errno_linux_to_bsd(ret);

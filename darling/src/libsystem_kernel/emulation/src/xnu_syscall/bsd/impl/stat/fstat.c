@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 
 #include <darling/emulation/conversion/stat/common.h>
@@ -37,6 +38,8 @@ long sys_fstat(int fd, struct stat* stat)
 		return errno_linux_to_bsd(ret);
 
 	bpf_fstat_fixup(fd, &lstat);
+	if (rsrc_fork_count)
+		rsrc_fork_fstat(fd, &lstat);
 	stat_linux_to_bsd(&lstat, stat);
 #if defined(__aarch64__) || defined(__arm64__)
 	struct darling_birthtime birth;
@@ -64,6 +67,8 @@ long sys_fstat64(int fd, darling_stat64_t* stat)
 		return errno_linux_to_bsd(ret);
 
 	bpf_fstat_fixup(fd, &lstat);
+	if (rsrc_fork_count)
+		rsrc_fork_fstat(fd, &lstat);
 	stat_linux_to_bsd64(&lstat, stat);
 	struct darling_birthtime birth;
 	darling_birthtime_at(fd, "", 0x1000 /* AT_EMPTY_PATH */, &birth);

@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve_classic.h>
 
@@ -603,6 +604,8 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 	}
 #endif
 
+	// the program that takes over sees what was written to open forks
+	rsrc_fork_flush_all();
 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);

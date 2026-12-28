@@ -3,6 +3,8 @@
 #include <sys/errno.h>
 #include <sys/stat.h>
 
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/dirent/getdirentries.h>
@@ -724,6 +726,12 @@ int bulk)
 
 	struct vchroot_expand_args vc;
 	rv = attribute_vchroot_expand(fd, path, options, &vc);
+	if (rv == -ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(fd), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (rv < 0)
 		return rv;
 
@@ -734,6 +742,12 @@ int bulk)
 	rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 		(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
 #endif
+	if (rv == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(fd), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 #else
