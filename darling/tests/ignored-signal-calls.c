@@ -24,7 +24,7 @@
 #include <sys/wait.h>
 
 // The variants that are no cancellation points.
-#ifdef __i386__
+#ifndef __LP64__
 #define NOCANCEL "$NOCANCEL$UNIX2003"
 #else
 #define NOCANCEL "$NOCANCEL"
