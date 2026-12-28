@@ -412,16 +412,18 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 				break;
 			}
 
-			tracee_add(pid);
-			send_attach_stop(pid);
-			resume_stopped_at_start(pid);
-
+			// before the stop is sent: a target that handles it while its signals are not reported yet takes it as a
+			// plain SIGSTOP, which the tracer's wait never sees
 			ret = dserver_rpc_ptrace_sigexc(pid, true);
 			if (ret < 0) {
 				__simple_printf("dserver_rpc_ptrace_sigexc failed internally: %d", ret);
 				__simple_abort();
 			}
 			ret = errno_linux_to_bsd(-ret);
+
+			tracee_add(pid);
+			send_attach_stop(pid);
+			resume_stopped_at_start(pid);
 
 			cmd = "PT_ATTACHEXC";
 			break;
