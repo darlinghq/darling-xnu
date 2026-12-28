@@ -783,7 +783,6 @@ if (DARLING_PPC)
 	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
 	list(REMOVE_ITEM libsyscall_ppc_sources
 		bsdsyscalls/___kdebug_trace_string.S
-		bsdsyscalls/___ptrace.S
 		bsdsyscalls/custom.S
 		wrappers/__commpage_gettimeofday.c
 		wrappers/kdebug_trace.c
