@@ -17,6 +17,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/other/mach/lkm.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
@@ -136,6 +137,8 @@ long sys_fork(void)
 
 		dserver_ring_postfork_child();
 		psynch_inproc_postfork_child(&psynch_sigmask);
+		// before signals are let through again
+		sigexc_kqueue_postfork_child();
 		kqueue_postfork(true);
 		ksyn_restore_signals(&kqueue_sigmask);
 		mach_sq_postfork_child();

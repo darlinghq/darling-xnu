@@ -41,6 +41,11 @@ void sigexc_set_disposition(int linux_signum, bool has_handler, int bsd_flags);
 // signal filters); returns 0 or a negative BSD errno.
 int sigexc_kqueue_watch(int linux_signum, int fd);
 void sigexc_kqueue_unwatch(int linux_signum, int fd);
+// Counts pending signals, which the watcher with eventfd own_fd (or -1) read
+// from a signalfd, on the eventfds of the other watchers.
+void sigexc_kqueue_taken(int linux_signum, int own_fd, int count);
+// The child of fork() has none of its parent's watchers: forgets them.
+void sigexc_kqueue_postfork_child(void);
 
 // How many guest signal handlers the calling thread has run so far. A blocking Linux syscall that
 // returns EINTR was interrupted by a signal the guest sees only if this changed over the call; other
