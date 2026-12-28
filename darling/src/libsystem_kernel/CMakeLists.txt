@@ -41,6 +41,11 @@ add_subdirectory(libsyscall)
 # as the other slices do: without the extensions that name the select$DARWIN_EXTSN variant
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/wrappers/legacy/select.c PROPERTIES
 	PPC_COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")
+# and the UNIX03 ones (select$UNIX2003 and the rest), as in the i386 slice
+set_source_files_properties(
+	${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/wrappers/cancelable/select.c
+	${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/wrappers/cancelable/select-cancel.c
+	PROPERTIES PPC_COMPILE_FLAGS "-U_DARWIN_C_SOURCE")
 
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libsystem_kernel.dylib")
 add_circular(system_kernel FAT PPC PPC_STRICT
