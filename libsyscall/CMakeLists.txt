@@ -233,6 +233,7 @@ set(syscall_sources
 	wrappers/mach_continuous_time.c
 	wrappers/mach_get_times.c
 	wrappers/mach_timebase_info.c
+	wrappers/map_fd.c
 	wrappers/open-base.c
 	wrappers/open_dprotected_np.c
 	wrappers/persona.c
