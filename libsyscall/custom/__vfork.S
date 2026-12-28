@@ -94,6 +94,13 @@ L2:
  */
 
 LEAF(___vfork, 0)
+#if defined(DARLING_HOST_XNU)
+	// QUIRK: the vfork system call raises SIGSYS in a native process (not under Rosetta), so this is a fork, which
+	// vfork may behave as. Not documented. Evidence: black-box call of system call 66 on arm64 macOS 26.1 (tier 2);
+	// on Intel macOS 26.7.3 the smoke program with the vfork system call ended with SIGSYS in CI.
+	// Test: "(f) <arch>: stubs, errno, fork and vfork with the TSD in a key slot" in Darling's tests/host-xnu/run.sh.
+	jmp		___fork
+#else
 	movq		__current_pid@GOTPCREL(%rip), %rax
 	movl		(%rax), %eax
 0:
@@ -105,7 +112,7 @@ LEAF(___vfork, 0)
 	lock
 	cmpxchgl	%ecx, (%rdx)
 	jne		0b
-#if defined(DARLING) && !defined(DARLING_HOST_XNU)
+#ifdef DARLING
 	movl	$ SYS_vfork, %eax
 	call	__darling_bsd_syscall
 	cmpq	$0, %rax
@@ -124,7 +131,7 @@ LEAF(___vfork, 0)
 	BRANCH_EXTERN(_cerror)
 
 L1:
-#if defined(DARLING) && !defined(DARLING_HOST_XNU)
+#ifdef DARLING
 	testl		%eax, %eax
 	jnz		L2
 #else
@@ -132,7 +139,7 @@ L1:
 	jz		L2			// parent, since r1 == 0 in parent, 1 in child
 #endif
 	xorq		%rax, %rax		// zero rax
-#if defined(DARLING) && !defined(DARLING_HOST_XNU)
+#ifdef DARLING
 	ret
 #else
 	jmp		*%rdi
@@ -142,11 +149,12 @@ L2:
 	movq		__current_pid@GOTPCREL(%rip), %rdx
 	lock
 	addl		$1, (%rdx)
-#if defined(DARLING) && !defined(DARLING_HOST_XNU)
+#ifdef DARLING
 	ret
 #else
 	jmp		*%rdi
 #endif
+#endif // DARLING_HOST_XNU
 	UNWIND_EPILOGUE
 
 #elif defined(__arm__)
@@ -220,9 +228,10 @@ Lparent:
 
 	MI_ENTRY_POINT(___vfork)
 #if defined(DARLING_HOST_XNU)
-	// QUIRK: a vfork system call raises SIGSYS in an arm64 process, so this is a fork, which vfork may behave as.
-	// Not documented. Evidence: black-box call of system call 66 on macOS 26.1 (tier 2).
-	// Test: "(f) arm64: stubs, errno, fork and vfork with the TSD in a key slot" in Darling's tests/host-xnu/run.sh.
+	// QUIRK: the vfork system call raises SIGSYS in a native process (not under Rosetta), so this is a fork, which
+	// vfork may behave as. Not documented. Evidence: black-box call of system call 66 on arm64 macOS 26.1 (tier 2);
+	// on Intel macOS 26.7.3 the smoke program with the vfork system call ended with SIGSYS in CI.
+	// Test: "(f) <arch>: stubs, errno, fork and vfork with the TSD in a key slot" in Darling's tests/host-xnu/run.sh.
 	b	___fork
 #else
 	ARM64_STACK_PROLOG
