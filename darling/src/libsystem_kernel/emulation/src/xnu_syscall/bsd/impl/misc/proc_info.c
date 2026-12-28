@@ -93,16 +93,21 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
 		{
 			if (flavor == 2 /*PROC_SELFSET_THREADNAME*/)
 			{
-				// On macOS, pthread_setname_np() takes only one argument,
-				// thus we can ignore pid and assume we're talking about
-				// the current thread.
-				int ret;
+				// the calling thread's name, of `bufsize` bytes without a NUL
+				if (pid != sys_getpid())
+					return -EINVAL;
+				if ((uint32_t)bufsize > MAXTHREADNAMESIZE - 1)
+					return -ENAMETOOLONG;
 
-				ret = LINUX_SYSCALL(__NR_prctl, LINUX_PR_SET_NAME, buffer, 0UL, 0UL, 0UL);
+				int ret = dserver_rpc_set_thread_name(buffer, bufsize);
 				if (ret < 0)
 					return errno_linux_to_bsd(ret);
 
-				return ret;
+				// for the tools of the host; Linux keeps 15 characters
+				char linux_name[16] = { 0 };
+				memcpy(linux_name, buffer, bufsize < 15 ? bufsize : 15);
+				LINUX_SYSCALL(__NR_prctl, LINUX_PR_SET_NAME, linux_name, 0UL, 0UL, 0UL);
+				return 0;
 			}
 			else
 				return 0; // PROC_SELFSET_PCONTROL (1)
@@ -235,7 +240,7 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
-static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, void* buffer, int32_t bufsize);
+static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread, bool by_id, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, int32_t buffer_size);
 static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -300,7 +305,11 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		}
 		case PROC_PIDTHREADINFO:
 		{
-			return _proc_pidinfo_pidthreadinfo(pid, arg, buffer, bufsize);
+			return _proc_pidinfo_pidthreadinfo(pid, arg, false, buffer, bufsize);
+		}
+		case PROC_PIDTHREADID64INFO:
+		{
+			return _proc_pidinfo_pidthreadinfo(pid, arg, true, buffer, bufsize);
 		}
 		case PROC_PIDPATHINFO:
 		{
@@ -437,33 +446,24 @@ reterr:
 	return -EINVAL;
 }
 
-static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, void* buffer, int32_t bufsize)
+// `thread` is the handle of the thread, or its ID if `by_id`
+static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread, bool by_id, void* buffer, int32_t bufsize)
 {
-	char path[64], stat[1024];
-	int32_t tid = (int32_t)(thread_handle & 0xffffffff);
+	struct proc_threadinfo info = { 0 };
+	int ret;
 
-	// __simple_printf("Asking for pid/tid %d/%d\n", pid, tid);
-
-	struct proc_threadinfo* info = (struct proc_threadinfo*) buffer;
-	if (bufsize < sizeof(*info))
+	if (bufsize < (int32_t)sizeof(info))
 		return -ENOMEM;
+	if (buffer == NULL)
+		return -EFAULT;
 
-	memset(buffer, 0, bufsize);
+	ret = dserver_rpc_proc_thread_info(pid, thread, by_id, info.pth_name, &info.pth_user_time, &info.pth_system_time,
+		&info.pth_policy, &info.pth_run_state, &info.pth_curpri, &info.pth_priority, &info.pth_maxpriority);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
 
-	__simple_sprintf(path, "/proc/%d/task/%d/comm", pid, tid);
-	// __simple_printf("Reading thread name from %s\n", path);
-	if (!read_string(path, info->pth_name, sizeof(info->pth_name)))
-		return -ESRCH;
-	else
-	{
-		// Kill LF at the end of pth_name
-		int length = strlen(info->pth_name);
-		if (length > 0 && info->pth_name[length-1] == '\n')
-			info->pth_name[length-1] = 0;
-	}
-
-	// TODO: Other proc_threadinfo fields
-	return sizeof(*info);
+	memcpy(buffer, &info, sizeof(info));
+	return sizeof(info);
 }
 
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
