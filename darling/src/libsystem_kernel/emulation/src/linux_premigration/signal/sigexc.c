@@ -988,8 +988,29 @@ void restart_if_in_restartable_range(struct linux_ucontext* ctxt)
 #endif
 }
 
+// How many SIGCONTs the threads of this process have taken.
+static unsigned int continues;
+
+// Whether a SIGCONT came while the handler of a SIGTSTP, SIGTTIN or SIGTTOU ran (`before` is `continues` at its start).
+// Linux removes a pending SIGCONT when such a signal is sent, so one that is there now came later, and it has ended the
+// stop. The SIGCONT with which a debugger resumes the process does not.
+static bool continued_since(unsigned int before)
+{
+	linux_sigset_t pending = 0;
+	int32_t tracer = 0;
+
+	LINUX_SYSCALL(__NR_rt_sigpending, &pending, sizeof(linux_sigset_t));
+	if (__atomic_load_n(&continues, __ATOMIC_SEQ_CST) == before && !(pending & (1ull << (LINUX_SIGCONT - 1))))
+		return false;
+	return dserver_rpc_get_tracer(&tracer) >= 0 && tracer == 0;
+}
+
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
+	if (linux_signum == LINUX_SIGCONT)
+		__atomic_add_fetch(&continues, 1, __ATOMIC_SEQ_CST);
+	const unsigned int continues_before = __atomic_load_n(&continues, __ATOMIC_SEQ_CST);
+
 #if defined(__aarch64__) || defined(__arm64__)
 	// Consume the emulated register reads before RPC and Mach exception delivery.
 	if (linux_signum == LINUX_SIGILL && info && emulate_arm64_sigill(info, ctxt))
@@ -1201,9 +1222,9 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 		}
 		else
 		{
-			if (bsd_signum == SIGTSTP || bsd_signum == SIGSTOP)
+			if (bsd_signum == SIGSTOP)
 			{
-				kern_printf("sigexc: emulating SIGTSTP/SIGSTOP\n");
+				kern_printf("sigexc: emulating SIGSTOP\n");
 				LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL0(__NR_getpid), LINUX_SIGSTOP);
 			}
 			else
@@ -1230,7 +1251,13 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 
 				int pid = LINUX_SYSCALL(__NR_getpid);
 				int tid = LINUX_SYSCALL(__NR_gettid);
-				LINUX_SYSCALL(__NR_tgkill, pid, tid, linux_signum);
+				const bool stop = bsd_signum == SIGTSTP || bsd_signum == SIGTTIN || bsd_signum == SIGTTOU;
+				if (!stop || !continued_since(continues_before))
+					LINUX_SYSCALL(__NR_tgkill, pid, tid, linux_signum);
+
+				// the process goes on after a stop, and its next SIGTSTP is for a debugger or a kqueue filter, too
+				if (bsd_signum == SIGTSTP)
+					install_sigexc_handler(linux_signum, true, true);
 			}
 		}
 	}
