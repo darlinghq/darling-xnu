@@ -813,10 +813,9 @@ void sigexc_kqueue_unwatch(int linux_signum, int fd)
 		LINUX_SYSCALL0(__NR_sched_yield);
 }
 
-static void sigexc_kqueue_notify(int linux_signum)
+// Adds count to every watcher's eventfd but except_fd.
+static void sigexc_kqueue_count(int linux_signum, uint64_t count, int except_fd)
 {
-	static const uint64_t one = 1;
-
 	if (linux_signum <= 0 || linux_signum >= 32)
 		return;
 
@@ -824,10 +823,28 @@ static void sigexc_kqueue_notify(int linux_signum)
 	for (int i = 0; i < SIGEXC_KQUEUE_WATCHERS; i++)
 	{
 		int slot = __atomic_load_n(&kqueue_watchers[linux_signum][i], __ATOMIC_ACQUIRE);
-		if (slot != 0)
-			LINUX_SYSCALL(__NR_write, slot - 1, &one, sizeof(one));
+		if (slot != 0 && slot - 1 != except_fd)
+			LINUX_SYSCALL(__NR_write, slot - 1, &count, sizeof(count));
 	}
 	__atomic_sub_fetch(&kqueue_notifiers, 1, __ATOMIC_ACQ_REL);
+}
+
+// Without this, a signal in the child of fork() would be written to whatever
+// now has the descriptor numbers of the parent's eventfds.
+void sigexc_kqueue_postfork_child(void)
+{
+	__builtin_memset(kqueue_watchers, 0, sizeof(kqueue_watchers));
+	kqueue_notifiers = 0;
+}
+
+static void sigexc_kqueue_notify(int linux_signum)
+{
+	sigexc_kqueue_count(linux_signum, 1, -1);
+}
+
+void sigexc_kqueue_taken(int linux_signum, int own_fd, int count)
+{
+	sigexc_kqueue_count(linux_signum, count, own_fd);
 }
 
 #define SIGEXC_SI_TKILL (-6)
