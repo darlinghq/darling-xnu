@@ -344,7 +344,8 @@ static void run_app_handler_off_altstack(void* arg)
 // The slot counts the guest's handlers in its low half and the signals the guest does not see in its high half.
 #define SIGEXC_UNSEEN ((uintptr_t) 1 << (sizeof(uintptr_t) * 4))
 
-// Does not ask whether there is a TSD: sigexc_handler() has used it for its fault guard by then.
+// Does not ask whether there is a TSD: sigexc_handler() has used it for its fault guard by then, and the handler
+// for SIGCHLD calls this only after a kqueue filter was added.
 void sigexc_count_unseen(void)
 {
 	_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN, (void*)(sigexc_interruptions() + SIGEXC_UNSEEN));
@@ -854,8 +855,14 @@ static bool is_thread_fault(int linux_signum, const struct linux_siginfo* info)
 
 // A slot holds an eventfd plus one; zero means free.
 static int kqueue_watchers[32][SIGEXC_KQUEUE_WATCHERS];
+static int kqueue_watcher_count[32];
 // Number of threads currently writing to the eventfds above.
 static int kqueue_notifiers;
+
+bool sigexc_kqueue_watched(int linux_signum)
+{
+	return __atomic_load_n(&kqueue_watcher_count[linux_signum], __ATOMIC_SEQ_CST) != 0;
+}
 
 int sigexc_kqueue_watch(int linux_signum, int fd)
 {
@@ -867,7 +874,11 @@ int sigexc_kqueue_watch(int linux_signum, int fd)
 		int expected = 0;
 		if (__atomic_compare_exchange_n(&kqueue_watchers[linux_signum][i], &expected, fd + 1,
 				false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		{
+			__atomic_add_fetch(&kqueue_watcher_count[linux_signum], 1, __ATOMIC_SEQ_CST);
+			sigaction_watch_changed(linux_signum);
 			return 0;
+		}
 	}
 	return -ENOSPC;
 }
@@ -882,7 +893,11 @@ void sigexc_kqueue_unwatch(int linux_signum, int fd)
 		int expected = fd + 1;
 		if (__atomic_compare_exchange_n(&kqueue_watchers[linux_signum][i], &expected, 0,
 				false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		{
+			__atomic_sub_fetch(&kqueue_watcher_count[linux_signum], 1, __ATOMIC_SEQ_CST);
+			sigaction_watch_changed(linux_signum);
 			break;
+		}
 	}
 
 	// The caller closes the eventfd next. Wait until no thread can still be
@@ -913,11 +928,15 @@ static void sigexc_kqueue_count(int linux_signum, uint64_t count, int except_fd)
 // now has the descriptor numbers of the parent's eventfds.
 void sigexc_kqueue_postfork_child(void)
 {
+	const bool sigchld_watched = sigexc_kqueue_watched(LINUX_SIGCHLD);
 	__builtin_memset(kqueue_watchers, 0, sizeof(kqueue_watchers));
+	__builtin_memset(kqueue_watcher_count, 0, sizeof(kqueue_watcher_count));
 	kqueue_notifiers = 0;
+	if (sigchld_watched)
+		sigaction_watch_changed(LINUX_SIGCHLD);
 }
 
-static void sigexc_kqueue_notify(int linux_signum)
+void sigexc_kqueue_notify(int linux_signum)
 {
 	sigexc_kqueue_count(linux_signum, 1, -1);
 }
