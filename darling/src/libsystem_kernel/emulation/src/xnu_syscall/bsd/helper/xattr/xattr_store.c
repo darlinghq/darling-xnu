@@ -25,6 +25,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/mount_statx.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/conversion/common_at.h>
@@ -117,6 +118,44 @@ static int xs_location(const struct xattr_target* t, int* dfd, const char** path
 	*dfd = LINUX_AT_FDCWD;
 	*path = buf;
 	return 0;
+}
+
+static long xs_nat_get(const struct xattr_target* t, const char* lname, void* value, unsigned long size);
+
+/*
+ * Whether the mounted file system says that its own attributes are all there are (a FUSE file system of ours, by the
+ * attribute "darling.volume.xattrs" of each file). There is no sidecar to look for then. A volume can have hundreds of
+ * thousands of files without the attribute that is asked for, so the answer is kept: the host never gives the number of
+ * a mount to another one. It is asked for each time on hosts without these numbers (before Linux 6.8) and in 32-bit
+ * processes, which could read half of a kept answer.
+ */
+static int xs_native_is_complete(const struct xattr_target* t)
+{
+	char value;
+#if defined(__NR_statx) && defined(__LP64__)
+	static uint64_t known[4]; // the number of the mount and the answer in the lowest bit; 0 is free
+	uint64_t* place;
+	struct attribute_mount_statx info;
+	const unsigned unique = 0x4000; // STATX_MNT_ID_UNIQUE
+	unsigned flags = 0x4000 /* AT_STATX_DONT_SYNC */ | (t->fd >= 0 ? 0x1000 /* AT_EMPTY_PATH */ : 0) |
+		(t->fd < 0 && t->nofollow ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
+	uint64_t entry;
+	long r;
+
+	r = LINUX_SYSCALL(__NR_statx, t->fd >= 0 ? t->fd : LINUX_AT_FDCWD, t->fd >= 0 ? "" : t->path, flags, unique, &info);
+	if (r >= 0 && (info.mask & unique) != 0)
+	{
+		place = &known[info.mount_id % (sizeof(known) / sizeof(known[0]))];
+		entry = __atomic_load_n(place, __ATOMIC_RELAXED);
+		if (entry == 0 || entry >> 1 != info.mount_id)
+		{
+			entry = info.mount_id << 1 | (xs_nat_get(t, "darling.volume.xattrs", &value, sizeof(value)) == 1);
+			__atomic_store_n(place, entry, __ATOMIC_RELAXED);
+		}
+		return (int) (entry & 1);
+	}
+#endif
+	return xs_nat_get(t, "darling.volume.xattrs", &value, sizeof(value)) == 1;
 }
 
 /*
@@ -231,7 +270,7 @@ long xattr_store_get(const struct xattr_target* t, const char* name, void* value
 	if (rsrc && r == -LINUX_ERANGE)
 		return xs_get_rsrc_slice(t, lname, name, value, size, 0);
 
-	if (xs_is_missing(r) && xs_location(t, &dfd, &path, buf) == 0)
+	if (xs_is_missing(r) && !xs_native_is_complete(t) && xs_location(t, &dfd, &path, buf) == 0)
 		return appledouble_get(dfd, path, name, value, size, 0);
 	if (xs_is_missing(r))
 		return -ENOATTR;
@@ -439,7 +478,7 @@ long xattr_store_list(const struct xattr_target* t, char* namebuf, unsigned long
 	long r;
 
 	// the names in the sidecar
-	if (xs_location(t, &dfd, &path, buf) == 0)
+	if (!xs_native_is_complete(t) && xs_location(t, &dfd, &path, buf) == 0)
 	{
 		for (tries = 0; tries < 3; tries++)
 		{
