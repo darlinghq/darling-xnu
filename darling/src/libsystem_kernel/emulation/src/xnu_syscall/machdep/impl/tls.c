@@ -156,8 +156,10 @@ bool sys_thread_has_tsd_base(void)
 
 /* TPIDR_EL0-relative offset of glibc's rseq cpu_id field, whose value the
  * kernel keeps current across migrations. 0 means glibc did not register rseq,
- * and _os_cpu_number() then keeps using getcpu. */
-static long rseq_cpu_id_offset = 0;
+ * and _os_cpu_number() then keeps using getcpu. Exported so os/tsd.h can read
+ * it inline without a cross-dylib call on every CPU number lookup. */
+__attribute__((visibility("default")))
+long __darling_rseq_cpu_id_offset = 0;
 
 /* mldr passes the offset of cpu_id_start; cpu_id follows it. The value is set
  * once, from mach_driver_init() before the process runs other threads, so the
@@ -165,14 +167,14 @@ static long rseq_cpu_id_offset = 0;
  * hosts older than Armv8.3 lack, on every CPU number read. */
 void sys_thread_set_rseq_cpu_id_offset(unsigned long cpu_id_start_offset)
 {
-	__atomic_store_n(&rseq_cpu_id_offset, (long)cpu_id_start_offset + 4, __ATOMIC_RELAXED);
+	__atomic_store_n(&__darling_rseq_cpu_id_offset, (long)(cpu_id_start_offset + 4UL), __ATOMIC_RELAXED);
 }
 
-/* Exported because _os_cpu_number() is inlined into other system libraries. */
+/* Kept exported for ABI compatibility with existing callers. */
 __attribute__((visibility("default")))
 long sys_thread_get_rseq_cpu_id_offset(void)
 {
-	return __atomic_load_n(&rseq_cpu_id_offset, __ATOMIC_RELAXED);
+	return __atomic_load_n(&__darling_rseq_cpu_id_offset, __ATOMIC_RELAXED);
 }
 #endif
 
