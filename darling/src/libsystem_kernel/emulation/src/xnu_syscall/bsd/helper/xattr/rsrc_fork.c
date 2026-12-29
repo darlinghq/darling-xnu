@@ -373,11 +373,10 @@ long rsrc_fork_open(int dfd, const char* path, int bsd_flags, int linux_flags)
 		LINUX_SYSCALL(__NR_close, base);
 		return -EEXIST;
 	}
-	if (writable && (bsd_flags & BSD_O_TRUNC) && length >= 0)
-	{
-		xattr_store_remove(&t, APPLEDOUBLE_RESOURCEFORK_NAME, 0);
+	// the attribute goes once nothing can fail anymore: an open that fails keeps the fork
+	int truncate = writable && (bsd_flags & BSD_O_TRUNC) && length >= 0;
+	if (truncate)
 		length = 0;
-	}
 
 	mfd = (int) LINUX_SYSCALL(__NR_memfd_create, "darling-rsrc-fork", RF_MFD_CLOEXEC);
 	if (mfd < 0)
@@ -422,6 +421,8 @@ long rsrc_fork_open(int dfd, const char* path, int bsd_flags, int linux_flags)
 		r = r < 0 ? errno_linux_to_bsd(r) : -ENFILE;
 		goto fail;
 	}
+	if (truncate)
+		xattr_store_remove(&t, APPLEDOUBLE_RESOURCEFORK_NAME, 0);
 	slot->fd = mfd;
 	slot->base = base;
 	slot->writable = writable;
