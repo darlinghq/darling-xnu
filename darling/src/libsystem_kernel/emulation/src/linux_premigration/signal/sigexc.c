@@ -389,11 +389,21 @@ static void float_state_to_mcontext(const x86_float_state32_t* s, linux_fpregset
 #elif defined(__aarch64__) || defined(__arm64__)
 #include <mach/arm/thread_status.h>
 /* RPC exchanges Darwin arm_neon_state64_t, not Linux's FPSIMD record layout. */
-typedef struct { __uint128_t vregs[32]; unsigned int fpsr; unsigned int fpcr; } arm_neon_state64_t_linux;
+typedef struct {
+	__uint128_t vregs[32];
+	unsigned int fpsr;
+	unsigned int fpcr;
+	// The breakpoint and watchpoint registers darlingserver adds behind the vector state for a translated program
+	// when it sets SIGEXC_PSTATE_DEBUG in the cpsr. They go on to the translation in the signal frame.
+	_Alignas(16) uint64_t debug_registers[4][16];
+} arm_neon_state64_t_linux;
+_Static_assert(offsetof(arm_neon_state64_t_linux, debug_registers) == 528, "behind arm_neon_state64_t");
+#define SIGEXC_PSTATE_DEBUG (1u << 27)
 static void mcontext_to_thread_state(const struct linux_gregset* regs, arm_thread_state64_t* s);
 static void mcontext_to_float_state(const unsigned char* reserved, arm_neon_state64_t_linux* s);
 static void thread_state_to_mcontext(const arm_thread_state64_t* s, struct linux_gregset* regs);
 static void float_state_to_mcontext(const arm_neon_state64_t_linux* s, unsigned char* reserved);
+static void debug_registers_to_mcontext(const arm_neon_state64_t_linux* s, unsigned char* reserved);
 #endif
 
 static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, const void* fstate);
@@ -746,6 +756,8 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
 #elif defined(__aarch64__) || defined(__arm64__)
 	thread_state_to_mcontext((const arm_thread_state64_t*) tstate, &ctxt->uc_mcontext.gregs);
 	float_state_to_mcontext((const arm_neon_state64_t_linux*) fstate, ctxt->uc_mcontext.__reserved);
+	if (((const arm_thread_state64_t*) tstate)->__cpsr & SIGEXC_PSTATE_DEBUG)
+		debug_registers_to_mcontext((const arm_neon_state64_t_linux*) fstate, ctxt->uc_mcontext.__reserved);
 #elif defined(__ppc__)
 	memcpy(&ctxt->uc_mcontext.gregs, tstate, sizeof(struct bsd_thread_state));
 	const struct bsd_float_vector_state* state = fstate;
@@ -1664,6 +1676,33 @@ void float_state_to_mcontext(const arm_neon_state64_t_linux* s, unsigned char* r
 			return;
 		ctx = (struct linux_aarch64_ctx*)((unsigned char*)ctx + ctx->size);
 	}
+}
+
+// A record of its own behind the others, for mldr's translation of ARM64 programs (emu_arm64_signals.c). Only
+// darlingserver on another host asks for it, so the Linux kernel never sees one.
+#define DEBUG_REGISTERS_MAGIC 0x44425201
+
+struct debug_registers_context {
+	struct linux_aarch64_ctx head;
+	uint64_t registers[4][16];
+};
+
+void debug_registers_to_mcontext(const arm_neon_state64_t_linux* s, unsigned char* reserved)
+{
+	unsigned char* end = reserved + LINUX_MCONTEXT_RESERVED_SIZE;
+	struct debug_registers_context* record = (struct debug_registers_context*)reserved;
+	while (record->head.magic != 0 && record->head.magic != DEBUG_REGISTERS_MAGIC) {
+		if (record->head.size == 0)
+			return;
+		record = (struct debug_registers_context*)((unsigned char*)record + record->head.size);
+		if ((unsigned char*)record + sizeof(*record) + sizeof(record->head) > end)
+			return;
+	}
+	if (record->head.magic == 0)
+		memset((unsigned char*)record + sizeof(*record), 0, sizeof(record->head));
+	record->head.magic = DEBUG_REGISTERS_MAGIC;
+	record->head.size = sizeof(*record);
+	memcpy(record->registers, s->debug_registers, sizeof(record->registers));
 }
 
 #endif /* __aarch64__ || __arm64__ */
