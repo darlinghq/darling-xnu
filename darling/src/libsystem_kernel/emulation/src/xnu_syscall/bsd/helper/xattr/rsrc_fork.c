@@ -63,6 +63,7 @@
 
 #define RF_MFD_CLOEXEC 1
 #include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/conversion/time/utimes.h>
 
 #define RF_UTIME_NOW ((1l << 30) - 1l)
 #define RF_UTIME_OMIT ((1l << 30) - 2l)
@@ -86,7 +87,6 @@ struct rf_slot
 static struct rf_slot rf_slots[RF_MAX];
 int rsrc_fork_count;
 
-struct rf_timespec { long sec; long nsec; };
 
 // The guest path of the file that a fork path names, resolved, in `vc`. 0, RSRC_NOT_FORK or an error.
 static long rf_resolve(int dfd, const char* path, struct vchroot_expand_args* vc, struct linux_stat* st, int nofollow)
@@ -295,7 +295,7 @@ static long rf_write_back_from(struct rf_slot* s, int fd)
 	s->sum = sum;
 
 	// a write to the fork is a modification of the file
-	struct rf_timespec times[2] = { { 0, RF_UTIME_OMIT }, { 0, RF_UTIME_NOW } };
+	struct linux_utimensat_timespec times[2] = { { 0, RF_UTIME_OMIT }, { 0, RF_UTIME_NOW } };
 	LINUX_SYSCALL(__NR_utimensat, s->base, NULL, times, 0);
 	return 0;
 }
