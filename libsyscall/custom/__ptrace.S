@@ -69,7 +69,28 @@ MI_ENTRY_POINT(___ptrace)
 	str		wzr, [x9]
 	SYSCALL_NONAME(ptrace, 4, cerror)
 	ret
-	
+
+#elif defined(__ppc__)
+
+MI_ENTRY_POINT(___ptrace)
+	mflr	r0				/* the library is position independent: reach errno through a pointer */
+	bcl	20, 31, 1f
+1:	mflr	r11
+	mtlr	r0
+	addis	r11, r11, ha16(L_errno_pointer - 1b)
+	lwz	r11, lo16(L_errno_pointer - 1b)(r11)
+	li	r0, 0
+	stw	r0, 0(r11)
+	UNIX_SYSCALL_NONAME(ptrace, 4, cerror)
+	blr
+
+	.section __DATA,__nl_symbol_ptr,non_lazy_symbol_pointers
+	.align	2
+L_errno_pointer:
+	.indirect_symbol _errno
+	.long	0
+	.text
+
 #else
 #error Unsupported architecture
 #endif

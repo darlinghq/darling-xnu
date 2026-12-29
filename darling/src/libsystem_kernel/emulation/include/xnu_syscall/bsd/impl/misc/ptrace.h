@@ -20,10 +20,10 @@ long sys_ptrace(int request, int pid, void* addr, int data);
 // even though they are not children in the Linux sense.
 //
 // Waits for the exit of a traced process matching `pid` (a process ID, or -1 for any).
-// Returns the process ID and sets *linux_status (Linux wait status format) once it has exited,
+// Returns the process ID and sets *bsd_status (BSD wait status format) once it has exited,
 // 0 if `nohang` and none has exited yet, or a negative Linux errno (-ECHILD if no traced
 // process matches).
-long ptrace_wait_tracee(int pid, int* linux_status, int nohang);
+long ptrace_wait_tracee(int pid, int* bsd_status, int nohang);
 
 // Whether a wait4() for `pid` (a process ID, or -1 for any) can see a traced process: one attached with PT_ATTACH or
 // PT_ATTACHEXC matches.
@@ -43,5 +43,8 @@ void ptrace_forget_tracee(int pid);
 // (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
 // Linux wait status format, or 0 if it cannot be known.
 char tracee_proc_state(int pid, int* out_exit_code);
+
+// The BSD wait status for the Linux one of a child that has exited.
+int exit_status_linux_to_bsd(int linux_status);
 
 #endif // LINUX_PTRACE_H

@@ -233,6 +233,7 @@ set(syscall_sources
 	wrappers/mach_continuous_time.c
 	wrappers/mach_get_times.c
 	wrappers/mach_timebase_info.c
+	wrappers/map_fd.c
 	wrappers/open-base.c
 	wrappers/open_dprotected_np.c
 	wrappers/persona.c
@@ -778,12 +779,11 @@ set(syscall_sources
 # ppc version yet), and is compiled with GCC, so the flags are handed up as options.
 if (DARLING_PPC)
 	set(libsyscall_ppc_sources ${syscall_sources})
-	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/legacy/select\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/legacy/select\\.c|wrappers/cancelable/(open|select|select-cancel|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
 	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
 	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
 	list(REMOVE_ITEM libsyscall_ppc_sources
 		bsdsyscalls/___kdebug_trace_string.S
-		bsdsyscalls/___ptrace.S
 		bsdsyscalls/custom.S
 		wrappers/__commpage_gettimeofday.c
 		wrappers/kdebug_trace.c

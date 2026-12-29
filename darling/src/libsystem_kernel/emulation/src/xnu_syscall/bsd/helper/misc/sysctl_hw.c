@@ -346,6 +346,23 @@ optional_handler(armv8_2_sha512, HWCAP1(21))
 optional_handler(armv8_2_sha3, HWCAP1(17))
 optional_handler(armv8_3_compnum, HWCAP1(14))
 optional_handler(arm64, HWCAP_ALWAYS)
+
+// The debug registers a thread can arm through ARM_DEBUG_STATE64. Debuggers ask here how many there are; these are the
+// numbers of Apple's processors. Darling's translation compares them in software and has the full sixteen.
+static sysctl_handler(handle_optional_watchpoint)
+{
+	sysctl_handle_size(sizeof(int));
+	*((int*) old) = 4;
+	return 0;
+}
+
+static sysctl_handler(handle_optional_breakpoint)
+{
+	sysctl_handle_size(sizeof(int));
+	*((int*) old) = 6;
+	return 0;
+}
+
 optional_handler(FEAT_LSE, HWCAP1(8))
 optional_handler(FEAT_LSE2, HWCAP1(25))
 optional_handler(FEAT_CRC32, HWCAP1(7))
@@ -424,6 +441,8 @@ static const struct known_sysctl sysctls_hw_optional[] = {
 	optional_entry(10, armv8_3_compnum),
 	optional_entry(11, arm64),
 	{ .oid = 12, .type = CTLTYPE_NODE, .exttype = "", .name = "arm", .subctls = sysctls_hw_optional_arm },
+	optional_entry(13, watchpoint),
+	optional_entry(14, breakpoint),
 	{ .oid = -1 }
 };
 #endif

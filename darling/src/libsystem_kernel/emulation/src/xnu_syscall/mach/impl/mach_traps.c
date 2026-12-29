@@ -20,6 +20,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_msg_order.h>
@@ -140,6 +141,17 @@ static int ool_free_collect(const mach_msg_header_t* msg, mach_msg_size_t send_s
 #endif
 }
 
+#ifndef VARIANT_DYLD
+// milliseconds of the monotonic clock
+static uint64_t receive_clock_ms(void)
+{
+	struct { long tv_sec; long tv_nsec; } now = { 0, 0 };
+
+	LINUX_SYSCALL(__NR_clock_gettime, 1 /* LINUX_CLOCK_MONOTONIC */, &now);
+	return (uint64_t) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+#endif
+
 mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 				mach_msg_header_t *msg,
 				mach_msg_option_t option,
@@ -160,6 +172,13 @@ mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 	if (!auxiliary && mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
 		return result;
 
+#ifndef VARIANT_DYLD
+	// A signal that runs no handler neither ends a receive nor starts its timeout again.
+	uintptr_t interruptions;
+	const bool timed = (option & MACH_RCV_MSG) && (option & MACH_RCV_TIMEOUT);
+	const uint64_t deadline = timed ? receive_clock_ms() + timeout : 0;
+#endif
+
 retry:
 	{
 		struct ool_free_range ool[OOL_FREE_MAX];
@@ -168,6 +187,10 @@ retry:
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
 		if (option & MACH_SEND_MSG)
 			mach_msg_order_send(msg, send_size);
+#endif
+
+#ifndef VARIANT_DYLD
+		interruptions = sigexc_interruptions();
 #endif
 
 		mach_msg_option_t rpc_options = nool > 0 ? (option | DSERVER_MACH_SEND_CLIENT_FREES_OOL) : option;
@@ -264,6 +287,25 @@ retry:
 		__simple_printf("mach_msg_overwrite failed (internally): %d\n", code);
 		__simple_abort();
 	}
+
+#ifndef VARIANT_DYLD
+	if (code == MACH_RCV_INTERRUPTED && sigexc_only_unseen_since(interruptions)) {
+		if (timed) {
+			const uint64_t now = receive_clock_ms();
+			timeout = now < deadline ? deadline - now : 0;
+		}
+		// the send, if there was one, is done
+		option &= ~MACH_SEND_MSG;
+		send_size = 0;
+		if (auxiliary) {
+			receive_auxiliary = *auxiliary;
+			receive_auxiliary.send = NULL;
+			receive_auxiliary.send_size = 0;
+			auxiliary = &receive_auxiliary;
+		}
+		goto retry;
+	}
+#endif
 
 	return code;
 }

@@ -23,10 +23,12 @@ bool pthread_testcancel_presyscall(void);
 // it returns -LINUX_EINTR, unless cancellation is disabled
 long pthread_cancelable_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr);
 
-// like pthread_cancelable_syscall(), for the blocking calls of the BSD syscall layer: if the syscall is
-// interrupted but the thread is not to be cancelled and no handler of the guest has run (e.g. cancellation
-// is disabled, or the thread has already acted on the cancel), it makes the syscall again
-long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long a5, long a6, int nr);
+// for the blocking calls of the BSD syscall layer, with `cancelable` as pthread_cancelable_syscall(): if the
+// syscall is interrupted but the thread is not to be cancelled and no handler of the guest has run (e.g.
+// cancellation is disabled, the thread has already acted on the cancel, or the signal is ignored), it makes the
+// syscall again. A timeout has to be one that Linux updates (ppoll(), pselect6()) or an absolute one; the
+// timeout of a socket (SO_RCVTIMEO, SO_SNDTIMEO) starts again.
+long pthread_syscall_restart(bool cancelable, long a1, long a2, long a3, long a4, long a5, long a6, int nr);
 
 // For a wait that XNU makes abort-safe, such as a Mach message wait: marking the thread for cancellation while it
 // waits (with cancellation enabled) ends the wait, as XNU's thread_abort_safely() does. Unlike a cancellation point,
