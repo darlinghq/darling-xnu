@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/truncate.h>
 
 #include <darling/emulation/other/mach/lkm.h>
@@ -19,13 +20,27 @@ long sys_truncate(const char* path, long long length)
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(get_perthread_wd(), path);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_linux_to_bsd(ret);
+	}
 
 #ifdef __NR_truncate64
 	ret = LINUX_SYSCALL(__NR_truncate64, vc.path, LL_ARG(length));
 #else
 	ret = LINUX_SYSCALL(__NR_truncate, vc.path, LL_ARG(length));
 #endif
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(get_perthread_wd(), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

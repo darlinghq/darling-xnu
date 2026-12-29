@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup2.h>
 
 #include <darling/emulation/common/base.h>
@@ -58,6 +59,10 @@ long sys_dup2(int fd_from, int fd_to)
 		__simple_abort();
 	}
 
+	// what fd_to stands for goes away with the call
+	if (rsrc_fork_count && fd_from != fd_to && rsrc_fork_is(fd_to) && LINUX_SYSCALL(__NR_fcntl, fd_from, LINUX_F_GETFD, 0) >= 0)
+		rsrc_fork_close(fd_to);
+
 	#if defined(__NR_dup2)
 		ret = dup2_after_open(fd_from, fd_to);
 	#else
@@ -89,6 +94,8 @@ long sys_dup2(int fd_from, int fd_to)
 		route_socket_close(fd_to);
 		route_socket_dup(fd_from, fd_to);
 		fd_confined_dup(fd_from, fd_to);
+		if (rsrc_fork_count)
+			rsrc_fork_dup(fd_from, fd_to);
 	}
 
 	return ret;
