@@ -490,6 +490,17 @@ static void handle_rt_signal(int signum)
 
 void sigexc_setup(void)
 {
+#ifdef VARIANT_DYLD
+	// Asked before the handlers are there: a process that attaches to this one waits for them (see ptrace.c), so a tracer
+	// found here was there before the exec. One that attaches from now on stops the program with SIGSTOP only.
+	int32_t tracer;
+	int tracer_code = dserver_rpc_get_tracer(&tracer);
+	if (tracer_code < 0) {
+		__simple_printf("Failed to get tracer status: %d\n", tracer_code);
+		__simple_abort();
+	}
+#endif
+
 	darling_sigexc_self();
 	sigexc_setup1();
 	sigexc_setup2();
@@ -528,14 +539,7 @@ void sigexc_setup(void)
 		}
 		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &saved_mask, NULL, sizeof(linux_sigset_t));
 	} else {
-		int32_t tracer;
-
 		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &saved_mask, NULL, sizeof(linux_sigset_t));
-		code = dserver_rpc_get_tracer(&tracer);
-		if (code < 0) {
-			__simple_printf("Failed to get tracer status: %d\n", code);
-			__simple_abort();
-		}
 		if (tracer != 0) {
 			kern_printf("sigexc: already traced -> SIGTRAP\n");
 			sys_kill(getpid(), SIGTRAP, 0);

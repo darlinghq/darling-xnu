@@ -69,10 +69,8 @@ static void tracee_remove(int pid)
 	}
 }
 
-// Reads the state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be
-// read (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
-// Linux wait status format, or 0 if it cannot be known.
-char tracee_proc_state(int pid, int* out_exit_code)
+// Reads the start of /proc/<pid>/<name>, terminated with a zero. Returns the length, or 0 if it cannot be read.
+static int tracee_proc_read(int pid, const char* name, char* buf, int size)
 {
 	char path[32] = "/proc/";
 	int len = 6;
@@ -82,20 +80,32 @@ char tracee_proc_state(int pid, int* out_exit_code)
 		digits[nd++] = '0' + (v % 10);
 	while (nd > 0)
 		path[len++] = digits[--nd];
-	const char suffix[] = "/stat";
-	for (int i = 0; i < (int) sizeof(suffix); i++)
-		path[len++] = suffix[i];
+	path[len++] = '/';
+	while (*name != '\0')
+		path[len++] = *name++;
+	path[len] = '\0';
 
-	*out_exit_code = 0;
 	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return 0;
-	char buf[1024];
-	int n = sys_read_nocancel(fd, buf, sizeof(buf) - 1);
+	int n = sys_read_nocancel(fd, buf, size - 1);
 	close_internal(fd);
 	if (n <= 0)
 		return 0;
 	buf[n] = '\0';
+	return n;
+}
+
+// Reads the state of a process from /proc/<pid>/stat: the state letter ('R', 'S', 'T', 'Z', ...), or 0 if it cannot be
+// read (for example because the process is gone). For a process that has exited, *out_exit_code is its exit status in the
+// Linux wait status format, or 0 if it cannot be known.
+char tracee_proc_state(int pid, int* out_exit_code)
+{
+	*out_exit_code = 0;
+	char buf[1024];
+	int n = tracee_proc_read(pid, "stat", buf, sizeof(buf));
+	if (n == 0)
+		return 0;
 
 	// the command name may contain anything, so count fields from the last ')'
 	char* p = buf + n;
@@ -261,6 +271,58 @@ long ptrace_wait_tracee_stop(int pid, int* bsd_status)
 	return 0;
 }
 
+// Whether dyld has installed the target's signal handlers (darling_sigexc_self()): the "SigCgt:" line of
+// /proc/<pid>/status, a hexadecimal mask, has the signal of send_attach_stop() and the last one that is installed for
+// every program.
+static bool handles_signals(int pid)
+{
+	const unsigned long long wanted = (1ull << (LINUX_SIGSTKFLT - 1)) | (1ull << (LINUX_SIGPWR - 1));
+	static const char field[] = "\nSigCgt:";
+	char buf[4096];
+	unsigned long long caught = 0;
+
+	if (tracee_proc_read(pid, "status", buf, sizeof(buf)) == 0)
+		return false;
+	for (const char* p = buf; *p != '\0'; p++)
+	{
+		int i = 0;
+		while (field[i] != '\0' && p[i] == field[i])
+			i++;
+		if (field[i] != '\0')
+			continue;
+		for (p += i; *p == ' ' || *p == '\t'; p++)
+			;
+		for (;; p++)
+		{
+			if (*p >= '0' && *p <= '9')
+				caught = caught << 4 | (*p - '0');
+			else if (*p >= 'a' && *p <= 'f')
+				caught = caught << 4 | (*p - 'a' + 10);
+			else
+				return (caught & wanted) == wanted;
+		}
+	}
+	return false;
+}
+
+// A process that has just been started has no signal handlers until dyld runs, and the stop of an attach would end it. A
+// tracer set by then would also give it the SIGTRAP of an exec under PT_TRACE_ME. Waits until it is that far; a process
+// that does not get there in five seconds is no Darling process or hangs, and the attach takes its course.
+static void wait_until_started(int pid)
+{
+	if (pid <= 0)
+		return;
+	for (int attempt = 0; attempt < 5000 && !handles_signals(pid); attempt++)
+	{
+		int exit_code;
+		char state = tracee_proc_state(pid, &exit_code);
+		if (state == 0 || state == 'Z' || state == 'X')
+			return;
+		struct linux_timespec_tracee nap = { 0, 1000000 };
+		LINUX_SYSCALL(__NR_nanosleep, &nap, NULL);
+	}
+}
+
 // The stop of an attach. The target handles it (SIGSTKFLT) also if its signals are not reported to the debugger yet.
 static void send_attach_stop(int pid)
 {
@@ -416,6 +478,7 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 		}
 		case XNU_PT_ATTACHEXC:
 		{
+			wait_until_started(pid);
 			// Use darlingserver mechanisms to set a tracing task (->disallow anyone else to attach)
 			ret = dserver_rpc_set_tracer(pid, getpid());
 			if (ret < 0) {
@@ -450,6 +513,7 @@ long sys_ptrace(int request, int pid, void* addr, int data)
 		}
 		case XNU_PT_ATTACH:
 		{
+			wait_until_started(pid);
 			ret = dserver_rpc_set_tracer(pid, getpid());
 			if (ret < 0) {
 				__simple_printf("dserver_rpc_set_tracer failed internally: %d", ret);
