@@ -259,16 +259,14 @@ static long rf_digest(int fd, unsigned long long* size, unsigned long long* sum)
 	return 0;
 }
 
-static long rf_write_back(struct rf_slot* s)
+static long rf_write_back_from(struct rf_slot* s, int fd)
 {
 	struct xattr_target t = { s->base, 0, NULL, 0 };
 	unsigned long long size, sum;
 	long long old;
 	long r;
 
-	if (!s->writable)
-		return 0;
-	r = rf_digest(s->fd, &size, &sum);
+	r = rf_digest(fd, &size, &sum);
 	if (r < 0)
 		return r;
 	if (size == s->size && sum == s->sum)
@@ -284,7 +282,7 @@ static long rf_write_back(struct rf_slot* s)
 	}
 	if (size != 0)
 	{
-		void* data = (void*) sys_mmap(NULL, (unsigned long) size, PROT_READ, MAP_SHARED, s->fd, 0);
+		void* data = (void*) sys_mmap(NULL, (unsigned long) size, PROT_READ, MAP_SHARED, fd, 0);
 
 		if ((unsigned long) data > (unsigned long) -4096)
 			return -ENOMEM;
@@ -300,6 +298,23 @@ static long rf_write_back(struct rf_slot* s)
 	struct rf_timespec times[2] = { { 0, RF_UTIME_OMIT }, { 0, RF_UTIME_NOW } };
 	LINUX_SYSCALL(__NR_utimensat, s->base, NULL, times, 0);
 	return 0;
+}
+
+static long rf_write_back(struct rf_slot* s)
+{
+	char link[48];
+	long fd, r;
+
+	if (!s->writable)
+		return 0;
+	// the program's descriptor may be write-only, which can't be read or mapped: read through one of our own
+	__simple_sprintf(link, "/proc/self/fd/%d", s->fd);
+	fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, link, LINUX_O_RDONLY | LINUX_O_CLOEXEC | LINUX_O_LARGEFILE, 0);
+	if (fd < 0)
+		return errno_linux_to_bsd(fd);
+	r = rf_write_back_from(s, (int) fd);
+	LINUX_SYSCALL(__NR_close, fd);
+	return r;
 }
 
 // Fills the private file fd with the fork of length bytes
