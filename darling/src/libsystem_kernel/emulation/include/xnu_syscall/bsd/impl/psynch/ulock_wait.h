@@ -36,6 +36,7 @@ static inline int xnu_ulock_op_is_64bit(uint32_t op)
 }
 
 #define FUTEX_WAIT			0
+#define FUTEX_REQUEUE		3
 #define FUTEX_PRIVATE_FLAG	128
 #define FUTEX_LOCK_PI		6
 
