@@ -172,6 +172,19 @@ static unsigned int guest_mount_flags(const struct guest_root* root, const char*
 	return flags;
 }
 
+int guest_mount_volume_info(const char* host_path, struct guest_volume_info* info, int* is_root)
+{
+	char mnton[1024], fstype[16], from[8];
+
+	if (mount_table_lookup(host_path, mnton, sizeof(mnton), fstype, sizeof(fstype), from, sizeof(from)) < 0
+		|| mnton[0] == 0 || strncmp(fstype, "fuse", 4) != 0)
+		return 0;
+	if (LINUX_SYSCALL(__NR_lgetxattr, mnton, "darling.volume.info", info, sizeof(*info)) != sizeof(*info))
+		return 0;
+	*is_root = strcmp(mnton, host_path) == 0;
+	return 1;
+}
+
 long guest_mount_volume_name(const char* host_path, char* name, __SIZE_TYPE__ name_size)
 {
 	struct guest_root root;
