@@ -77,7 +77,12 @@ int sigexc_interrupt_enter(bool transparent);
 // application handlers calls it first.
 void sigexc_unpark_abandoned_altstack(struct linux_ucontext* ctxt);
 
-// Runs the application's handler of a signal (handler_linux_to_bsd()) with the signal mask given, for
+// Around a system call that waits with a signal mask of its own: the mask, and NULL afterwards. A handler that
+// ends the wait runs with that mask, which Linux does not report.
+void sigexc_set_wait_mask(const linux_sigset_t* mask);
+
+// Runs the application's handler of a signal (handler_linux_to_bsd()) with the signals of the mask given
+// blocked in addition to those that were blocked when the signal came, for
 // sigexc_handler and for the handler sigaction() installs for SIGCHLD, SIGTTOU and SIGTTIN. Where the
 // kernel ran the caller on an alternate stack the application's handler is not to run on (Darling's
 // own, or any for a handler without SA_ONSTACK), it runs on the interrupted stack, below its red zone.
