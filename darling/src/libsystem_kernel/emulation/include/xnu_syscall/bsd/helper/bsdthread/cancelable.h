@@ -18,7 +18,7 @@
 static inline long linux_syscall_maybe_cancelable(bool cancelable, long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
 	if (cancelable)
-		return pthread_cancelable_syscall_restart(a1, a2, a3, a4, a5, a6, nr);
+		return pthread_syscall_restart(true, a1, a2, a3, a4, a5, a6, nr);
 	return linux_syscall(a1, a2, a3, a4, a5, a6, nr);
 }
 

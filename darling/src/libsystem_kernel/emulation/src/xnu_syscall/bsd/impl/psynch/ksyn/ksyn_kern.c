@@ -541,18 +541,9 @@ void thread_block_parameter(thread_continue_t continuation, void* parameter)
 			break;
 
 		// an absolute CLOCK_MONOTONIC deadline, which a restarted wait keeps
-		if (cancelable)
-		{
-			ret = pthread_cancelable_syscall((long) &frame->wait_state,
-				LINUX_FUTEX_WAIT_BITSET | LINUX_FUTEX_PRIVATE_FLAG, KSYN_WAIT_WAITING,
-				(long) timeout, 0, LINUX_FUTEX_BITSET_MATCH_ANY, __NR_futex);
-		}
-		else
-		{
-			ret = LINUX_SYSCALL(__NR_futex, &frame->wait_state,
-				LINUX_FUTEX_WAIT_BITSET | LINUX_FUTEX_PRIVATE_FLAG, KSYN_WAIT_WAITING,
-				timeout, NULL, LINUX_FUTEX_BITSET_MATCH_ANY);
-		}
+		ret = pthread_syscall_restart(cancelable, (long) &frame->wait_state,
+			LINUX_FUTEX_WAIT_BITSET | LINUX_FUTEX_PRIVATE_FLAG, KSYN_WAIT_WAITING,
+			(long) timeout, 0, LINUX_FUTEX_BITSET_MATCH_ANY, __NR_futex);
 
 		if (ret == -LINUX_ETIMEDOUT)
 			next = KSYN_WAIT_TIMED_OUT;
@@ -729,7 +720,7 @@ static kern_return_t shim_psynch_wait_wakeup(uintptr_t kwq, struct ksyn_waitq_el
 }
 
 // XNU acts on a pending cancel by aborting the next interruptible wait; the
-// condvar wait sleeps through pthread_cancelable_syscall(), which does the same
+// condvar wait sleeps through pthread_syscall_restart(), which does the same
 static void shim___pthread_testcancel(int presyscall)
 {
 	(void) presyscall;
@@ -838,8 +829,13 @@ void ksyn_panic(const char* message)
 
 // The parent holds the locks of the shared structures across fork, so the child
 // gets them in a consistent state. Signals are blocked by the caller.
+// ksyn_init_lock among them, first and always: were the synchronizer set up by another thread between
+// here and ksyn_postfork_parent(), that would unlock what was never locked here. Two threads making
+// their first calls then were in the registry and the zones at once, and were given one ksyn_thread and
+// one frame between them: the wakeup of one's wait was lost, and it slept forever.
 void ksyn_prefork(void)
 {
+	ksyn_lock(&ksyn_init_lock);
 	if (!__atomic_load_n(&ksyn_initialized, __ATOMIC_ACQUIRE))
 		return;
 
@@ -851,19 +847,22 @@ void ksyn_prefork(void)
 
 void ksyn_postfork_parent(void)
 {
-	if (!__atomic_load_n(&ksyn_initialized, __ATOMIC_ACQUIRE))
-		return;
-
-	for (unsigned int i = ksyn_zone_count; i > 0; i--)
-		ksyn_unlock(&ksyn_zones[i - 1].lock);
-	ksyn_unlock(&ksyn_registry_lock);
-	ksyn_unlock(&ksyn_list_lock);
+	// (as ksyn_prefork() found it: nothing is set up while ksyn_init_lock is held)
+	if (__atomic_load_n(&ksyn_initialized, __ATOMIC_ACQUIRE))
+	{
+		for (unsigned int i = ksyn_zone_count; i > 0; i--)
+			ksyn_unlock(&ksyn_zones[i - 1].lock);
+		ksyn_unlock(&ksyn_registry_lock);
+		ksyn_unlock(&ksyn_list_lock);
+	}
+	ksyn_unlock(&ksyn_init_lock);
 }
 
 // Like a new XNU process, the child has no wait queues. The kwqs of the parent
 // are left behind; only the forking thread exists in the child.
 void ksyn_postfork_child(void)
 {
+	ksyn_init_lock.word = 0;
 	if (!__atomic_load_n(&ksyn_initialized, __ATOMIC_ACQUIRE))
 		return;
 

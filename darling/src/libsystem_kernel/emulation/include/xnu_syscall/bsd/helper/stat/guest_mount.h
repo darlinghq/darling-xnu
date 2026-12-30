@@ -2,6 +2,7 @@
 #ifndef DARLING_GUEST_MOUNT_H
 #define DARLING_GUEST_MOUNT_H
 
+#include <stdint.h>
 #include <darling/emulation/conversion/stat/common.h>
 
 //
@@ -47,6 +48,18 @@ long guest_mount_statfs(const char* host_path, struct bsd_statfs64* buf);
  * @retval a negative BSD errno if the mount table or the guest root can't be read
  */
 long guest_mount_volume_name(const char* host_path, char* name, __SIZE_TYPE__ name_size);
+
+// What a volume records about itself: the "darling.volume.info" xattr of the root of a FUSE file system (darling-dmg)
+struct guest_volume_info
+{
+	uint32_t file_count;
+	uint32_t folder_count;
+	int64_t create_time;    // seconds since 1970
+};
+
+// Returns 1 and fills `info` when the volume that holds `host_path` records it, otherwise 0. `is_root` tells whether
+// `host_path` is the volume's root.
+int guest_mount_volume_info(const char* host_path, struct guest_volume_info* info, int* is_root);
 
 /**
  * Fills `buf` with the statfs of each volume visible to the guest, the root volume first, and returns how many

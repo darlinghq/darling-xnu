@@ -84,6 +84,25 @@ _Static_assert(sizeof(struct linux_semid_ds) == 88, "arm64 semid64_ds");
 _Static_assert(sizeof(struct linux_semid_ds) == 64, "i386 semid64_ds");
 #endif
 _Static_assert(offsetof(struct linux_semid_ds, sem_otime) == (sizeof(long) == 8 ? 48 : 36), "ipc64_perm size");
+
+// The kernel's struct seminfo (IPC_INFO and SEM_INFO).
+LINUX_ABI_BEGIN
+struct linux_seminfo
+{
+	int32_t semmap;
+	int32_t semmni;
+	int32_t semmns;
+	int32_t semmnu;
+	int32_t semmsl;
+	int32_t semopm;
+	int32_t semume;
+	int32_t semusz;
+	int32_t semvmx;
+	int32_t semaem;
+};
+LINUX_ABI_END
+
+_Static_assert(sizeof(struct linux_seminfo) == 40, "linux seminfo");
 _Static_assert(sizeof(struct bsd_ipc_perm) == 24, "Darwin ipc_perm");
 _Static_assert(sizeof(struct bsd_semid_ds) == (sizeof(long) == 8 ? 72 : 64), "Darwin semid_ds");
 _Static_assert(offsetof(struct bsd_semid_ds, sem_otime) == 32, "Darwin sem_otime");

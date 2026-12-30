@@ -17,6 +17,9 @@ Dir.mktmpdir('madvise-dontneed-') do |dir|
     #define LINUX_SYSCALL(...) raw(syscall(__VA_ARGS__))
     static long raw(long r) { return r == -1 ? -errno : r; }
     static int errno_linux_to_bsd(int e) { return e; }
+    #define VARIANT_DYLD 1 /* without the descriptor for the host's pages, which only MADV_FREE uses */
+    #define LINUX_ABI_BEGIN
+    #define LINUX_ABI_END
     static int read_string(const char *path, char *buf, unsigned long len) { return 0; }
     static unsigned long __simple_atoi(const char *s, char **end) { return 0; }
     #{source}

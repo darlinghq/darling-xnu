@@ -53,6 +53,9 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 		(level == XNU_IPPROTO_IPV6 && optname == BSD_IPV6_DONTFRAG))
 		return sockopt_extra_set_dontfrag(fd, level, optval, optlen);
 
+	if (level == XNU_IPPROTO_TCP && optname == BSD_TCP_CONNECTION_INFO)
+		return sockopt_extra_set_tcp_connection_info(fd, optval, optlen);
+
 	// XNU keeps these options itself; Linux has no equivalent with the same numbering or scale.
 	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_TRAFFIC_CLASS ||
 		optname == BSD_SO_RECV_TRAFFIC_CLASS || optname == BSD_SO_NET_SERVICE_TYPE))

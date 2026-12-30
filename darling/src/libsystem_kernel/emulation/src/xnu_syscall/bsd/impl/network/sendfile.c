@@ -10,6 +10,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 
 struct darwin_iovec {
 	void* iov_base;
@@ -138,13 +139,20 @@ long sys_sendfile(int fd, int socket, long long offset, long long* nbytes,
 	{
 		unsigned long long chunk = (unsigned long long) (count - file_sent);
 		long transferred;
+		struct nosigpipe_guard guard;
 
 		if (chunk > LINUX_SENDFILE_CHUNK)
 			chunk = LINUX_SENDFILE_CHUNK;
 
 		position = offset + file_sent;
+		// QUIRK: sending the file's data does not raise SIGPIPE, also
+		// without SO_NOSIGPIPE. A header does. Not documented.
+		// Evidence: black-box observation on macOS 26.7.3 (tier 2).
+		// Test: darling/tests/sendfile-no-sigpipe.c
+		nosigpipe_guard_begin(&guard);
 		transferred = LINUX_SYSCALL(DARLING_NR_SENDFILE, socket, fd, &position,
 				(size_t) chunk);
+		nosigpipe_guard_end(&guard, transferred != (long) chunk);
 		if (transferred < 0)
 		{
 			*nbytes = sent;

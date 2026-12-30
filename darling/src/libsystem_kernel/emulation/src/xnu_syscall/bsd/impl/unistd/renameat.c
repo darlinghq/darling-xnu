@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/renameat.h>
 
 #include <sys/errno.h>
@@ -10,6 +11,7 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/dot_name.h>
 
 extern char* strcpy(char* dst, const char* src);
 
@@ -30,12 +32,45 @@ long sys_renameat(int oldfd, const char* oldpath, int newfd, const char* newpath
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(atfd(oldfd), oldpath);
+			if (fork == RSRC_NOT_FORK)
+				fork = rsrc_fork_refused(atfd(newfd), newpath);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_linux_to_bsd(ret);
+	}
 	ret = vchroot_expand(&vc2);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(atfd(oldfd), oldpath);
+			if (fork == RSRC_NOT_FORK)
+				fork = rsrc_fork_refused(atfd(newfd), newpath);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_linux_to_bsd(ret);
+	}
+
+	if (darling_last_component_dots(oldpath))
+		return darling_refuse_dot_name(vc.dfd, vc.path);
+	if (darling_last_component_dots(newpath))
+		return darling_refuse_dot_name(vc2.dfd, vc2.path);
 
 	ret = LINUX_SYSCALL(__NR_renameat, vc.dfd, vc.path, vc2.dfd, vc2.path);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(oldfd), oldpath);
+		if (fork == RSRC_NOT_FORK)
+			fork = rsrc_fork_refused(atfd(newfd), newpath);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);

@@ -5,6 +5,11 @@
 #define PRIVATE 1
 #include <arm/cpu_capabilities.h>
 #undef PRIVATE
+#elif defined(__ppc__)
+// The commpage layout (a private header)
+#define PRIVATE 1
+#include <machine/cpu_capabilities.h>
+#undef PRIVATE
 #endif
 
 #include <fcntl.h>
@@ -236,6 +241,29 @@ static inline bool user_timebase(uint64_t* now)
 }
 #endif
 
+#if defined(__ppc__)
+// A PowerPC Mac's mach_absolute_time() is its time base. mldr's commpage gives the length of a tick (TIMEBASE_NS,
+// version 4 and later), and its time base runs on CLOCK_MONOTONIC in ticks of that length, the unit of
+// DARLING_MACH_TIMEBASE_NUMER/DENOM. An older mldr has no such field: then the time comes from the system call.
+static inline bool user_timebase(uint64_t* now)
+{
+	if (*(volatile uint16_t*)_COMM_PAGE_VERSION < 4
+		|| *(volatile uint32_t*)_COMM_PAGE_TIMEBASE_NS != DARLING_MACH_TIMEBASE_NUMER / DARLING_MACH_TIMEBASE_DENOM)
+		return false;
+
+	uint32_t upper, lower, again;
+	// the upper half again: a carry out of the lower half between the two reads is noticed
+	do {
+		__asm__ volatile("mftbu %0" : "=r"(upper));
+		__asm__ volatile("mftb %0" : "=r"(lower));
+		__asm__ volatile("mftbu %0" : "=r"(again));
+	} while (upper != again);
+
+	*now = ((uint64_t)upper << 32) | lower;
+	return true;
+}
+#endif
+
 // Out of line, so that the counter path of mach_absolute_time() needs no stack frame
 static __attribute__((noinline)) uint64_t monotonic_mach_time(void)
 {
@@ -245,7 +273,7 @@ static __attribute__((noinline)) uint64_t monotonic_mach_time(void)
 VISIBLE
 uint64_t mach_absolute_time(void)
 {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__ppc__)
 	uint64_t now;
 	if (user_timebase(&now))
 		return now;

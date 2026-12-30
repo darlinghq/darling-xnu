@@ -71,6 +71,11 @@ _Static_assert(__DARWIN_ONLY_UNIX_CONFORMANCE == 1, "64-bit macOS is UNIX03-only
 _Static_assert(sizeof(STR(__DARWIN_SUF_UNIX03)) == 1, "unexpected __DARWIN_SUF_UNIX03");
 #endif
 
+#if defined(__arm64__) || defined(__aarch64__)
+// macOS's user address space, not the 36 bits of iOS.
+_Static_assert(MACH_VM_MAX_ADDRESS == 0x7FFFFE000000ULL, "MACH_VM_MAX_ADDRESS");
+#endif
+
 // The machine/ dispatchers routed to the right architecture.
 _Static_assert(sizeof(__darwin_size_t) == sizeof(void*), "__darwin_size_t");
 _Static_assert(sizeof(kern_return_t) == 4, "kern_return_t");

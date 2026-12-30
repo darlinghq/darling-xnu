@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <sys/spawn.h>
 #include <darlingserver/launch-requirement.h>
+#include <darlingserver/spawn-responsibility.h>
 #include <mach/mach_param.h>
 #include <mach/task_special_ports.h>
 #include <sys/fcntl.h>
@@ -191,6 +192,7 @@ static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64
 		uint32_t registered[TASK_PORT_REGISTER_MAX];
 		uint32_t bootstrap_count = 0;
 		uint32_t registered_count = 0;
+		bool has_exceptions = false;
 		for (int i = 0; i < actions->pspa_count; ++i) {
 			const _ps_port_action_t* action = &actions->pspa_actions[i];
 			if (action->port_type == PSPA_SPECIAL && action->which == TASK_BOOTSTRAP_PORT) {
@@ -200,17 +202,26 @@ static int prepare_spawn_ports(const struct _posix_spawn_args_desc* desc, uint64
 					return -EINVAL;
 				}
 				registered[registered_count++] = action->new_port;
+			} else if (action->port_type == PSPA_EXCEPTION) {
+				has_exceptions = true;
 			}
 		}
 
-		if (bootstrap_count == 0 && registered_count == 0) {
+		if (bootstrap_count == 0 && registered_count == 0 && !has_exceptions) {
 			return 0;
 		}
 		// Keep the relative order of both the bootstrap assignments and the registered slots.
 		for (uint32_t i = 0; i < registered_count; ++i) {
 			names[bootstrap_count + i] = registered[i];
 		}
-		return errno_linux_to_bsd(dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket));
+		int ret = dserver_rpc_spawn_ports_prepare(names, bootstrap_count, registered_count, ticket);
+		for (int i = 0; ret == 0 && i < actions->pspa_count; ++i) {
+			const _ps_port_action_t* action = &actions->pspa_actions[i];
+			if (action->port_type == PSPA_EXCEPTION)
+				ret = dserver_rpc_spawn_ports_add_exception(*ticket, action->mask, action->new_port,
+					action->behavior, action->flavor);
+		}
+		return errno_linux_to_bsd(ret);
 }
 
 long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
@@ -239,8 +250,10 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 
 	const void* requirement = NULL;
 	size_t requirement_size = 0;
+	bool disclaim = false;
 	if (desc && desc->mac_extensions) {
 		const char name[] = DSERVER_LAUNCH_REQUIREMENT_POLICY;
+		const char disclaim_name[] = DSERVER_SPAWN_DISCLAIM_POLICY;
 		const size_t header_size = offsetof(struct _posix_spawn_mac_policy_extensions, psmx_extensions);
 		if (desc->mac_extensions_size < header_size)
 			return -EINVAL;
@@ -249,6 +262,10 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
 			return -EINVAL;
 		for (int i = 0; i < count; ++i) {
 			const _ps_mac_policy_extension_t* extension = &desc->mac_extensions->psmx_extensions[i];
+			if (__builtin_memcmp(extension->policyname, disclaim_name, sizeof(disclaim_name)) == 0) {
+				disclaim = extension->datalen != 0;
+				continue;
+			}
 			if (__builtin_memcmp(extension->policyname, name, sizeof(name)) != 0)
 				continue;
 			if (requirement || !extension->datap || extension->datalen < 2 ||
@@ -674,7 +691,7 @@ no_fork:
 		}
 
 		ret = sys_execve_with_spawn_options(path, (const char**)argvp, (const char**)envp,
-			dataless_policy, replace ? ports_ticket : 0, requirement, requirement_size);
+			dataless_policy, replace ? ports_ticket : 0, requirement, requirement_size, disclaim);
 fail:
 		if (replace)
 		{

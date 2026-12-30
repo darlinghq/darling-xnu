@@ -239,6 +239,10 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
 	memcpy(&bm->es, &lc->uc_mcontext.es, sizeof(bm->es));
 	memcpy(&bm->ss, &lc->uc_mcontext.gregs, sizeof(bm->ss));
 	memcpy(&bm->fs, &lc->uc_mcontext.fs, sizeof(bm->fs));
+	memcpy(&bm->vs, &lc->uc_mcontext.vs, sizeof(bm->vs));
+	// As XNU: the size of the context tells the handler whether the interrupted code has used AltiVec
+	if (!(lc->uc_flags & LINUX_PPC_UC_VECTORS))
+		bc->uc_mcsize -= sizeof(bm->vs);
 #elif defined(__aarch64__) || defined(__arm64__)
 	bm->es.faultvaddr = lc->uc_mcontext.gregs.fault_address;
 	bm->es.err = 0;
@@ -330,6 +334,7 @@ static void mcontext_bsd_to_linux(const struct bsd_mcontext* bm, struct linux_mc
 #if defined(__ppc__)
 	memcpy(&lm->gregs, &bm->ss, sizeof(lm->gregs));
 	memcpy(&lm->fs, &bm->fs, sizeof(lm->fs));
+	memcpy(&lm->vs, &bm->vs, sizeof(lm->vs));
 #elif defined(__aarch64__) || defined(__arm64__)
 	for (int i = 0; i < 29; i++)
 		lm->gregs.regs[i] = bm->ss.x[i];
