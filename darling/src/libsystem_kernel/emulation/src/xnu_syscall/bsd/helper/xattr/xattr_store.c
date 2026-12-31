@@ -38,6 +38,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/wrapped/shm_open.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #ifdef __NR_newfstatat
 #	define XS_STATAT __NR_newfstatat
@@ -139,6 +140,9 @@ static int xs_location(const struct xattr_target* t, int* dfd, const char** path
 		if (file.st_nlink == 0)
 			return 1;
 		r = LINUX_SYSCALL(XS_STATAT, LINUX_AT_FDCWD, buf, &named, LINUX_AT_SYMLINK_NOFOLLOW);
+		// the opened name is gone while another link keeps the file
+		if (r == -LINUX_ENOENT)
+			return 1;
 		if (r < 0)
 			return errno_linux_to_bsd(r);
 		if (file.st_ino != named.st_ino || file.st_dev != named.st_dev)
@@ -509,12 +513,16 @@ static long xs_begin_update(const struct xattr_target* t, struct xs_update* u, i
 	u->lock = darling_internal_fd(r);
 	wait.fl.l_type = F_WRLCK;
 	// Bound the wait if a process exits mid-update with a descriptor in a child.
-	wait.tv_sec = 5;
-	r = sys_fcntl_nocancel(u->lock, F_OFD_SETLKWTIMEOUT, (long) &wait);
+	// setxattr() and removexattr() have no EINTR: a signal handler does not end the wait.
+	wait.tv_nsec = 100000000;
+	uint64_t deadline = darling_monotonic_ns() + 5000000000ull;
+	do
+		r = sys_fcntl_nocancel(u->lock, F_OFD_SETLKWTIMEOUT, (long) &wait);
+	while ((r == -EINTR || r == -ETIMEDOUT) && darling_monotonic_ns() < deadline);
 	if (r == 0)
 		return 0;
 	LINUX_SYSCALL(__NR_close, u->lock);
-	if (r == -ETIMEDOUT)
+	if (r == -ETIMEDOUT || r == -EINTR)
 		r = -EAGAIN;
 fail:
 	LINUX_SYSCALL(__NR_close, u->file.fd);
