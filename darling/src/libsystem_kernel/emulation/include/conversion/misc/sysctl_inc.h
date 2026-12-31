@@ -41,7 +41,9 @@
 #define HW_TB_FREQ      23
 #define HW_MEMSIZE      24
 #define HW_AVAILCPU     25
-#define HW_MAXID        26
+#define HW_TARGET       26
+#define HW_PRODUCT      27
+#define HW_MAXID        28
 
 #define KERN_OSTYPE              1
 #define KERN_OSRELEASE           2
