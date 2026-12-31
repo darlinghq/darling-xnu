@@ -20,17 +20,25 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/xattr_utils.h>
 
+#include <sys/fcntl.h>
 #include <sys/stat.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/mount_statx.h>
 #include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/conversion/fcntl/fcntl.h>
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/linux_premigration/ext/darling-nanosleep.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/wrapped/shm_open.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #ifdef __NR_newfstatat
 #	define XS_STATAT __NR_newfstatat
@@ -44,6 +52,9 @@
 #endif
 
 #define XS_PATH_MAX 4128
+#ifndef LINUX_O_PATH
+#	define LINUX_O_PATH 0x200000
+#endif
 
 static int xs_is_rsrc(const char* name)
 {
@@ -90,7 +101,7 @@ static int xs_is_missing(long linux_ret)
 }
 
 /*
- * The host path of the file, for the sidecar. 0 if there is none (a descriptor of a deleted file, a pipe).
+ * The host path for the sidecar. Return 0 on success, 1 for no path, or a negative BSD error.
  */
 static int xs_location(const struct xattr_target* t, int* dfd, const char** path, char* buf)
 {
@@ -110,11 +121,33 @@ static int xs_location(const struct xattr_target* t, int* dfd, const char** path
 #else
 	r = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, buf, XS_PATH_MAX - 1);
 #endif
-	if (r <= 0 || buf[0] != '/')
-		return -1;
+	if (r < 0)
+		return errno_linux_to_bsd(r);
+	if (r == XS_PATH_MAX - 1)
+		return -ENAMETOOLONG;
+	if (r == 0 || buf[0] != '/')
+		return 1;
 	buf[r] = '\0';
-	if (r > 10 && !__builtin_memcmp(buf + r - 10, " (deleted)", 10))
-		return -1;
+	// Linux appends this suffix to unlinked names, but it can also be
+	// part of a live filename. Never use a different file's sidecar.
+	if (r >= 10 && !__builtin_memcmp(buf + r - 10, " (deleted)", 10))
+	{
+		struct linux_stat file, named;
+
+		r = LINUX_SYSCALL(XS_FSTAT, t->fd, &file);
+		if (r < 0)
+			return errno_linux_to_bsd(r);
+		if (file.st_nlink == 0)
+			return 1;
+		r = LINUX_SYSCALL(XS_STATAT, LINUX_AT_FDCWD, buf, &named, LINUX_AT_SYMLINK_NOFOLLOW);
+		// the opened name is gone while another link keeps the file
+		if (r == -LINUX_ENOENT)
+			return 1;
+		if (r < 0)
+			return errno_linux_to_bsd(r);
+		if (file.st_ino != named.st_ino || file.st_dev != named.st_dev)
+			return -EAGAIN;
+	}
 	*dfd = LINUX_AT_FDCWD;
 	*path = buf;
 	return 0;
@@ -163,7 +196,7 @@ static int xs_native_is_complete(const struct xattr_target* t)
  */
 static long xs_nat_get(const struct xattr_target* t, const char* lname, void* value, unsigned long size)
 {
-	if (t->fd >= 0)
+	if (t->fd >= 0 && t->path == NULL)
 		return LINUX_SYSCALL(__NR_fgetxattr, t->fd, lname, value, size);
 	return LINUX_SYSCALL(t->nofollow ? __NR_lgetxattr : __NR_getxattr, t->path, lname, value, size);
 }
@@ -171,14 +204,14 @@ static long xs_nat_get(const struct xattr_target* t, const char* lname, void* va
 static long xs_nat_set(const struct xattr_target* t, const char* lname, const void* value, unsigned long size,
 		int flags)
 {
-	if (t->fd >= 0)
+	if (t->fd >= 0 && t->path == NULL)
 		return LINUX_SYSCALL(__NR_fsetxattr, t->fd, lname, value, size, flags);
 	return LINUX_SYSCALL(t->nofollow ? __NR_lsetxattr : __NR_setxattr, t->path, lname, value, size, flags);
 }
 
 static long xs_nat_remove(const struct xattr_target* t, const char* lname)
 {
-	if (t->fd >= 0)
+	if (t->fd >= 0 && t->path == NULL)
 		return LINUX_SYSCALL(__NR_fremovexattr, t->fd, lname);
 	return LINUX_SYSCALL(t->nofollow ? __NR_lremovexattr : __NR_removexattr, t->path, lname);
 }
@@ -222,8 +255,9 @@ static long xs_get_rsrc_slice(const struct xattr_target* t, const char* lname, c
 		const char* path;
 		int dfd;
 
-		if (xs_location(t, &dfd, &path, buf) < 0)
-			return -ENOATTR;
+		r = xs_location(t, &dfd, &path, buf);
+		if (r != 0)
+			return r < 0 ? r : -ENOATTR;
 		return appledouble_get(dfd, path, name, value, size, pos);
 	}
 	return xs_native_error(len);
@@ -270,11 +304,14 @@ long xattr_store_get(const struct xattr_target* t, const char* name, void* value
 	if (rsrc && r == -LINUX_ERANGE)
 		return xs_get_rsrc_slice(t, lname, name, value, size, 0);
 
-	if (xs_is_missing(r) && !xs_native_is_complete(t) && xs_location(t, &dfd, &path, buf) == 0)
-		return appledouble_get(dfd, path, name, value, size, 0);
-	if (xs_is_missing(r))
+	if (!xs_is_missing(r))
+		return xs_native_error(r);
+	if (xs_native_is_complete(t))
 		return -ENOATTR;
-	return xs_native_error(r);
+	r = xs_location(t, &dfd, &path, buf);
+	if (r != 0)
+		return rsrc && r < 0 ? r : -ENOATTR;
+	return appledouble_get(dfd, path, name, value, size, 0);
 }
 
 // Sets an attribute in whichever store takes it (not the position rules of the resource fork).
@@ -291,7 +328,10 @@ static long xs_set_plain(const struct xattr_target* t, const char* name, const v
 	r = xattr_name_to_linux(name, lname);
 	if (r < 0)
 		return r;
-	have_loc = xs_location(t, &dfd, &path, buf) == 0;
+	r = xs_location(t, &dfd, &path, buf);
+	if (r < 0 && xs_is_rsrc(name))
+		return r;
+	have_loc = r == 0;
 
 	// the attribute may already exist in the sidecar
 	if ((options & DARWIN_XATTR_CREATE) && xs_sidecar_has(have_loc, dfd, path, name))
@@ -336,16 +376,168 @@ static long xs_set_plain(const struct xattr_target* t, const char* name, const v
 	return 0;
 }
 
-static int xs_is_directory(const struct xattr_target* t)
+// A partial native write replaces the whole attribute. Serialize the size
+// check, read and replacement, including moves to the sidecar and removals.
+// Use independent open descriptions even for writers sharing the same fd.
+// Locking the data file itself would interfere with the caller's locks.
+struct xs_update
 {
+	struct xattr_target file;
+	char link[32];
+	int lock;
+};
+
+// shm_open applies the process umask. Restore owner access only on a
+// newly created object. A concurrent creator may still be setting its mode.
+static long xs_lock_object(const char* name)
+{
+	const int flags = O_RDWR | O_CLOEXEC;
+	long fd, r;
+
+	for (int tries = 0; ; tries++)
+	{
+		fd = sys_shm_open(name, flags, 0);
+		if (fd == -ENOENT)
+		{
+			fd = sys_shm_open(name, flags | O_CREAT | O_EXCL, 0600);
+			if (fd >= 0)
+			{
+				r = LINUX_SYSCALL(__NR_fchmod, fd, 0600);
+				if (r >= 0)
+					return fd;
+				LINUX_SYSCALL(__NR_close, fd);
+				return errno_linux_to_bsd(r);
+			}
+		}
+		if (tries == 10 || (fd != -EEXIST && fd != -EACCES))
+			return fd;
+		r = __darling_nanosleep(0, 0, 1000000);
+		if (r != 0)
+			return -r;
+	}
+}
+
+// One byte per inode in an empty object shared by this host user's processes.
+// File offsets are signed, so the high bit of the inode goes in the name.
+// Keep the object: unlinking it would let new openers lock a different inode.
+static int xs_open_lock(const struct linux_stat* st, struct bsd_flock* range)
+{
+	struct linux_stat check;
+	char name[32];
+	unsigned int uid;
+	long fd, r;
+
+#ifdef __NR_geteuid32
+	uid = LINUX_SYSCALL(__NR_geteuid32);
+#else
+	uid = LINUX_SYSCALL(__NR_geteuid);
+#endif
+	__simple_snprintf(name, sizeof(name), "/du%u-%x-%llx", (unsigned int) (st->st_ino >> 63),
+			uid, (unsigned long long) st->st_dev);
+	fd = xs_lock_object(name);
+	if (fd < 0)
+		return fd;
+	r = LINUX_SYSCALL(XS_FSTAT, fd, &check);
+	if (r < 0 || !S_ISREG(check.st_mode) || check.st_uid != uid)
+	{
+		LINUX_SYSCALL(__NR_close, fd);
+		return r < 0 ? errno_linux_to_bsd(r) : -EPERM;
+	}
+	range->l_start = st->st_ino & 0x7fffffffffffffffULL;
+	range->l_len = 1;
+	return fd;
+}
+
+static long xs_begin_update(const struct xattr_target* t, struct xs_update* u, int setting)
+{
+	struct bsd_flocktimeout wait = {0};
 	struct linux_stat st;
 	long r;
 
+	// Pin both kinds of input before choosing the lock. A rename may
+	// replace a path and dup2 may reuse a descriptor while we wait.
+	// Closing a normal duplicate would drop POSIX locks on the data file.
+	int flags = LINUX_O_PATH | LINUX_O_CLOEXEC;
+	long mode = 0;
+
 	if (t->fd >= 0)
-		r = LINUX_SYSCALL(XS_FSTAT, t->fd, &st);
+	{
+		mode = LINUX_SYSCALL(__NR_fcntl, t->fd, LINUX_F_GETFL, 0);
+		if (mode < 0)
+			return errno_linux_to_bsd(mode);
+		if (mode & LINUX_O_PATH)
+			return -EBADF;
+		__simple_sprintf(u->link, "/proc/self/fd/%d", t->fd);
+		r = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, u->link, flags, 0);
+		if (r == -LINUX_ENOENT)
+			return -EBADF;
+	}
 	else
-		r = LINUX_SYSCALL(XS_STATAT, t->dfd, t->path, &st, t->nofollow ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
-	return r >= 0 && S_ISDIR(st.st_mode);
+	{
+		if (t->path == NULL)
+			return -EBADF;
+		if (t->nofollow)
+			flags |= LINUX_O_NOFOLLOW;
+		r = LINUX_SYSCALL(__NR_openat, t->dfd, t->path, flags, 0);
+	}
+	if (r < 0)
+		return errno_linux_to_bsd(r);
+
+	// Linux f*xattr rejects O_PATH. Use the proc link for native calls
+	// and the pinned descriptor for the current sidecar location.
+	u->file = *t;
+	u->file.fd = darling_internal_fd(r);
+	__simple_sprintf(u->link, "/proc/self/fd/%d", u->file.fd);
+	u->file.path = u->link;
+	u->file.nofollow = 0;
+
+	r = LINUX_SYSCALL(XS_FSTAT, u->file.fd, &st);
+	if (r < 0)
+	{
+		r = errno_linux_to_bsd(r);
+		goto fail;
+	}
+	// QUIRK: a directory has no resource fork: setting it is EPERM. Not documented. Evidence: black-box
+	// observation on macOS 10.14.4, a FAT volume (tier 2); macOS 26.7.3 reports EINVAL there, the older
+	// result is followed.
+	// Test: tests/src/xattr_appledouble.c (the resource fork of a directory)
+	if (setting && S_ISDIR(st.st_mode))
+	{
+		r = -EPERM;
+		goto fail;
+	}
+
+	r = xs_open_lock(&st, &wait.fl);
+	if (r < 0)
+		goto fail;
+	u->lock = darling_internal_fd(r);
+	wait.fl.l_type = F_WRLCK;
+	// Bound the wait if a process exits mid-update with a descriptor in a child.
+	// setxattr() and removexattr() have no EINTR: a signal handler does not end the wait.
+	wait.tv_nsec = 100000000;
+	uint64_t deadline = darling_monotonic_ns() + 5000000000ull;
+	do
+		r = sys_fcntl_nocancel(u->lock, F_OFD_SETLKWTIMEOUT, (long) &wait);
+	while ((r == -EINTR || r == -ETIMEDOUT) && darling_monotonic_ns() < deadline);
+	if (r == 0)
+		return 0;
+	LINUX_SYSCALL(__NR_close, u->lock);
+	if (r == -ETIMEDOUT || r == -EINTR)
+		r = -EAGAIN;
+fail:
+	LINUX_SYSCALL(__NR_close, u->file.fd);
+	return r;
+}
+
+static void xs_end_update(const struct xs_update* u)
+{
+	// The description is private to this update, but a concurrent fork
+	// may have inherited it. Release its lock before closing our copy.
+	struct bsd_flock unlock = {0};
+	unlock.l_type = F_UNLCK;
+	sys_fcntl_nocancel(u->lock, F_OFD_SETLK, (long) &unlock);
+	LINUX_SYSCALL(__NR_close, u->lock);
+	LINUX_SYSCALL(__NR_close, u->file.fd);
 }
 
 static long xs_set_rsrc(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
@@ -356,12 +548,6 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 	unsigned char* tmp;
 	long len, r;
 
-	// QUIRK: a directory has no resource fork: setting it is EPERM. Not documented. Evidence: black-box
-	// observation on macOS 10.14.4, a FAT volume (tier 2); macOS 26.7.3 reports EINVAL there, the older
-	// result is followed.
-	// Test: tests/src/xattr_appledouble.c (the resource fork of a directory)
-	if (xs_is_directory(t))
-		return -EPERM;
 	if (end > 0xffffffffull)
 		return -EINVAL;
 
@@ -397,8 +583,11 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 		r = xattr_name_to_linux(name, lname);
 		if (r < 0)
 			return r;
-		if (xs_is_missing(xs_nat_get(t, lname, NULL, 0)) && xs_location(t, &dfd, &path, buf) == 0)
+		if (xs_is_missing(xs_nat_get(t, lname, NULL, 0)))
 		{
+			r = xs_location(t, &dfd, &path, buf);
+			if (r != 0)
+				return r < 0 ? r : -EAGAIN;
 			r = appledouble_write_rsrc(dfd, path, value, size, pos);
 			if (r != APPLEDOUBLE_REWRITE)
 				return r;
@@ -436,14 +625,23 @@ long xattr_store_set(const struct xattr_target* t, const char* name, const void*
 		unsigned int pos, int options)
 {
 	if (xs_is_rsrc(name))
-		return xs_set_rsrc(t, name, value, size, pos, options);
+	{
+		struct xs_update u;
+		long r = xs_begin_update(t, &u, 1);
+
+		if (r < 0)
+			return r;
+		r = xs_set_rsrc(&u.file, name, value, size, pos, options);
+		xs_end_update(&u);
+		return r;
+	}
 	// a position is for the resource fork only (see xattr_store_get)
 	if (pos != 0)
 		return -EINVAL;
 	return xs_set_plain(t, name, value, size, options);
 }
 
-long xattr_store_remove(const struct xattr_target* t, const char* name, int options)
+static long xs_remove(const struct xattr_target* t, const char* name)
 {
 	char lname[XATTR_LINUX_NAME_BUFSIZE];
 	char buf[XS_PATH_MAX];
@@ -455,8 +653,11 @@ long xattr_store_remove(const struct xattr_target* t, const char* name, int opti
 	if (nr < 0)
 		return nr;
 
+	int location = xs_location(t, &dfd, &path, buf);
+	if (location < 0 && xs_is_rsrc(name))
+		return location;
 	nr = xs_nat_remove(t, lname);
-	if (xs_location(t, &dfd, &path, buf) == 0)
+	if (location == 0)
 		sr = appledouble_remove(dfd, path, name);
 
 	if (nr >= 0 || sr >= 0)
@@ -466,6 +667,21 @@ long xattr_store_remove(const struct xattr_target* t, const char* name, int opti
 	if (xs_is_missing(nr))
 		return -ENOATTR;
 	return xs_native_error(nr);
+}
+
+long xattr_store_remove(const struct xattr_target* t, const char* name, int options)
+{
+	struct xs_update u;
+	long r;
+
+	if (!xs_is_rsrc(name))
+		return xs_remove(t, name);
+	r = xs_begin_update(t, &u, 0);
+	if (r < 0)
+		return r;
+	r = xs_remove(&u.file, name);
+	xs_end_update(&u);
+	return r;
 }
 
 long xattr_store_list(const struct xattr_target* t, char* namebuf, unsigned long size, int options)
