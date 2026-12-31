@@ -75,4 +75,12 @@ long guest_mount_list(struct bsd_statfs64* buf, int bufsize);
  */
 long guest_mount_list_legacy(struct bsd_statfs* buf, int bufsize);
 
+/**
+ * Finds a volume that guest_mount_list() leaves out (a host mount outside the guest root) by its f_fsid and writes the
+ * guest path of its root to `name`. Such a volume's files are still reachable, below /Volumes/SystemRoot.
+ *
+ * @retval 1 if found, otherwise 0
+ */
+int guest_mount_find_unlisted(unsigned long long fsid, char* name, __SIZE_TYPE__ name_size);
+
 #endif // DARLING_GUEST_MOUNT_H
