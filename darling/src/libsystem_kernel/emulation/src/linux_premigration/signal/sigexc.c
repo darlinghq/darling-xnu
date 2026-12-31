@@ -1865,11 +1865,20 @@ void sigexc_thread_setup(void)
 	LINUX_SYSCALL(__NR_sigaltstack, &newstack, NULL);
 }
 
-// Not called at the moment.
+// Unmaps the alternate stack of a thread that receives no further signals. It needs the thread's
+// TSD, so it must run before anything that lets a joiner free the thread.
 void sigexc_thread_exit(void)
 {
 	struct sigexc_thread_state* state = thread_state();
 	if (state == NULL)
+		return;
+
+	size_t length = SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE + state->darling.ss_size;
+	char* mapping = (char*) state->darling.ss_sp - SIGEXC_STATE_SIZE - SIGEXC_THREAD_GUARD;
+
+	// pthread_exit() called on this very stack (from a handler that runs there): keep it
+	char here;
+	if (&here >= mapping && &here < mapping + length)
 		return;
 
 	const struct linux_stack off = { .ss_sp = NULL, .ss_flags = LINUX_SS_DISABLE, .ss_size = 0 };
@@ -1877,8 +1886,6 @@ void sigexc_thread_exit(void)
 	if (LINUX_SYSCALL(__NR_sigaltstack, NULL, &current) == 0 && current.ss_sp == state->darling.ss_sp)
 		LINUX_SYSCALL(__NR_sigaltstack, &off, NULL);
 
-	size_t size = state->darling.ss_size;
-	char* mapping = (char*) state->darling.ss_sp - SIGEXC_STATE_SIZE - SIGEXC_THREAD_GUARD;
-	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL, (void*) (uintptr_t) guard_signal());
-	sys_munmap(mapping, SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE + size);
+	record_state(&sigexc_no_altstack);
+	sys_munmap(mapping, length);
 }
