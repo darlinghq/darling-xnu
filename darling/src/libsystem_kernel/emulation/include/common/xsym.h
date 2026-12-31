@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Lê Đình Quốc Hưng (@bobbyshop-vui)
+
 #ifndef DARLING_EMULATION_COMMON_XSYM_H
 #define DARLING_EMULATION_COMMON_XSYM_H
 

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Lê Đình Quốc Hưng (@bobbyshop-vui)
+
 /*
  * Symbolic links on FAT and exFAT volumes.
  *
