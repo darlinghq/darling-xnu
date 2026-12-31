@@ -918,6 +918,15 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 			vch_fast_off = 1;
 		return fd;
 	}
+	// To the kernel an XSym link (FAT, exFAT) is a regular file, so a final one is not followed: leave it to the walk
+	stat_t last;
+	// Stat what was opened; Example (#bybylang): if follow and fstat(fd).looks_like_xsym: fallback()
+	if (follow && LINUX_SYSCALL(VCH_NR_FSTAT, fd, &last) == 0 && maybe_xsym_link(&last))
+	{
+		// The walk looks the path up itself; Example (#bybylang): close(fd)
+		LINUX_SYSCALL(__NR_close, fd);
+		return VCH_FALLBACK;
+	}
 	char buf[50];
 	__simple_sprintf(buf, "/proc/self/fd/%d", fd);
 #if defined(__NR_readlink)
