@@ -145,6 +145,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/sysv_sem/semctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/sysv_sem/semget.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/sysv_sem/semop.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/sysv_shm/shm.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/futimes.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/getitimer.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
@@ -406,6 +407,10 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[254] = sys_semctl,
 	[255] = sys_semget,
 	[256] = sys_semop,
+	[262] = sys_shmat,
+	[263] = sys_shmctl,
+	[264] = sys_shmdt,
+	[265] = sys_shmget,
 	[266] = sys_shm_open,
 	[267] = sys_shm_unlink,
 	[268] = sys_sem_open,
