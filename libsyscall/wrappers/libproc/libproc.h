@@ -101,6 +101,14 @@ int proc_regionfilename(int pid, uint64_t address, void * buffer, uint32_t buffe
 int proc_kmsgbuf(void * buffer, uint32_t buffersize) __OSX_AVAILABLE_STARTING(__MAC_10_5, __IPHONE_2_0);
 int proc_pidpath(int pid, void * buffer, uint32_t  buffersize) __OSX_AVAILABLE_STARTING(__MAC_10_5, __IPHONE_2_0);
 int proc_pidpath_audittoken(audit_token_t *audittoken, void * buffer, uint32_t  buffersize) API_AVAILABLE(macos(10.16), ios(14.0), watchos(7.0), tvos(14.0));
+
+/*
+ * Send a signal to, or terminate, the process an audit token was taken from: the
+ * token's pid and pid version have to match a live process. Both return 0 or an
+ * errno value (also left in errno).
+ */
+int proc_signal_with_audittoken(audit_token_t *audittoken, int sig) API_AVAILABLE(macos(11.3), ios(14.5), watchos(7.4), tvos(14.5));
+int proc_terminate_with_audittoken(audit_token_t *audittoken, int *sig) API_AVAILABLE(macos(11.3), ios(14.5), watchos(7.4), tvos(14.5));
 int proc_libversion(int *major, int * minor) __OSX_AVAILABLE_STARTING(__MAC_10_5, __IPHONE_2_0);
 
 /*
