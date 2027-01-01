@@ -23,5 +23,7 @@
 #include <stddef.h>
 
 long sys_access_extended(const void* entries, size_t size, int* results, unsigned int uid);
+// faccessat() with at least one extended right in `rights`
+long sys_faccessat_rights(int fd, const char* filename, int rights, int flag);
 
 #endif // LINUX_ACCESS_EXTENDED_H
