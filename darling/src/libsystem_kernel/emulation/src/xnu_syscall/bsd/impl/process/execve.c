@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve_classic.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/execve_iigs.h>
 
 #include <stdint.h>
 #include <stddef.h>
@@ -29,6 +30,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/lseek.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlink.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/other/mach/lkm.h>
@@ -74,6 +76,23 @@ static const char* env_value(const char** envp, const char* name)
 			return envp[i] + strlen(name) + 1;
 	}
 	return NULL;
+}
+
+// The host path of a launcher in the prefix; false if it is not installed.
+static bool find_launcher(struct vchroot_expand_args* launcher, const char* path)
+{
+	int fd;
+
+	launcher->flags = VCHROOT_FOLLOW;
+	launcher->dfd = get_perthread_wd();
+	strcpy(launcher->path, path);
+	if (vchroot_expand(launcher) < 0)
+		return false;
+	fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
+	if (fd < 0)
+		return false;
+	close_internal(fd);
+	return true;
 }
 
 static bool env_append(char* out, size_t size, size_t* pos, const char* text, size_t length)
@@ -238,6 +257,7 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 	bool is_script = false;
 	bool is_macho = false;
 	bool is_classic = false;
+	bool is_iigs = false;
 	struct vchroot_expand_args launcher;
 	const char* classic_argvp[3]; // referenced until the execve below
 
@@ -262,15 +282,16 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 	// emulation) nothing changes: the file fails with ENOEXEC, or runs as a script, as before.
 	// Test: tests/ppc-cfm/check_exec_classic.sh
 	if (!is_macho && execve_classic_candidate((const uint8_t*) shebang, ret)) {
-		launcher.flags = VCHROOT_FOLLOW;
-		launcher.dfd = get_perthread_wd();
-		strcpy(launcher.path, EXECVE_CLASSIC_LAUNCHER);
-		int launcher_fd = vchroot_expand(&launcher) < 0 ? -1 : sys_open_nocancel(EXECVE_CLASSIC_LAUNCHER, BSD_O_RDONLY, 0);
-		if (launcher_fd >= 0) {
-			close_internal(launcher_fd);
+		if (find_launcher(&launcher, EXECVE_CLASSIC_LAUNCHER))
 			is_classic = execve_classic_app(fd, vc.dfd, vc.path, fname, (const uint8_t*) shebang, ret) != 0;
-		}
 	}
+
+	// DARLING EXTENSION (not macOS behaviour): an application of the Apple IIgs is started through LaunchIIgsApp, as LaunchServices
+	// starts it. What begins as its load file does is neither Mach-O nor a script and has no text in its first four bytes.
+	// Test: iigs_exec, tests/iigs/check_exec.py of Darling
+	if (!is_macho && !is_classic && execve_iigs_candidate((const uint8_t*) shebang, ret, sys_lseek(fd, 0, 2 /* SEEK_END */))
+			&& execve_iigs_app(vc.dfd, vc.path))
+		is_iigs = find_launcher(&launcher, EXECVE_IIGS_LAUNCHER);
 
 	close_internal(fd);
 
@@ -294,11 +315,29 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		is_macho = true;
 	}
 
-	if (!is_classic && ret < 4) {
+	if (is_iigs) {
+		// The launcher takes documents after the application, and the caller's arguments are those. "--" ends its options.
+		int count = 0;
+		while (argvp[count] != NULL)
+			count++;
+		const char** iigs_argvp = (const char**) __builtin_alloca(sizeof(void*) * (count + 4));
+		int at = 0;
+		iigs_argvp[at++] = count > 0 ? argvp[0] : fname;
+		iigs_argvp[at++] = "--";
+		iigs_argvp[at++] = fname;
+		for (int i = 1; i < count; i++)
+			iigs_argvp[at++] = argvp[i];
+		iigs_argvp[at] = NULL;
+		argvp = iigs_argvp;
+		strcpy(vc.path, launcher.path);
+		is_macho = true;
+	}
+
+	if (!is_classic && !is_iigs && ret < 4) {
 		return -ENOEXEC;
 	}
 
-	if (!is_classic)
+	if (!is_classic && !is_iigs)
 	{
 		is_script = shebang[0] == '#' && shebang[1] == '!';
 		if (!is_script)
