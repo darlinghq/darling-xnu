@@ -36,8 +36,14 @@
 
 #include "libproc_internal.h"
 
+// __proc_info() call numbers of the audit token signals, which <sys/proc_info.h> here does not have yet
+#ifndef PROC_INFO_CALL_SIGNAL_AUDITTOKEN
+#define PROC_INFO_CALL_SIGNAL_AUDITTOKEN    0x11
+#define PROC_INFO_CALL_TERMINATE_AUDITTOKEN 0x12
+#endif
+
 int __proc_info(int callnum, int pid, int flavor, uint64_t arg, void * buffer, int buffersize);
-int __proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg, user_addr_t buffer, int32_t buffersize);
+int __proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg, void * buffer, int32_t buffersize);
 __private_extern__ int proc_setthreadname(void * buffer, int buffersize);
 int __process_policy(int scope, int action, int policy, int policy_subtype, proc_policy_attribute_t * attrp, pid_t target_pid, uint64_t target_threadid);
 int proc_rlimit_control(pid_t pid, int flavor, void *arg);
@@ -402,6 +408,39 @@ proc_terminate(pid_t pid, int *sig)
 	}
 
 	retval = __proc_info(PROC_INFO_CALL_TERMINATE, pid, 0, 0, NULL, 0);
+	if (retval == -1) {
+		return errno;
+	}
+
+	*sig = retval;
+
+	return 0;
+}
+
+int
+proc_signal_with_audittoken(audit_token_t *audittoken, int sig)
+{
+	if (!audittoken) {
+		return EINVAL;
+	}
+
+	if (__proc_info(PROC_INFO_CALL_SIGNAL_AUDITTOKEN, 0, sig, 0, audittoken, (int)sizeof(*audittoken)) == -1) {
+		return errno;
+	}
+
+	return 0;
+}
+
+int
+proc_terminate_with_audittoken(audit_token_t *audittoken, int *sig)
+{
+	int retval;
+
+	if (!audittoken || !sig) {
+		return EINVAL;
+	}
+
+	retval = __proc_info(PROC_INFO_CALL_TERMINATE_AUDITTOKEN, 0, 0, 0, audittoken, (int)sizeof(*audittoken));
 	if (retval == -1) {
 		return errno;
 	}

@@ -15,9 +15,10 @@
 
 extern int getpid(void);
 
-long sys_kill(int pid, int signum, int posix)
+// The Linux signal that stands for `signum` sent to `pid`, or a negative errno.
+static int linux_signal_for(int pid, int signum)
 {
-	int ret, linux_signum;
+	int linux_signum;
 
 	// If we're stopping a process we're debugging, do an emulated SIGSTOP
 	// so that the tracee has a chance to talk to us before stopping.
@@ -42,7 +43,29 @@ long sys_kill(int pid, int signum, int posix)
 	if (signum == SIGSTOP && dserver_rpc_signals_reported(pid > 0 ? pid : 0, &reported) >= 0 && !reported)
 		linux_signum = LINUX_SIGSTOP;
 
-	ret = LINUX_SYSCALL(__NR_kill, pid, linux_signum);
+	return linux_signum;
+}
+
+long sys_kill(int pid, int signum, int posix)
+{
+	int linux_signum = linux_signal_for(pid, signum);
+	if (linux_signum < 0)
+		return linux_signum;
+
+	int ret = LINUX_SYSCALL(__NR_kill, pid, linux_signum);
+	if (ret < 0)
+		ret = errno_linux_to_bsd(ret);
+
+	return ret;
+}
+
+long sys_pidfd_kill(int pidfd, int pid, int signum)
+{
+	int linux_signum = linux_signal_for(pid, signum);
+	if (linux_signum < 0)
+		return linux_signum;
+
+	int ret = LINUX_SYSCALL(__NR_pidfd_send_signal, pidfd, linux_signum, 0, 0);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 
