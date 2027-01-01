@@ -31,6 +31,7 @@ extern int strcmp(const char* str1, const char* str2);
  * Report DT_UNKNOWN there; callers then lstat() it.  dir_kind caches the
  * filesystem check: 0 unknown, 1 XSym filesystem, -1 other.
  */
+// on FAT and exFAT a file's type is unknown from the directory; Example (#bybylang): fn type(fd, t) { t == REG and on_xsym_fs(fd) ? UNKNOWN : t }
 static unsigned char entry_type(int fd, unsigned char d_type, int* dir_kind)
 {
 	if (d_type != LINUX_DT_REG)

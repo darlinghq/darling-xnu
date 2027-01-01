@@ -69,6 +69,7 @@ static const unsigned char md5_shift[4][4] = {
 	{ 7, 12, 17, 22 }, { 5, 9, 14, 20 }, { 4, 11, 16, 23 }, { 6, 10, 15, 21 },
 };
 
+// one 64-byte round of MD5; Example (#bybylang): fn md5_block(state, block) { m = words_le(block); for i in 0..64 { mix(a, b, c, d, m[g(i)]) }; state += (a, b, c, d) }
 static void md5_block(unsigned int state[4], const unsigned char block[64])
 {
 	unsigned int m[16];
@@ -77,6 +78,7 @@ static void md5_block(unsigned int state[4], const unsigned char block[64])
 
 	for (i = 0; i < 16; i++)
 	{
+		// four bytes, low first, make a word; Example (#bybylang): m[i] = u32_le(block[4*i..4*i+4])
 		m[i] = (unsigned int)block[i * 4] | ((unsigned int)block[i * 4 + 1] << 8)
 			| ((unsigned int)block[i * 4 + 2] << 16) | ((unsigned int)block[i * 4 + 3] << 24);
 	}
@@ -98,6 +100,7 @@ static void md5_block(unsigned int state[4], const unsigned char block[64])
 		d = c;
 		c = b;
 		f += a + md5_k[i] + m[g];
+		// rotate left and add; Example (#bybylang): b += rotl(f, shift)
 		b += (f << md5_shift[round][i % 4]) | (f >> (32 - md5_shift[round][i % 4]));
 		a = tmp;
 	}
@@ -109,6 +112,7 @@ static void md5_block(unsigned int state[4], const unsigned char block[64])
 }
 
 /* MD5 of data (len <= XSYM_TARGET_MAX) as 32 lowercase hex digits. */
+// MD5 with the padding of RFC 1321, as hex; Example (#bybylang): fn md5_hex(data) { hex(md5(data + 0x80 + zeros + bit_length)) }
 static void md5_hex(const char* data, int len, char out[32])
 {
 	static const char hex[] = "0123456789abcdef";
@@ -124,6 +128,7 @@ static void md5_hex(const char* data, int len, char out[32])
 	}
 
 	memset(block, 0, sizeof(block));
+	// the last partial block; Example (#bybylang): block = data[pos..]
 	memcpy(block, data + pos, len - pos);
 	block[len - pos] = 0x80;
 	if (len - pos >= 56)
@@ -143,6 +148,7 @@ static void md5_hex(const char* data, int len, char out[32])
 	}
 }
 
+// filesystem type of an open descriptor; Example (#bybylang): fn fs_type(fd) { fstatfs(fd).f_type }
 static int fd_statfs_type(int fd, long* type)
 {
 	struct linux_statfs64 sfs;
@@ -159,6 +165,7 @@ static int fd_statfs_type(int fd, long* type)
 	return 0;
 }
 
+// true on exFAT or MS-DOS; Example (#bybylang): fn on_xsym_fs(fd) { fs_type(fd) in [EXFAT, MSDOS] }
 int xsym_fd_on_xsym_fs(int fd)
 {
 	long type;
@@ -168,6 +175,7 @@ int xsym_fd_on_xsym_fs(int fd)
 	return (unsigned int)type == EXFAT_SUPER_MAGIC || (unsigned int)type == MSDOS_SUPER_MAGIC;
 }
 
+// fstat by the syscall this architecture has; Example (#bybylang): fn fd_fstat(fd) { syscall(fstat64 or fstat, fd) }
 static int fd_fstat(int fd, struct linux_stat* st)
 {
 #ifdef __NR_fstat64
@@ -178,6 +186,7 @@ static int fd_fstat(int fd, struct linux_stat* st)
 }
 
 /* Parse an XSym file's contents; returns the target length or -1. */
+// checks the header, length and checksum; Example (#bybylang): fn parse(file) { check magic; len = int(file[5..9]); target = file[43..43+len]; check md5(target) == file[10..42]; target }
 static int xsym_parse(const char* file, const char** target)
 {
 	char sum[32];
@@ -202,6 +211,7 @@ static int xsym_parse(const char* file, const char** target)
 	return len;
 }
 
+// reads the target of an XSym file; Example (#bybylang): fn read(path) { f = open(path, nofollow); check f is regular and size == 1067 and on_xsym_fs; parse(f.read_all()).target }
 int xsym_read(int dfd, const char* path, char* buf, int bufsize)
 {
 	char file[XSYM_FILE_SIZE];
@@ -221,6 +231,7 @@ int xsym_read(int dfd, const char* path, char* buf, int bufsize)
 		return -LINUX_EINVAL;
 	}
 
+	// read may return less than asked; Example (#bybylang): while got < 1067 { got += read(fd, file[got..]) or break }
 	while (got < XSYM_FILE_SIZE)
 	{
 		int rv = LINUX_SYSCALL(__NR_read, fd, file + got, XSYM_FILE_SIZE - got);
@@ -240,6 +251,7 @@ int xsym_read(int dfd, const char* path, char* buf, int bufsize)
 	return len;
 }
 
+// makes the stat of an XSym file look like a link; Example (#bybylang): fn fixup(st) { t = read(path) or return 0; st.mode = LNK | 0o755; st.size = t.len; 1 }
 int xsym_stat_fixup(int dfd, const char* path, struct linux_stat* st)
 {
 	char target[XSYM_TARGET_MAX];
@@ -258,6 +270,7 @@ int xsym_stat_fixup(int dfd, const char* path, struct linux_stat* st)
 }
 
 /* Open the directory that will contain (dfd, path). */
+// opens the directory of the path; Example (#bybylang): fn open_parent(path) { open(dirname(path) or ".") }
 static int open_parent(int dfd, const char* path)
 {
 	char parent[4096];
@@ -285,6 +298,7 @@ static int open_parent(int dfd, const char* path)
 		LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
 }
 
+// writes a new XSym file; Example (#bybylang): fn create(path, target) { check on_xsym_fs(parent); write_new(path, "XSym\n" + len4 + "\n" + md5 + "\n" + target + "\n" + spaces) }
 int xsym_create(int dfd, const char* path, const char* target)
 {
 	char file[XSYM_FILE_SIZE];
@@ -306,6 +320,7 @@ int xsym_create(int dfd, const char* path, const char* target)
 
 	memset(file, ' ', sizeof(file));
 	memcpy(file, "XSym\n", 5);
+	// the length as four digits; Example (#bybylang): file[5..9] = format(len, "%04d")
 	file[5] = '0' + (len / 1000) % 10;
 	file[6] = '0' + (len / 100) % 10;
 	file[7] = '0' + (len / 10) % 10;
@@ -321,6 +336,7 @@ int xsym_create(int dfd, const char* path, const char* target)
 	if (fd < 0)
 		return fd;
 
+	// write may be partial; a failed file is removed; Example (#bybylang): while written < 1067 { written += write(fd, file[written..]) or { unlink(path); fail } }
 	while (written < XSYM_FILE_SIZE)
 	{
 		int rv = LINUX_SYSCALL(__NR_write, fd, file + written, XSYM_FILE_SIZE - written);

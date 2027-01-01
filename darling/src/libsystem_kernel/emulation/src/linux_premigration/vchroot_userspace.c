@@ -707,11 +707,13 @@ static int vch_lstat(const char* path, stat_t* st)
 static void vch_prefix_fd_reset(void);
 
 #ifndef TEST
+// a regular file of the size of an XSym file; Example (#bybylang): fn maybe_xsym(st) { st is regular and st.size == 1067 }
 static bool maybe_xsym_link(const stat_t* st)
 {
 	return (st->st_mode & LINUX_S_IFMT) == 0100000 && st->st_size == XSYM_FILE_SIZE;
 }
 
+// the target, relative to the current directory; Example (#bybylang): fn read_link(path) { xsym.read(path) }
 static int read_xsym_link(const char* path, char* buf, int bufsize)
 {
 	return xsym_read(LINUX_AT_FDCWD, path, buf, bufsize);

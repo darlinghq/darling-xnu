@@ -58,6 +58,7 @@ static int copy_for_link(int dfd, const char* path, int dfdlink, const char* lin
  * Path of `to` relative to the directory containing `from`; both are
  * absolute and normalized (as vchroot_expand() returns them).
  */
+// the path of `to` seen from the directory of `from`; Example (#bybylang): fn relative(from, to) { k = common_dir(from, to); "../" * depth(from[k..]) + to[k..] }
 static int relative_link_target(const char* from, const char* to, char* out, int outsize)
 {
 	int i = 0, common = 0, len = 0;
@@ -103,6 +104,7 @@ static int relative_link_target(const char* from, const char* to, char* out, int
  * is created", "hard link reads the file", "writes through it reach the file",
  * "hard link in another directory").
  */
+// a hard link becomes a symbolic link to the file; Example (#bybylang): fn hard_link(old, new) { check old is not dir; xsym.create(new, relative(new, old)) }
 static int link_as_xsym(const char* existing, const char* new_path)
 {
 	struct linux_stat st;
