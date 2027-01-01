@@ -62,7 +62,7 @@ static int posix_mode(int flags)
 {
 	int mode = flags & (POSIX_R_OK | POSIX_W_OK | POSIX_X_OK);
 
-	if (flags & READ_OK)
+	if (flags & (READ_OK | REXT_OK))
 		mode |= POSIX_R_OK;
 	if (flags & (WRITE_OK | APPEND_OK | RMFILE_OK | WATTR_OK | WEXT_OK | WPERM_OK | CHOWN_OK))
 		mode |= POSIX_W_OK;
@@ -72,7 +72,7 @@ static int posix_mode(int flags)
 }
 
 // Deleting an entry takes write and search rights in its directory.
-static long check_delete(const char* path)
+static long check_delete(int fd, const char* path)
 {
 	char parent[MAX_PATH];
 	size_t length = 0, slash = (size_t) -1;
@@ -97,7 +97,18 @@ static long check_delete(const char* path)
 	} else {
 		parent[slash == 0 ? 1 : slash] = '\0';
 	}
-	return sys_faccessat(BSD_AT_FDCWD, parent, POSIX_W_OK | POSIX_X_OK, 0);
+	return sys_faccessat(fd, parent, POSIX_W_OK | POSIX_X_OK, 0);
+}
+
+// access() and faccessat() with extended rights (_READ_OK and the others of <sys/unistd.h>). The POSIX bits beside
+// them are ignored, as in XNU: black-box observation on macOS 26.7.3.
+long sys_faccessat_rights(int fd, const char* filename, int rights, int flag)
+{
+	long error = sys_faccessat(fd, filename, posix_mode(rights & ~(POSIX_R_OK | POSIX_W_OK | POSIX_X_OK)), flag);
+
+	if (error == 0 && (rights & DELETE_OK))
+		error = check_delete(fd, filename);
+	return error;
 }
 
 // Errors that belong to one entry; anything else fails the whole call.
@@ -186,7 +197,7 @@ long sys_access_extended(const void* entries, size_t size, int* results, unsigne
 
 		error = sys_faccessat(BSD_AT_FDCWD, path, posix_mode(table[i].flags), 0);
 		if (error == 0 && (table[i].flags & DELETE_OK))
-			error = check_delete(path);
+			error = check_delete(BSD_AT_FDCWD, path);
 		if (error < 0 && !entry_error(error))
 			return error;
 		results[i] = (int) -error;
