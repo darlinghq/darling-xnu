@@ -9,6 +9,7 @@
 
 #include <sys/errno.h>
 #include <sys/stat.h>
+#include <string.h>
 
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
