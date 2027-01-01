@@ -47,5 +47,7 @@
 #define DARLING_COMMPAGE_ARM64_NO_I386 0x02
 // mldr runs PowerPC programs
 #define DARLING_COMMPAGE_ARM64_PPC_GUEST 0x04
+// with NO_X86_64: the cause is the host kernel's address space
+#define DARLING_COMMPAGE_ARM64_SMALL_ADDRESS_SPACE 0x08
 
 #endif // _DARLING_COMMPAGE_CAPS_H
