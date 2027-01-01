@@ -171,8 +171,9 @@ mach_msg2_classic(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_siz
 	/*
 	 * QUIRK: the trap kills a send that does not name one class of destination. MACH64_SEND_ANY is accepted for every
 	 * destination, so there is no need to ask what the port is; it also gives up the kernel's check that the
-	 * destination is of the expected kind, as Apple's own library does for old simulators (black-box observation on
-	 * macOS 26.1, tier 2; XNU osfmk/ipc/ipc_policy.c). Test: darling tests/host-xnu/msg-smoke.c, cases a and b.
+	 * destination is of the expected kind. Apple's published libsyscall/mach/mach_msg.c (xnu-12377.1.9,
+	 * mach_msg_overwrite) uses it for old simulators. That it passes for every destination: XNU osfmk/ipc/ipc_policy.c,
+	 * and black-box observation on macOS 26.1, tier 2. Test: darling tests/host-xnu/msg-smoke.c, cases a and b.
 	 * The cast through uint32_t keeps bit 31 of the options from spreading into the 64-bit flags (case l).
 	 */
 	mach_msg_option64_t option64 = (uint32_t)option | MACH64_SEND_ANY;
