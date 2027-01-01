@@ -263,6 +263,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/network/socketpair.c
 	src/xnu_syscall/bsd/impl/process/execve.c
 	src/xnu_syscall/bsd/impl/process/execve_classic.c
+	src/xnu_syscall/bsd/impl/process/execve_iigs.c
 	src/xnu_syscall/bsd/impl/process/fork.c
 	src/xnu_syscall/bsd/impl/process/getpriority.c
 	src/xnu_syscall/bsd/impl/process/posix_spawn.c
