@@ -51,6 +51,9 @@ ulock_owner_value_to_port_name(uint32_t uval)
 	 */
 	return ipc_entry_name_mask((mach_port_name_t)uval);
 }
+
+extern int ulock_wake(struct task *task, uint32_t operation, user_addr_t addr, uint64_t wake_value);
+
 #else
 static __inline mach_port_name_t
 ulock_owner_value_to_port_name(uint32_t uval)
@@ -61,8 +64,9 @@ ulock_owner_value_to_port_name(uint32_t uval)
 
 #ifndef KERNEL
 
+/* timeout is specified in microseconds */
 extern int __ulock_wait(uint32_t operation, void *addr, uint64_t value,
-    uint32_t timeout);             /* timeout is specified in microseconds */
+    uint32_t timeout);
 /* timeout is either a delta specified in nanoseconds or a deadline in
  * mach_absolute_time units specified together with the ULF_DEADLINE flag */
 extern int __ulock_wait2(uint32_t operation, void *addr, uint64_t value,

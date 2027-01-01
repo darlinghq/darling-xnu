@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 
 #include <sys/socket.h>
+#include <string.h>
 
 #include <darling/emulation/conversion/network/duct.h>
 #include <darling/emulation/conversion/network/getsockopt.h>

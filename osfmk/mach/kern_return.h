@@ -336,11 +336,11 @@
  */
 
 #define KERN_NOT_FOUND                  56
-/* No result was found by a search or query operation.
+/* A search or query operation did not return a result
  */
 
 #define KERN_INVALID_GUARD_OBJECT_SLOT  57
-/* An access to a guarded object slot was attempted.
+/* Access to an guarded object slot attempted
  */
 
 #define KERN_RETURN_MAX                 0x100
