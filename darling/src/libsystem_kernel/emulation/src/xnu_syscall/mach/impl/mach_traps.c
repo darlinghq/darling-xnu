@@ -690,23 +690,32 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
 		return KERN_SUCCESS;
 	}
 
-	// The same rules as darlingserver's mach_vm_map, all checked before anything is mapped.
+	// XNU's size, mask and bounds rules (vm_map.c), all checked before anything is mapped.
 	const uintptr_t page_mask = vm_page_size - 1;
 	if (size == 0 || size > UINT64_MAX - page_mask)
 		return KERN_INVALID_ARGUMENT;
 	if (size > SIZE_MAX - page_mask)
 		return KERN_NO_SPACE;
 	const size_t map_size = (size + page_mask) & ~(uint64_t)page_mask;
-	if (!(flags & VM_FLAGS_ANYWHERE) && ((*address & ~(uint64_t)page_mask) & mask) != 0)
-		return KERN_NO_SPACE;
+	// like XNU, everything below uses the start of the page that holds *address
+	const mach_vm_offset_t start = *address & ~(mach_vm_offset_t)page_mask;
+	if (!(flags & VM_FLAGS_ANYWHERE)) {
+		if ((start & mask) != 0)
+			return KERN_NO_SPACE;
+		// the range must not wrap, nor be cut to 32 bits in a 32-bit process
+		if (start > SIZE_MAX - map_size)
+			return KERN_INVALID_ADDRESS;
+	}
 
-	addr = mmap((void*)*address, map_size, prot, posix_flags, -1, 0);
+	addr = mmap((void*)(uintptr_t)start, map_size, prot, posix_flags, -1, 0);
 
 	if (addr == MAP_FAILED)
 	{
-		return (fixed_no_overwrite && errno == EEXIST) ? KERN_NO_SPACE : KERN_FAILURE;
+		if ((flags & VM_FLAGS_ANYWHERE) || (fixed_no_overwrite && errno == EEXIST))
+			return KERN_NO_SPACE;
+		return KERN_FAILURE;
 	}
-	if (fixed_no_overwrite && (uintptr_t)addr != (uintptr_t)*address)
+	if (fixed_no_overwrite && (uintptr_t)addr != (uintptr_t)start)
 	{
 		// Kernels without MAP_FIXED_NOREPLACE treat it as a hint.
 		munmap(addr, map_size);
@@ -727,7 +736,7 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
 		if (slack > SIZE_MAX - map_size)
 			return KERN_NO_SPACE;
 		
-		iaddr = (uintptr_t)mmap((void*)*address, map_size + slack, prot, posix_flags, -1, 0);
+		iaddr = (uintptr_t)mmap((void*)(uintptr_t)start, map_size + slack, prot, posix_flags, -1, 0);
 		if (iaddr == (uintptr_t) MAP_FAILED)
 			return KERN_NO_SPACE;
 		

@@ -60,6 +60,41 @@ int main(void)
 		mach_vm_deallocate(mach_task_self(), base, len);
 	}
 
+	// A FIXED address inside a page means that page: the mask applies to it, and it is what is returned.
+	{
+		mach_vm_address_t base = 0;
+		CHECK(map(&base, page, mask, VM_FLAGS_ANYWHERE) == KERN_SUCCESS, "setup");
+		const int flags[] = { VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, VM_FLAGS_FIXED };
+		for (int i = 0; i < 2; i++) {
+			if (flags[i] == VM_FLAGS_FIXED)
+				mach_vm_deallocate(mach_task_self(), base, page);
+			a = base + 0x234;
+			kr = map(&a, page, mask, flags[i]);
+			CHECK(kr == KERN_SUCCESS && a == base, "fixed %#x inside a page: kr=%d address %#llx, want %#llx",
+					flags[i], kr, (unsigned long long)a, (unsigned long long)base);
+		}
+		mach_vm_deallocate(mach_task_self(), base, page);
+	}
+
+	// A FIXED range that wraps around the address space.
+	a = (mach_vm_address_t)0 - page;
+	kr = map(&a, 2 * page, 0, VM_FLAGS_FIXED);
+	CHECK(kr == KERN_INVALID_ADDRESS, "fixed range that wraps: kr=%d", kr);
+
+	// mach_vm_allocate() with ANYWHERE does not take *addr as a hint, not even a free address.
+	{
+		const mach_vm_size_t len = 64 * page;
+		mach_vm_address_t base = 0;
+		CHECK(mach_vm_allocate(mach_task_self(), &base, len, VM_FLAGS_ANYWHERE) == KERN_SUCCESS, "setup");
+		mach_vm_deallocate(mach_task_self(), base, len);
+		const mach_vm_address_t free_address = base + len / 2;
+		a = free_address;
+		kr = mach_vm_allocate(mach_task_self(), &a, page, VM_FLAGS_ANYWHERE);
+		CHECK(kr == KERN_SUCCESS && a != free_address, "allocate anywhere: kr=%d address %#llx", kr, (unsigned long long)a);
+		if (kr == KERN_SUCCESS)
+			mach_vm_deallocate(mach_task_self(), a, page);
+	}
+
 	// ANYWHERE honours any mask, and gives back the extra space of an unrounded size.
 	{
 		const mach_vm_offset_t masks[] = { 0xFFFFF, 0xFFFFF0, 0x3FFFFF, 0x100000 };
@@ -92,6 +127,16 @@ int main(void)
 	a = 0;
 	kr = mach_vm_allocate(mach_task_self(), &a, (mach_vm_size_t)-1, VM_FLAGS_ANYWHERE);
 	CHECK(kr == KERN_INVALID_ARGUMENT, "allocate of size -1: kr=%d", kr);
+
+	// Sizes no address space can hold.
+	{
+		const mach_vm_size_t sizes[] = { (mach_vm_size_t)1 << 62, (mach_vm_size_t)0 - page };
+		for (int i = 0; i < 2; i++) {
+			a = 0;
+			kr = map(&a, sizes[i], 0, VM_FLAGS_ANYWHERE);
+			CHECK(kr == KERN_NO_SPACE, "size %#llx: kr=%d", (unsigned long long)sizes[i], kr);
+		}
+	}
 
 	// Masks no address range can satisfy.
 	{
