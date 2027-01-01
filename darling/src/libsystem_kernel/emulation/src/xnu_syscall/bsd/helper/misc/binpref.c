@@ -119,6 +119,17 @@ static cpu_type_t exec_affinity = CPU_TYPE_POWERPC;
 static cpu_type_t exec_affinity = 0;
 #endif
 
+#if defined(__aarch64__)
+// QUIRK: an ARM64 process starts the ARM64 half of a universal program. The program expects an Apple silicon Mac, where
+// the system prefers that half (Apple, "About the Rosetta translation environment"). On an x86_64 host the loader's
+// regular choice is the x86_64 half, which is right for the programs of the host's own architecture only. That a
+// translated ARM64 process passes its architecture on is an inference from that article (tier 4). It is not the exec
+// affinity: the process has not set one, and reads none. Test: darling/tests/spawn-same-arch.c.
+#define REGULAR_CHOICE CPU_TYPE_ARM64
+#else
+#define REGULAR_CHOICE 0
+#endif
+
 cpu_type_t exec_affinity_get(void)
 {
 	return exec_affinity;
@@ -134,10 +145,12 @@ cpu_type_t exec_affinity_set(cpu_type_t type)
 
 int exec_affinity_prefs(cpu_type_t prefs[BINPREF_COUNT])
 {
-	if (exec_affinity == 0)
+	const cpu_type_t first = exec_affinity ? exec_affinity : REGULAR_CHOICE;
+
+	if (first == 0)
 		return 0;
 
-	prefs[0] = exec_affinity;
+	prefs[0] = first;
 	prefs[1] = CPU_TYPE_ANY;
 	prefs[2] = 0;
 	prefs[3] = 0;
