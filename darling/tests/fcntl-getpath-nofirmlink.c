@@ -1,4 +1,4 @@
-// Copyright (C) 2027 Lê Đình Quốc Hưng (@bobbyshop-vui)
+// Made by Lê Đình Quốc Hưng @bobbyshop-vui
 // fcntl(F_GETPATH_NOFIRMLINK) gives the path of a descriptor without firmlinks. Darling has none, so it has to give what
 // F_GETPATH gives, and fail where that fails.
 // Run without arguments; prints PASS or FAIL.
