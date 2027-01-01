@@ -161,7 +161,11 @@ posix_spawnattr_init(posix_spawnattr_t *attr)
 		(*psattrp)->psa_max_addr = 0;
 
 		(*psattrp)->psa_no_smt = false;
+		(*psattrp)->psa_4k = false;
 		(*psattrp)->psa_tecs = false;
+
+		(*psattrp)->psa_crash_count = 0;
+		(*psattrp)->psa_throttle_timeout = 0;
 
 		/* Default is no subsystem root path */
 		(*psattrp)->psa_subsystem_root_path = NULL;
@@ -172,6 +176,28 @@ posix_spawnattr_init(posix_spawnattr_t *attr)
 
 		/* Default is no option */
 		(*psattrp)->psa_options = PSA_OPTION_NONE;
+
+		/* Default is no port limit */
+		(*psattrp)->psa_port_soft_limit = 0;
+		(*psattrp)->psa_port_hard_limit = 0;
+
+		/* Default is no file descriptor limit */
+		(*psattrp)->psa_filedesc_soft_limit = 0;
+		(*psattrp)->psa_filedesc_hard_limit = 0;
+
+		/* Default is no kqworkloop limit */
+		(*psattrp)->psa_kqworkloop_soft_limit = 0;
+		(*psattrp)->psa_kqworkloop_hard_limit = 0;
+
+		/* Default is no conclave memory limit */
+		(*psattrp)->psa_conclave_mem_limit = 0;
+
+		(*psattrp)->psa_crash_behavior = 0;
+		(*psattrp)->psa_crash_behavior_deadline = 0;
+		(*psattrp)->psa_launch_type = 0;
+		(*psattrp)->psa_dataless_iopolicy = 0;
+
+		(*psattrp)->psa_conclave_id = NULL;
 	}
 
 	return err;

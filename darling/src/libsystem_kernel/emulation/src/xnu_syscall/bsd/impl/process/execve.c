@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <errno.h>
+#include <string.h>
 
 #include <mach-o/loader.h>
 #include <mach-o/fat.h>

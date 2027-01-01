@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/symlinkat.h>
 
 #include <sys/errno.h>
+#include <string.h>
 
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/base.h>
