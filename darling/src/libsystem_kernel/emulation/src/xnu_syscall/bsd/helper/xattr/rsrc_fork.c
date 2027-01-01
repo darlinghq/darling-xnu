@@ -25,6 +25,7 @@
  * Test: tests/src/namedfork_rsrc.c
  */
 
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
@@ -351,7 +352,7 @@ long rsrc_fork_open(int dfd, const char* path, int bsd_flags, int linux_flags)
 		return -ENOTDIR;
 	if (writable)
 	{
-		r = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, 2 /* W_OK */);
+		r = __access_as_guest(vc.dfd, vc.path, 2 /* W_OK */);
 		if (r < 0)
 			return errno_linux_to_bsd(r);
 	}

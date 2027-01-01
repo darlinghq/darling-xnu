@@ -50,6 +50,7 @@ long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long
 {
 	return linux_syscall(a1, a2, a3, a4, a5, a6, nr);
 }
+long __access_as_guest(int dfd, const char* path, int mode) { return faccessat(dfd, path, mode, 0) ? -errno : 0; }
 int pthread_testcancel_presyscall(void) { return 0; }
 int get_perthread_wd(void) { return AT_FDCWD; }
 long nofile_limit_check_new(long fd) { return fd; }

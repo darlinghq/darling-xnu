@@ -244,7 +244,7 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		return errno_linux_to_bsd(ret);
 
 	char shebang[256];
-	int fd = sys_open_nocancel(fname, BSD_O_RDONLY, 0);
+	int fd = sys_open_program(fname);
 	if (fd < 0)
 		return fd;
 

@@ -30,6 +30,7 @@
 #	define LINUX_S_IFLNK S_IFLNK
 
 #	define LINUX_O_RDONLY O_RDONLY
+#	define __open_for_emulation(dfd, path, flags) LINUX_SYSCALL(__NR_openat, dfd, path, flags, 0)
 
 #	define __simple_sprintf sprintf
 #	define linux_dirent64 dirent
@@ -60,6 +61,7 @@ static locale_t vch_c_locale(void)
 #	include <darling/emulation/conversion/stat/common.h>
 #	include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
 #	include <darling/emulation/conversion/common_at.h>
+#	include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 
 #include <darlingserver/rpc.h>
 
@@ -368,11 +370,8 @@ static bool icase_index_build(const char* parent_dir, const stat_t* dir_st)
 {
 	struct icase_dir_meta meta;
 	icase_meta_get(dir_st, &meta);
-#if defined(__NR_open)
-	int dfd = LINUX_SYSCALL(__NR_open, parent_dir, LINUX_O_RDONLY);
-#else
-	int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, parent_dir, LINUX_O_RDONLY);
-#endif
+	// a lookup needs only search permission on macOS
+	int dfd = __open_for_emulation(LINUX_AT_FDCWD, parent_dir, LINUX_O_RDONLY);
 	if (dfd < 0)
 		return false;
 	if (!icase_trylock_bounded()) {
@@ -618,11 +617,8 @@ static bool icase_scan_dir_linear(const char* parent_dir, const stat_t* parent_s
                                   const char* comp, size_t comp_len,
                                   char* out_name, size_t out_cap, int* out_len)
 {
-#if defined(__NR_open)
-	int dfd = LINUX_SYSCALL(__NR_open, parent_dir, LINUX_O_RDONLY);
-#else
-	int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, parent_dir, LINUX_O_RDONLY);
-#endif
+	// a lookup needs only search permission on macOS
+	int dfd = __open_for_emulation(LINUX_AT_FDCWD, parent_dir, LINUX_O_RDONLY);
 	if (dfd < 0)
 		return false;
 

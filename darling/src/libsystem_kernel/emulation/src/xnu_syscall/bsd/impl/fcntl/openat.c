@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/openat.h>
 
@@ -132,7 +133,7 @@ static int check_exec_only(int pfd, int flags)
 	{
 		char path[32];
 		__simple_sprintf(path, "/proc/self/fd/%d", pfd);
-		ret = LINUX_SYSCALL(__NR_faccessat, LINUX_AT_FDCWD, path, LINUX_X_OK);
+		ret = __access_as_guest(LINUX_AT_FDCWD, path, LINUX_X_OK);
 	}
 	if (ret < 0)
 	{

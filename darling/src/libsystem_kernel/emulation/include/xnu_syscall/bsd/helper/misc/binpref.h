@@ -36,6 +36,9 @@
 // universal and none of the listed architectures is in it. Any other file is accepted.
 int binpref_check_header(const unsigned char* header, size_t length, const cpu_type_t prefs[BINPREF_COUNT]);
 
+// Opens a program to read its header; execute permission is enough, as on macOS. Returns a descriptor or a BSD error.
+int sys_open_program(const char* path);
+
 // The same for the file at path. A file that cannot be read is accepted: the exec reports it.
 int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT]);
 

@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 #include <darling/emulation/other/mach/lkm.h>
 #if defined(__aarch64__)
 #include <darling/emulation/linux_premigration/elfcalls_size.h>
@@ -135,6 +136,11 @@ void mach_driver_init(const char** applep)
 		}
 	}
 #endif
+
+	// after an exec; dyld gets here before it loads anything for the program
+	if (applep) {
+		__apply_inherited_guest_uid();
+	}
 
 	// mach_driver_init() gets called at several points in application's lifetime:
 	// 1) When dyld loads
