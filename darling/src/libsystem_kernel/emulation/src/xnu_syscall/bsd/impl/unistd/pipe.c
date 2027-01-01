@@ -6,6 +6,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 
 long sys_pipe(int fd[2])
@@ -25,6 +26,9 @@ long sys_pipe(int fd[2])
 		close_internal(fd[1]);
 		return -EMFILE;
 	}
+
+	nosigpipe_created(fd[0]);
+	nosigpipe_created(fd[1]);
 
 #if defined(__x86_64__)
 	// The x86_64 __pipe stub stores %eax and %edx through %rdi after the

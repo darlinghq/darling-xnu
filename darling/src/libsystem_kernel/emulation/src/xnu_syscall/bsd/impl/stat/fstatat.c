@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstatat.h>
 
 #include <sys/errno.h>
@@ -35,19 +36,35 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
 		return -ENAMETOOLONG;
 	memcpy(vc.path, path, length + 1);
 	ret = vchroot_expand(&vc);
-	if (ret < 0)
+	if (ret < 0 && ret != -LINUX_ENOTDIR)
 		return errno_vchroot_to_bsd(ret);
-	vchroot_rebase_beneath(&vc);
+	int expanded = ret;
+	if (expanded >= 0)
+		vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)
 		return -EINVAL;
 
+	if (expanded >= 0)
+	{
 #ifdef __NR_newfstatat
 	ret = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &lstat, linux_flags);
 #else
 	ret = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &lstat, linux_flags);
 #endif
+	}
+	else
+		ret = expanded;
+
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_stat(atfd(fd), path, &lstat, flag & BSD_AT_SYMLINK_NOFOLLOW);
+		if (fork == 0)
+			ret = 0;
+		else if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
@@ -84,19 +101,35 @@ long sys_fstatat64(int fd, const char* path, darling_stat64_t* stat, int flag)
 		return -ENAMETOOLONG;
 	memcpy(vc.path, path, length + 1);
 	ret = vchroot_expand(&vc);
-	if (ret < 0)
+	if (ret < 0 && ret != -LINUX_ENOTDIR)
 		return errno_vchroot_to_bsd(ret);
-	vchroot_rebase_beneath(&vc);
+	int expanded = ret;
+	if (expanded >= 0)
+		vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
 	if (linux_flags == LINUX_AT_INVALID)
 		return -EINVAL;
 
+	if (expanded >= 0)
+	{
 #ifdef __NR_newfstatat
 	ret = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &lstat, linux_flags);
 #else
 	ret = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &lstat, linux_flags);
 #endif
+	}
+	else
+		ret = expanded;
+
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_stat(atfd(fd), path, &lstat, flag & BSD_AT_SYMLINK_NOFOLLOW);
+		if (fork == 0)
+			ret = 0;
+		else if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);

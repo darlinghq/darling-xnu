@@ -1,5 +1,6 @@
 #include <sys/errno.h>
 
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/link.h>
 #include <darling/emulation/common/base.h>
@@ -71,12 +72,32 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(atfd(fd), path);
+			if (fork == RSRC_NOT_FORK)
+				fork = rsrc_fork_refused(atfd(fdlink), link);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_vchroot_to_bsd(ret);
+	}
 	vchroot_rebase_beneath(&vc);
 
 	ret = vchroot_expand(&vc2);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(atfd(fd), path);
+			if (fork == RSRC_NOT_FORK)
+				fork = rsrc_fork_refused(atfd(fdlink), link);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_linux_to_bsd(ret);
+	}
 
 	// Linux linkat() rejects AT_SYMLINK_NOFOLLOW; the lookup has dealt with NOFOLLOW_ANY
 	linux_flags = atflags_bsd_to_linux(flag & ~BSD_AT_SYMLINK_NOFOLLOW_ANY);
@@ -84,6 +105,14 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 		return -EINVAL;
 
 	ret = LINUX_SYSCALL(__NR_linkat, vc.dfd, vc.path, vc2.dfd, vc2.path, linux_flags);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(fd), path);
+		if (fork == RSRC_NOT_FORK)
+			fork = rsrc_fork_refused(atfd(fdlink), link);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	/* QUIRK: on Android a hard link the host's SELinux policy refuses
 	 * (EACCES/EPERM, for an application's own data) becomes a copy of the
 	 * regular file: both names then have the same contents, which is what

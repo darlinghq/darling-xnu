@@ -17,7 +17,7 @@ awk '
 	helper { print }
 	/^[[:space:]]*int dserver_execve_pipe\[2\];/ {
 		setup = 1
-		print "static int setup_pipe(void)\n{\n\tint ret;\n\tconst int is_script = 0, is_macho = 0;\n\t/* a plain execve(): none of the posix_spawn options */\n\tconst bool* materialize = NULL;\n\tconst uint64_t ports_ticket = 0;\n\tconst void* requirement = NULL;\n\tconst size_t requirement_size = 0;"
+		print "static int setup_pipe(void)\n{\n\tint ret;\n\tconst int is_script = 0, is_macho = 0;\n\t/* a plain execve(): none of the posix_spawn options */\n\tconst bool* materialize = NULL;\n\tconst uint64_t ports_ticket = 0;\n\tconst void* requirement = NULL;\n\tconst size_t requirement_size = 0;\n\tconst bool disclaim = false;"
 	}
 	setup && /\/\/ close the read end for ourselves/ {
 		print "\treturn ret;\n}"

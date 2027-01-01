@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <sys/errno.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
@@ -37,6 +38,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/guest_mount.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/lstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
@@ -271,45 +273,63 @@ static bool fsgetpath_from_mappings(struct fsgetpath_query* q)
 	return found;
 }
 
-// Looks at the roots of the volumes the guest sees. Returns 1 if found, 0 if the volume is known but the object is
+// A volume's root: it is the object asked for by its own ID, and by the ID every volume root has
+static long fsgetpath_try_root(struct fsgetpath_query* q, const char* root)
+{
+	darling_stat64_t st;
+
+	if (sys_lstat64(root, &st) < 0)
+		return 0;
+	if (q->objid != FSGETPATH_OBJID_ROOT && (unsigned long long) st.st_ino != q->objid)
+		return 0;
+	if (strlen(root) >= sizeof(q->path))
+		return 0;
+
+	strcpy(q->path, root);
+	return 1;
+}
+
+// Looks at the roots of the volumes the guest sees, also the host's mounts below /Volumes/SystemRoot, which
+// getfsstat() does not list. Returns 1 if found, 0 if the volume is known but the object is
 // not found there, or a negative errno.
 static long fsgetpath_from_volumes(struct fsgetpath_query* q)
 {
 	struct bsd_statfs64* list;
 	long count, i;
 	long result = -ENOTSUP;
+	unsigned long length;
 
 	count = guest_mount_list(NULL, 0);
 	if (count <= 0)
 		return -ENOTSUP;
 
-	list = (struct bsd_statfs64*) malloc(count * sizeof(*list));
-	if (list == NULL)
+	// Mapped rather than allocated: the list grows with the number of mounts, and dyld, which calls this for every
+	// program it starts, only has a small fixed pool behind malloc() at that point.
+	length = count * sizeof(*list);
+	list = sys_mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	if ((unsigned long) list > -4096ul)
 		return -ENOMEM;
 
-	count = guest_mount_list(list, count * sizeof(*list));
+	count = guest_mount_list(list, length);
 	for (i = 0; i < count; i++)
 	{
-		darling_stat64_t st;
-
 		if ((uint32_t) list[i].f_fsid != q->fsid)
 			continue;
-		result = 0;
-
-		if (sys_lstat64(list[i].f_mntonname, &st) < 0)
-			continue;
-		if (q->objid == FSGETPATH_OBJID_ROOT || (unsigned long long) st.st_ino == q->objid)
-		{
-			if (strlen(list[i].f_mntonname) < sizeof(q->path))
-			{
-				strcpy(q->path, list[i].f_mntonname);
-				result = 1;
-				break;
-			}
-		}
+		result = fsgetpath_try_root(q, list[i].f_mntonname);
+		if (result == 1)
+			break;
 	}
 
-	free(list);
+	sys_munmap(list, length);
+
+	if (result == -ENOTSUP)
+	{
+		char root[1024];
+
+		if (guest_mount_find_unlisted(q->fsid, root, sizeof(root)))
+			result = fsgetpath_try_root(q, root);
+	}
+
 	return result;
 }
 

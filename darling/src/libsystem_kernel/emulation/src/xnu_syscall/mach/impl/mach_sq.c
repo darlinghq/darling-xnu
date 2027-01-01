@@ -40,6 +40,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/signal/sigaction.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/pthread_canceled.h>
 
@@ -351,7 +352,8 @@ static mach_msg_timeout_t sq_remaining(const struct sq_timespec* deadline)
 }
 
 // waits until the low half of `word` is no longer `expected`. the absolute timeout also makes a signal
-// handler end the wait with EINTR, even one installed with SA_RESTART.
+// handler end the wait with EINTR, even one installed with SA_RESTART. If no handler of the application ran, the
+// wait goes on.
 // EINTR makes the trap return MACH_RCV_INTERRUPTED or MACH_SEND_INTERRUPTED, whatever the options say:
 // libsyscall's mach_msg() makes the call again unless its caller passed MACH_RCV_INTERRUPT or
 // MACH_SEND_INTERRUPT, and it does not pass these to the trap.
@@ -360,11 +362,18 @@ static mach_msg_timeout_t sq_remaining(const struct sq_timespec* deadline)
 static long sq_futex_wait(uint64_t* word, uint32_t expected, const struct sq_timespec* deadline)
 {
 	struct pthread_abortable_wait wait;
+	unsigned long handlers = sigexc_handlers_run();
+	bool aborted;
+	long ret;
 
-	pthread_abortable_wait_begin(&wait);
-	long ret = LINUX_SYSCALL(__NR_futex, (uint32_t*) word, SQ_FUTEX_WAIT_BITSET, expected, deadline, NULL,
-		SQ_FUTEX_BITSET_MATCH_ANY);
-	pthread_abortable_wait_end(&wait, ret);
+	do
+	{
+		pthread_abortable_wait_begin(&wait);
+		ret = LINUX_SYSCALL(__NR_futex, (uint32_t*) word, SQ_FUTEX_WAIT_BITSET, expected, deadline, NULL,
+			SQ_FUTEX_BITSET_MATCH_ANY);
+		aborted = pthread_abortable_wait_end(&wait, ret);
+	}
+	while (ret == -LINUX_EINTR && !aborted && sigexc_handlers_run() == handlers);
 	return ret;
 }
 

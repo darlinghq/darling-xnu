@@ -120,12 +120,19 @@ static int entry_error(long error)
 // the real user and group, one result (0 or an errno) per descriptor. A
 // descriptor whose name offset is 0 refers to the previous descriptor's path.
 // Like XNU, the uid argument is not used.
+//
+// QUIRK: the table's last byte counts as a NUL whatever it is, instead of the
+// call failing with EINVAL. Not documented; callers pass a size that includes
+// a byte they never set. Evidence: black-box observation on macOS 26.7.3
+// (tier 2), and the published XNU source of access_extended().
+// Test: darling/tests/accessx-last-byte.c
 long sys_access_extended(const void* entries, size_t size, int* results, unsigned int uid)
 {
 	const struct accessx_entry* table = (const struct accessx_entry*) entries;
 	const char* bytes = (const char*) entries;
 	size_t max_count, count;
 	const char* path = NULL;
+	char last[MAX_PATH];
 
 	if (size > MAX_TABLE_SIZE)
 		return -ENOMEM;
@@ -133,8 +140,6 @@ long sys_access_extended(const void* entries, size_t size, int* results, unsigne
 		return -EINVAL;
 	if (entries == NULL || results == NULL)
 		return -EFAULT;
-	if (bytes[size - 1] != '\0')
-		return -EINVAL;
 
 	// The descriptors end where the first path starts.
 	max_count = (size - 2) / sizeof(struct accessx_entry);
@@ -158,8 +163,26 @@ long sys_access_extended(const void* entries, size_t size, int* results, unsigne
 	for (size_t i = 0; i < count; i++) {
 		long error;
 
-		if (table[i].name_offset != 0)
+		if (table[i].name_offset != 0) {
+			size_t left = size - 1 - table[i].name_offset, length = 0;
+
 			path = bytes + table[i].name_offset;
+			while (length < left && path[length] != '\0')
+				length++;
+			if (length == left && path[length] != '\0') {
+				// The table ends this path; it is the caller's and is not written to.
+				if (length >= sizeof(last)) {
+					path = NULL;
+				} else {
+					for (size_t j = 0; j < length; j++)
+						last[j] = path[j];
+					last[length] = '\0';
+					path = last;
+				}
+			}
+		}
+		if (path == NULL)
+			return -ENAMETOOLONG;
 
 		error = sys_faccessat(BSD_AT_FDCWD, path, posix_mode(table[i].flags), 0);
 		if (error == 0 && (table[i].flags & DELETE_OK))

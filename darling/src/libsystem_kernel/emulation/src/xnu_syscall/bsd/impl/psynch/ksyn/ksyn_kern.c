@@ -541,18 +541,9 @@ void thread_block_parameter(thread_continue_t continuation, void* parameter)
 			break;
 
 		// an absolute CLOCK_MONOTONIC deadline, which a restarted wait keeps
-		if (cancelable)
-		{
-			ret = pthread_cancelable_syscall((long) &frame->wait_state,
-				LINUX_FUTEX_WAIT_BITSET | LINUX_FUTEX_PRIVATE_FLAG, KSYN_WAIT_WAITING,
-				(long) timeout, 0, LINUX_FUTEX_BITSET_MATCH_ANY, __NR_futex);
-		}
-		else
-		{
-			ret = LINUX_SYSCALL(__NR_futex, &frame->wait_state,
-				LINUX_FUTEX_WAIT_BITSET | LINUX_FUTEX_PRIVATE_FLAG, KSYN_WAIT_WAITING,
-				timeout, NULL, LINUX_FUTEX_BITSET_MATCH_ANY);
-		}
+		ret = pthread_syscall_restart(cancelable, (long) &frame->wait_state,
+			LINUX_FUTEX_WAIT_BITSET | LINUX_FUTEX_PRIVATE_FLAG, KSYN_WAIT_WAITING,
+			(long) timeout, 0, LINUX_FUTEX_BITSET_MATCH_ANY, __NR_futex);
 
 		if (ret == -LINUX_ETIMEDOUT)
 			next = KSYN_WAIT_TIMED_OUT;
@@ -729,7 +720,7 @@ static kern_return_t shim_psynch_wait_wakeup(uintptr_t kwq, struct ksyn_waitq_el
 }
 
 // XNU acts on a pending cancel by aborting the next interruptible wait; the
-// condvar wait sleeps through pthread_cancelable_syscall(), which does the same
+// condvar wait sleeps through pthread_syscall_restart(), which does the same
 static void shim___pthread_testcancel(int presyscall)
 {
 	(void) presyscall;
