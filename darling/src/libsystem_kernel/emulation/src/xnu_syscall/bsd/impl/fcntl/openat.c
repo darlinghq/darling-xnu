@@ -1,9 +1,11 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/openat.h>
 
 #include <sys/fcntl.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -73,12 +75,19 @@ static int reopen_non_symlink(int pfd, int linux_flags)
 #define LINUX_RESOLVE_NO_SYMLINKS 0x04
 #define LINUX_RESOLVE_BENEATH 0x08
 #define LINUX_X_OK 1
+#define LINUX_LOCK_SH 1
+#define LINUX_LOCK_EX 2
+#define LINUX_LOCK_NB 4
+
+LINUX_ABI_BEGIN
+struct linux_open_how { unsigned long long flags, mode, resolve; };
+LINUX_ABI_END
 
 // openat() of a path from a strict lookup. The lookup has resolved every link that may be followed, so a link the
 // kernel meets now was put there since: openat2() refuses it, closing the gap between the check and the open.
 static long open_resolved(bool cancelable, int dfd, const char* path, int linux_flags, unsigned int mode, bool beneath)
 {
-	struct { unsigned long long flags, mode, resolve; } how = {
+	struct linux_open_how how = {
 		.flags = linux_flags,
 		.mode = (linux_flags & LINUX_O_CREAT) ? (mode & 07777) : 0,
 		// an absolute path is one the lookup could not keep on dfd (see vchroot_rebase_beneath)
@@ -131,6 +140,34 @@ static int check_exec_only(int pfd, int flags)
 		return ret;
 	}
 	return pfd;
+}
+
+// O_EXLOCK and O_SHLOCK: open() takes the lock of flock(2), waiting for it unless O_NONBLOCK is given, and truncates only
+// once it has it. O_EXLOCK wins if both are given. Test: darling/tests/open-lock.c
+static long lock_opened(int fd, int flags, bool cancelable)
+{
+	int op = ((flags & BSD_O_EXLOCK) ? LINUX_LOCK_EX : LINUX_LOCK_SH) | ((flags & BSD_O_NONBLOCK) ? LINUX_LOCK_NB : 0);
+	long ret = LINUX_SYSCALL_C(cancelable, __NR_flock, fd, op);
+	if (ret == -LINUX_EBADF) // an O_PATH descriptor, i.e. a symbolic link itself (O_SYMLINK)
+		ret = -LINUX_EOPNOTSUPP;
+	if (ret == 0 && (flags & BSD_O_TRUNC))
+	{
+		ret = LINUX_SYSCALL(__NR_ftruncate, fd, 0);
+		if (ret == -LINUX_EINVAL) // not open for writing (macOS truncates with O_RDONLY too) or not a regular file
+		{
+			char path[32];
+			__simple_sprintf(path, "/proc/self/fd/%d", fd);
+			ret = LINUX_SYSCALL(__NR_truncate, path, 0);
+			if (ret == -LINUX_EINVAL) // not a regular file: O_TRUNC has no effect
+				ret = 0;
+		}
+	}
+	if (ret < 0)
+	{
+		LINUX_SYSCALL(__NR_close, fd);
+		return errno_linux_to_bsd(ret);
+	}
+	return fd;
 }
 
 long sys_openat(int fd, const char* filename, int flags, unsigned int mode)
@@ -201,6 +238,10 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	if (flags & BSD_O_EXEC)
 		linux_flags |= LINUX_O_PATH;
 
+	bool lock = flags & (BSD_O_EXLOCK | BSD_O_SHLOCK);
+	if (lock)
+		linux_flags &= ~LINUX_O_TRUNC;
+
 	if (sizeof(void*) == 4)
 	{
 		linux_flags |= LINUX_O_LARGEFILE;
@@ -244,6 +285,12 @@ lookup:
 	strcpy(vc.path, filename);
 	ret = vchroot_expand(&vc);
 	if (ret < 0) {
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_open(atfd(fd), filename, flags, linux_flags);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_vchroot_to_bsd(ret);
 	}
 
@@ -274,11 +321,20 @@ lookup:
 		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
 	if (ret >= 0 && (flags & BSD_O_EXEC))
 		ret = check_exec_only(ret, flags);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_open(atfd(fd), filename, flags, linux_flags);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret < 0)
 		// under O_RESOLVE_BENEATH, EXDEV is openat2() refusing to leave dfd
 		ret = (flags & BSD_O_RESOLVE_BENEATH) ? errno_vchroot_to_bsd(ret) : errno_linux_to_bsd(ret);
 	else if (linux_flags & LINUX_O_PATH)
 		ret = reopen_non_symlink(ret, linux_flags);
 
-	return nofile_limit_check_new(ret);
+	ret = nofile_limit_check_new(ret);
+	if (lock && ret >= 0)
+		ret = lock_opened(ret, flags, cancelable);
+	return ret;
 }

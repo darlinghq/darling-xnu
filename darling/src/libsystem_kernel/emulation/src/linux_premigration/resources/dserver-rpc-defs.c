@@ -161,7 +161,8 @@ void __dserver_rpc_hooks_push_reply(int socket, const dserver_rpc_hooks_msghdr_t
 			.tid = dserver_rpc_hooks_get_tid(),
 			.number = dserver_callnum_push_reply,
 		},
-		.reply = reply->msg_iov->iov_base,
+		// through uintptr_t: GCC sign-extends a 32-bit pointer converted to a 64-bit integer (ppc)
+		.reply = (uintptr_t)reply->msg_iov->iov_base,
 		.reply_size = size,
 	};
 	dserver_rpc_hooks_iovec_t call_data = {

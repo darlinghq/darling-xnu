@@ -3,7 +3,7 @@ project(emulation)
 cmake_policy(SET CMP0005 NEW)
 enable_language(ASM)
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99 -fvisibility=hidden -fPIC -fno-builtin -ggdb -Wno-int-conversion -Wno-compare-distinct-pointer-types")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99 -fvisibility=hidden -fPIC -fno-builtin -ggdb -Wno-int-conversion -Wno-compare-distinct-pointer-types -Werror=implicit-function-declaration")
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -nostdlib")
 
 # The release this kernel emulates: macOS 26.4, build 25E246, Darwin 25.4.0.
@@ -149,6 +149,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/misc/binpref.c
 	src/xnu_syscall/bsd/helper/misc/nofile_limit.c
 	src/xnu_syscall/bsd/helper/misc/fd_confined.c
+	src/xnu_syscall/bsd/helper/xattr/rsrc_fork.c
 	src/xnu_syscall/bsd/helper/misc/posix_ipc_name.c
 	src/xnu_syscall/bsd/helper/misc/host_platform.c
 	src/xnu_syscall/bsd/helper/misc/platform_identity.c
@@ -222,6 +223,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/getrusage.c
 	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
 	src/xnu_syscall/bsd/impl/misc/memorystatus_control.c
+	src/xnu_syscall/bsd/impl/misc/memorystatus_get_level.c
 	src/xnu_syscall/bsd/impl/misc/kdebug_trace.c
 	src/xnu_syscall/bsd/impl/misc/mac_syscall.c
 	src/xnu_syscall/bsd/impl/misc/os_fault_with_payload.c
@@ -317,6 +319,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
 	src/xnu_syscall/bsd/impl/sysv_sem/semget.c
 	src/xnu_syscall/bsd/impl/sysv_sem/semop.c
+	src/xnu_syscall/bsd/impl/sysv_shm/shm.c
 	src/xnu_syscall/bsd/impl/time/futimes.c
 	src/xnu_syscall/bsd/impl/time/getitimer.c
 	src/xnu_syscall/bsd/impl/time/gettimeofday.c

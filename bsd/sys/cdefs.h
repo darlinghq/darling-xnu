@@ -1124,6 +1124,10 @@
  * catastrophic run-time failures.
  */
 #ifndef __CAST_AWAY_QUALIFIER
+#if defined(DARLING) && !defined(__clang__)
+/* GCC takes no _Pragma inside an expression */
+#define __CAST_AWAY_QUALIFIER(variable, qualifier, type) ((type)(variable))
+#else
 /*
  * XXX: this shouldn't ignore anything more than -Wcast-qual,
  * but the old implementation made it an almighty cast that
@@ -1137,6 +1141,7 @@
 	_Pragma("GCC diagnostic ignored \"-Waddress-of-packed-member\"") \
 	((type)(variable)) \
 	_Pragma("GCC diagnostic pop")
+#endif
 #endif
 
 /*

@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/unlinkat.h>
 
 #include <sys/errno.h>
@@ -28,7 +29,15 @@ long sys_unlinkat(int fd, const char* path, int flag)
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_unlink(atfd(fd), path);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_vchroot_to_bsd(ret);
+	}
 	vchroot_rebase_beneath(&vc);
 
 	// Linux unlinkat() rejects AT_SYMLINK_NOFOLLOW; the lookup has dealt with NOFOLLOW_ANY
@@ -43,6 +52,12 @@ long sys_unlinkat(int fd, const char* path, int flag)
 	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path);
 
 	ret = LINUX_SYSCALL(__NR_unlinkat, vc.dfd, vc.path, linux_flags);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_unlink(atfd(fd), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret >= 0 && sidecar)
 		appledouble_unlink_end(vc.dfd, vc.path);
 	// Linux refuses unlink() of a directory with EISDIR; macOS reports EPERM (POSIX allows either), also on

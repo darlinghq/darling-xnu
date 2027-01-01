@@ -17,6 +17,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/other/mach/lkm.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
@@ -136,6 +137,8 @@ long sys_fork(void)
 
 		dserver_ring_postfork_child();
 		psynch_inproc_postfork_child(&psynch_sigmask);
+		// before signals are let through again
+		sigexc_kqueue_postfork_child();
 		kqueue_postfork(true);
 		ksyn_restore_signals(&kqueue_sigmask);
 		mach_sq_postfork_child();
@@ -174,8 +177,9 @@ long sys_fork(void)
 		options.close = __dserver_close_socket;
 		guard_table_add(__dserver_per_thread_socket(), guard_flag_prevent_close | guard_flag_close_on_fork, &options);
 
-		// only guard the lifetime pipe if it's used.
-		if (newReadFd != -1)
+		// only guard the lifetime pipe if it's used. Where there is no pipe to check in (newReadFd is -1),
+		// mldr may still hold a descriptor in its place, which the program must not close.
+		if (__dserver_get_process_lifetime_pipe() != -1)
 		{
 			options.close = __dserver_close_process_lifetime_pipe;
 			guard_table_add(__dserver_get_process_lifetime_pipe(), guard_flag_prevent_close | guard_flag_close_on_fork, &options);

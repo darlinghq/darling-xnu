@@ -9,7 +9,10 @@
 // The attribute is hidden from listxattr (xattr_utils.h).
 #include <stdint.h>
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/conversion/fcntl/open.h>
+#include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 
 #define DARLING_BSDFLAGS_XATTR "user.darling.bsdflags"
 
@@ -60,8 +63,7 @@ static inline int darling_bsdflags_applies(unsigned int linux_mode)
 	return fmt == 0100000 || fmt == 0040000;
 }
 
-// returns 0 or a negative Linux errno
-static inline long darling_bsdflags_set(const char* lpath, uint32_t v)
+static inline long darling_bsdflags_write(const char* lpath, uint32_t v)
 {
 	if (v == 0)
 	{
@@ -70,6 +72,46 @@ static inline long darling_bsdflags_set(const char* lpath, uint32_t v)
 		return (r == 0 || r == -61 /* ENODATA */ || r == -95 /* EOPNOTSUPP */) ? 0 : r;
 	}
 	return LINUX_SYSCALL(__NR_setxattr, lpath, DARLING_BSDFLAGS_XATTR, &v, sizeof(v), 0);
+}
+
+// returns 0 or a negative Linux errno
+static inline long darling_bsdflags_set(const char* lpath, uint32_t v)
+{
+	long r = darling_bsdflags_write(lpath, v);
+	if (r != -13 /* EACCES */)
+		return r;
+	// Linux wants write permission for a user xattr, chflags(2) only ownership, so add it for the call. Go through one
+	// descriptor, so that a rename cannot redirect a chmod; chmod by a non-member of its group drops a setgid bit
+	int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, lpath, 010000000 /* O_PATH */ | LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return r;
+	char buf[32];
+	const char* path = darling_bsdflags_fd_path(fd, buf);
+	struct linux_stat st;
+	uint32_t old;
+#ifdef __NR_geteuid32
+	const int nr_geteuid = __NR_geteuid32; // the plain i386 one has 16-bit ids
+#else
+	const int nr_geteuid = __NR_geteuid;
+#endif
+#ifdef __NR_newfstatat
+	if (LINUX_SYSCALL(__NR_newfstatat, -100, path, &st, 0) >= 0)
+#else
+	if (LINUX_SYSCALL(__NR_fstatat64, -100, path, &st, 0) >= 0)
+#endif
+	{
+		if (v == 0 && (uint32_t) st.st_uid == (uint32_t) LINUX_SYSCALL(nr_geteuid)
+				&& LINUX_SYSCALL(__NR_getxattr, path, DARLING_BSDFLAGS_XATTR, &old, sizeof(old)) == -61 /* ENODATA */)
+			r = 0;
+		else if (darling_bsdflags_applies(st.st_mode) && !(st.st_mode & 02200 /* S_ISGID | S_IWUSR */)
+				&& LINUX_SYSCALL(__NR_fchmodat, -100, path, (st.st_mode & 07777) | 0200) >= 0)
+		{
+			r = darling_bsdflags_write(path, v);
+			LINUX_SYSCALL(__NR_fchmodat, -100, path, st.st_mode & 07777);
+		}
+	}
+	close_internal(fd);
+	return r;
 }
 
 #endif

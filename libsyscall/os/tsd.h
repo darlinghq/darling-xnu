@@ -71,7 +71,7 @@ extern "C" {
 #endif
 extern int __linux_syscall(int nr, ...);
 #ifdef __arm64__
-extern long sys_thread_get_rseq_cpu_id_offset(void);
+__attribute__((visibility("default"))) extern long __darling_rseq_cpu_id_offset;
 #endif
 #ifdef __cplusplus
 }
@@ -130,7 +130,7 @@ _os_cpu_number(void)
 #elif defined(__arm64__)
 	// glibc registers rseq for every thread, so the kernel keeps its cpu_id
 	// current in the thread control block; it is negative until registered.
-	long rseq_offset = sys_thread_get_rseq_cpu_id_offset();
+	long rseq_offset = __atomic_load_n(&__darling_rseq_cpu_id_offset, __ATOMIC_RELAXED);
 	if (__builtin_expect(rseq_offset != 0, 1)) {
 		int cpu = __atomic_load_n(
 			(const int *)((const char *)__builtin_thread_pointer() + rseq_offset),
@@ -183,7 +183,7 @@ _os_cpu_cluster_number(void)
 	uint64_t p;
 	__asm__ __volatile__ ("mrs %0, TPIDR_EL0" : "=r" (p));
 	return (p & __TPIDR_CPU_CLUSTER_ID_MASK) >> __TPIDR_CPU_CLUSTER_ID_SHIFT;
-#elif defined(__arm64__) || defined(__arm__) || defined(__x86_64__) || defined(__i386__)
+#elif defined(__arm64__) || defined(__arm__) || defined(__x86_64__) || defined(__i386__) || defined(__ppc__)
 	return 0;
 #else
 #error _os_cpu_cluster_number not implemented on this architecture

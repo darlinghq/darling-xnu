@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup.h>
 
 #include <darling/emulation/common/base.h>
@@ -28,6 +29,8 @@ long sys_dup(int fd)
 			nosigpipe_dup(fd, ret);
 			route_socket_dup(fd, ret);
 			fd_confined_dup(fd, ret);
+			if (rsrc_fork_count)
+				rsrc_fork_dup(fd, ret);
 		}
 	}
 

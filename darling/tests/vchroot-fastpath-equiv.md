@@ -16,14 +16,14 @@ private user namespace (the mounts need one):
 
 The prefix is a tree built in a scratch directory, optionally an overlay mount of a lower and an upper layer (upper
 entries over lower ones, a whiteout, another spelling of a lower name), with a procfs, a link to `/proc` or a bind
-mount of `/dev` below it. About 1100 cases are resolved: each path with and without following the last link, from absolute
+mount of `/dev` below it. About 1200 cases are resolved: each path with and without following the last link, from absolute
 paths and from relative paths with the working directory and with a descriptor inside and outside the prefix. They
 cover:
 - symbolic links inside the prefix (relative, absolute, chains, loops, dangling, to a directory with a trailing
   slash), absolute links that must stay inside the prefix, and links that climb above its root;
 - `..` and `.` at and below the root, `//`, trailing slashes, paths of 3900 and 4200 bytes, 255-byte names, 300-byte
   names;
-- missing components (last and middle), a file used as a directory;
+- missing components (last, middle, several, below links, below another spelling), a file used as a directory;
 - another spelling of a name (ASCII case, the walk's case-insensitive lookup) at every depth, and of `/Volumes/SystemRoot`;
 - `/Volumes/SystemRoot/...` into a tree outside the prefix: plain, through relative and absolute links, `..`, and a
   nested `/Volumes/SystemRoot`;
@@ -35,7 +35,7 @@ cover:
   leaves it to the walk, which must start from the unchanged directory.
 
 It also requires the fast path to answer the common cases (an existing deep path, a path through a link, a path
-outside the prefix); otherwise the comparison would prove nothing.
+outside the prefix, a missing file in an existing directory, a missing directory); otherwise the comparison would prove nothing.
 
 The one difference allowed is the number of symbolic links followed in a row: the walk gives up on the 33rd, as macOS
 does (`MAXSYMLINKS` is 32, a chain of 32 resolves; observed on macOS 26.7.3 and Mac OS X 10.14.4), the kernel follows 40, so a chain of 33
