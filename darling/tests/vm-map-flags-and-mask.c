@@ -114,7 +114,8 @@ int main(void)
 			CHECK(kr == KERN_SUCCESS && b == a, "fixed at a conforming address: kr=%d", kr);
 			if (kr == KERN_SUCCESS)
 				free_(b, sz);
-			b = a + 0x1000;
+			// one page further: a smaller offset is rounded away where pages are 16 KiB
+			b = a + vm_page_size;
 			kr = map(&b, sz, 0xFFFFF, VM_FLAGS_FIXED, rw, rw);
 			CHECK(kr == KERN_NO_SPACE, "fixed at an address that violates the mask: kr=%d, want %d", kr, KERN_NO_SPACE);
 			if (kr == KERN_SUCCESS)
