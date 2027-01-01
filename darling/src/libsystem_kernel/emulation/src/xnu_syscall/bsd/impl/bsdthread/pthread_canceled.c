@@ -300,7 +300,7 @@ bool pthread_abortable_wait_end(struct pthread_abortable_wait* wait, long ret)
 		&& __atomic_load_n(&slot[CANCEL_DISABLED_BYTE], __ATOMIC_ACQUIRE) == 0;
 }
 
-long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+long pthread_syscall_restart(bool cancelable, long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
 	// without libpthread's TSD there is no way to tell what interrupted the syscall
 	bool track_handlers = bsdthread_registered();
@@ -308,13 +308,14 @@ long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long
 	for (;;)
 	{
 		unsigned long handlers = track_handlers ? sigexc_handlers_run() : 0;
-		long ret = pthread_cancelable_syscall(a1, a2, a3, a4, a5, a6, nr);
+		long ret = cancelable ? pthread_cancelable_syscall(a1, a2, a3, a4, a5, a6, nr)
+			: linux_syscall(a1, a2, a3, a4, a5, a6, nr);
 
 		if (ret != -LINUX_EINTR || !track_handlers)
 			return ret;
 
 		// a handler of the guest ran, or the thread is to act on its cancellation: EINTR it is
-		if (sigexc_handlers_run() != handlers || pthread_testcancel_presyscall())
+		if (sigexc_handlers_run() != handlers || (cancelable && pthread_testcancel_presyscall()))
 			return ret;
 	}
 }

@@ -8,6 +8,9 @@
 #include <stddef.h>
 #include <sys/time.h>
 #include <mach/mach_time.h>
+// The commpage layout (a private header)
+#define PRIVATE 1
+#include <machine/cpu_capabilities.h>
 
 uint64_t mach_continuous_time(void)
 {
@@ -48,8 +51,15 @@ int __commpage_gettimeofday_internal(struct timeval *tp, uint64_t *tbr_out)
 	return -1;
 }
 
+// The processor's capabilities, and whether it has AltiVec, which the GCC runtime asks when it saves and restores
+// registers
+int _cpu_capabilities = 0;
+int _cpu_has_altivec = 0;
+
 void _init_cpu_capabilities(void)
 {
+	_cpu_capabilities = *(const volatile int*) _COMM_PAGE_CPU_CAPABILITIES;
+	_cpu_has_altivec = (_cpu_capabilities & kHasAltivec) != 0;
 }
 
 void sys_thread_set_tsd_base(void* ptr, int unk);
@@ -78,7 +88,3 @@ uint64_t mach_boottime_usec(void)
 {
 	return 0;
 }
-
-// Whether the processor has AltiVec, which the GCC runtime asks when it saves and restores registers: the answer comes
-// from the commpage (or sysctl hw.optional.altivec), neither of which exists yet, so no vector register is assumed
-int _cpu_has_altivec = 0;

@@ -228,7 +228,7 @@ LINUX_ABI_END
 
 // The ppc slice runs under mldr's ppc backend, which builds the signal frame itself. The parts of the frame that only
 // mldr and this layer use (siginfo, the flags, stack and mask of the context) are in the i386 Linux layout. The
-// machine context is the guest's: the registers in the layout of Darwin's ppc thread, float and exception states
+// machine context is the guest's: the registers in the layout of Darwin's ppc thread, float, vector and exception states
 // (<mach/ppc/_structs.h>), in the guest's byte order, so that they are copied to the Darwin context as they are.
 struct linux_gregset
 {
@@ -250,6 +250,19 @@ struct linux_ppc_exception_state
 	unsigned int pad0, pad1[4];
 };
 
+struct linux_ppc_vector_state
+{
+	unsigned int save_vr[32][4];
+	unsigned int save_vscr[4];
+	unsigned int save_pad5[4];
+	unsigned int save_vrvalid;
+	unsigned int save_pad6[7];
+};
+
+// uc_flags of the frame: the interrupted code has used AltiVec, and rt_sigreturn loads the vector registers from the
+// frame. Without it the vector state holds the values of a thread that has not used AltiVec.
+#define LINUX_PPC_UC_VECTORS 1
+
 #endif
 
 LINUX_ABI_BEGIN
@@ -263,6 +276,7 @@ struct linux_mcontext
 	struct linux_ppc_exception_state es;
 	struct linux_gregset gregs;
 	struct linux_ppc_float_state fs;
+	struct linux_ppc_vector_state vs;
 #else
 	struct linux_gregset gregs;
 	linux_fpregset_t fpregs;
@@ -397,6 +411,22 @@ struct bsd_float_state
 	unsigned int fpscr_pad;
 	unsigned int fpscr;
 };
+
+struct bsd_vector_state
+{
+	unsigned int save_vr[32][4];
+	unsigned int save_vscr[4];
+	unsigned int save_pad5[4];
+	unsigned int save_vrvalid;
+	unsigned int save_pad6[7];
+};
+
+// what darlingserver takes and gives as the float state of a ppc thread
+struct bsd_float_vector_state
+{
+	struct bsd_float_state fs;
+	struct bsd_vector_state vs;
+};
 #endif
 
 struct bsd_mcontext
@@ -404,6 +434,9 @@ struct bsd_mcontext
 	struct bsd_exception_state es;
 	struct bsd_thread_state ss;
 	struct bsd_float_state fs;
+#if defined(__ppc__)
+	struct bsd_vector_state vs;
+#endif
 };
 
 struct bsd_ucontext

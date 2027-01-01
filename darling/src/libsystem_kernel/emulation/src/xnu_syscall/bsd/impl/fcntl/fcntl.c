@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/common/dc_image_snapshot.h>
 
@@ -22,7 +23,9 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/fd_confined.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fstore_passthrough.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
@@ -406,8 +409,11 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 		case DC_F_SNAPSHOT_IMAGE:
 			return snapshot_image(fd);
 		case F_SETFD:
-			if (arg & ~FD_CLOEXEC)
-				return -EINVAL;
+			// Only FD_CLOEXEC is kept. macOS 26.7.3 accepts other bits too (FD_CLOFORK, unknown ones)
+			// without an error, but F_GETFD does not report them afterwards and F_SETCONFINED still finds
+			// the descriptor not close-on-fork after FD_CLOFORK (black-box observation; test:
+			// fcntl-confined.c).
+			arg &= FD_CLOEXEC;
 			break;
 		case F_SETFL:
 			arg = setfl_bsd_to_linux(arg);
@@ -420,6 +426,11 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 			break;
 		case F_GETPATH:
 		{
+			long fork_result;
+
+			if (rsrc_fork_count && rsrc_fork_getpath(fd, arg, MAXPATHLEN, &fork_result))
+				return fork_result < 0 ? errno_linux_to_bsd(fork_result) : 0;
+
 			ret = fdpath(fd, arg, MAXPATHLEN);
 			if (ret < 0)
 				return errno_linux_to_bsd(ret);
@@ -450,6 +461,9 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 		case F_RDADVISE:
 		case F_RDAHEAD:
 		case F_FULLFSYNC:
+			if (rsrc_fork_count && rsrc_fork_is(fd))
+				return rsrc_fork_sync(fd);
+			// fall through
 		case F_BARRIERFSYNC:
 		case F_LOG2PHYS:
 		case F_LOG2PHYS_EXT:
@@ -485,6 +499,10 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 			if (cmd == F_GETNOSIGPIPE)
 				return nosigpipe_get(fd);
 			return nosigpipe_set(fd, arg != 0);
+		case F_SETCONFINED:
+			return fd_confined_set(fd, arg);
+		case F_GETCONFINED:
+			return fd_confined_get(fd);
 		// TODO: implement remaining commands
 		default:
 			if (linux_cmd == -1)
@@ -531,6 +549,10 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 				kqueue_dup(fd, ret);
 				bpf_device_dup(fd, ret);
 				nosigpipe_dup(fd, ret);
+				route_socket_dup(fd, ret);
+				fd_confined_dup(fd, ret);
+				if (rsrc_fork_count)
+					rsrc_fork_dup(fd, ret);
 			}
 			break;
 	}

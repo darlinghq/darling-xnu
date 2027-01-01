@@ -392,7 +392,7 @@ static void test_errors(const char *dir, const char *file_path)
 	// Missing path with unsupported bit must still report ENOENT, not ENOTSUP
 	struct attrlist unsup = {
 		.bitmapcount = ATTR_BIT_MAP_COUNT,
-		.commonattr = ATTR_CMN_PAROBJID,
+		.commonattr = ATTR_CMN_DOCUMENT_ID,
 	};
 	errno = 0;
 	CHECK(getattrlist(missing, &unsup, buf, sizeof(buf), 0) == -1);
@@ -400,7 +400,7 @@ static void test_errors(const char *dir, const char *file_path)
 
 	// Unsupported bits on an existing path must report ENOTSUP
 	errno = 0;
-	CHECK(getattrlist(file_path, &unsup, buf, sizeof(buf), 0) == -1);
+	CHECK(getattrlist(file_path, &unsup, buf, sizeof(buf), FSOPT_ATTR_CMN_EXTENDED) == -1);
 	CHECK(errno == ENOTSUP);
 
 	struct attrlist unsup_file = {
@@ -413,7 +413,7 @@ static void test_errors(const char *dir, const char *file_path)
 
 	struct attrlist unsup_ext = {
 		.bitmapcount = ATTR_BIT_MAP_COUNT,
-		.forkattr = ATTR_CMNEXT_RELPATH,
+		.forkattr = ATTR_CMNEXT_CLONEID,
 	};
 	errno = 0;
 	CHECK(getattrlist(file_path, &unsup_ext, buf, sizeof(buf), FSOPT_ATTR_CMN_EXTENDED) == -1);

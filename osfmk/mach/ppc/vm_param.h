@@ -20,9 +20,9 @@
 #define PAGE_SIZE               PPC_PGBYTES
 #define PAGE_MASK               (PAGE_SIZE - 1)
 
-#define PAGE_MAX_SHIFT          PAGE_SHIFT
-#define PAGE_MAX_SIZE           PAGE_SIZE
-#define PAGE_MAX_MASK           PAGE_MASK
+#define PAGE_MAX_SHIFT          14              /* hosts may run 16K pages */
+#define PAGE_MAX_SIZE           (1 << PAGE_MAX_SHIFT)
+#define PAGE_MAX_MASK           (PAGE_MAX_SIZE - 1)
 
 #define PAGE_MIN_SHIFT          PAGE_SHIFT
 #define PAGE_MIN_SIZE           PAGE_SIZE

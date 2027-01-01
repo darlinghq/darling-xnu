@@ -1,6 +1,7 @@
 #include <darling/emulation/linux_premigration/ext/fanotify.h>
 
 #include <sys/errno.h>
+#include <string.h>
 
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>

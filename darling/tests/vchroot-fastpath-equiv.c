@@ -129,6 +129,14 @@ static void populate_lower(const char* b)
 	mkf(b, "/a/b");
 	mkd(b, "/CaseDir");
 	mkf(b, "/CaseDir/Inner.TXT");
+	// openat2() resolves these into /proc or /Volumes/SystemRoot, which the fast path then leaves to the walk
+	mkd(b, "/f"); // shorter than the link targets, so their resolved paths overrun it
+	mkl(b, "/f/absproc", "/proc");
+	mkl(b, "/f/relproc", "../proc");
+	mkl(b, "/f/absexit", "/Volumes/SystemRoot");
+	mkl(b, "/f/relexit", "../Volumes/SystemRoot");
+	// resolves shorter than its start directory: the result must end where it says
+	mkl(b, "/usr/lib/sub/deep/short", "/a");
 }
 
 static void populate_outside(void)
@@ -193,6 +201,9 @@ static const char* const abs_paths[] = {
 	"/A/B/LIBSYSTEM.DYLIB", "/casedir/inner.txt", "/CASEDIR/INNER.TXT", "/CaseDir/Inner.TXT", "/CaseDir/inner.txt/x",
 	"/.nofollow/usr/lib", "/.nofollow/chain1", "/.nofollow/lib/libSystem.dylib", "/.nofollow/nope", "/.nofollow/",
 	"/dev", "/dev/", "/dev/null", "/dev/NULL", "/dev/stdin", "/dev/fd/0", "/dev/nonexistent", "/dev/pts", "/dev/shm/x",
+	"/usr/lib/nope//x/./y/", "/usr/lib/nope/.", "/usr/lib/n/o/p/e", "/usr/lib/n/o/p/e/n/o/p/e", "/usr/lib/absself/nope/x", "/nope", "/nope/",
+	"/Nope/X", "/usr/lib/Mixed/nope/mixed.txt", "/usr/lib/mixed/nope", "/usr/lib/nope/proc", "/nope/proc/self", "/lib/dangling/x",
+	"/dangling/x/y", "/dangrel/x/y", "/usr/lib/sub/nope/er/file", "/f/absproc/nope/x", "/f/relexit/nope/x", "/toexit/nope/x",
 	"/usr/lib/\xc3\xa9", "/usr/lib/e\xcc\x81", "", "x", ".", "..", "./usr", "../..",
 };
 
@@ -200,7 +211,7 @@ static const char* const abs_paths[] = {
 static const char* const outside_rel[] = {
 	"", "/", "/a", "/A", "/a/", "/abslink", "/rellink", "/dotdot", "/toprefix", "/toprefix/libSystem.dylib", "/todir",
 	"/todir/x", "/dir/x", "/dir/X", "/dir/../a", "/dir/..", "/nope", "/nope/x", "/hostroot", "/hostroot/etc",
-	"/a/x", "/dir/./x", "/dir//x",
+	"/a/x", "/dir/nope/x/y", "/Dir/nope", "/todir/nope", "/toprefix/nope/x", "/dir/./x", "/dir//x",
 };
 
 // relative paths, resolved from a directory inside the prefix and from one outside it
@@ -336,6 +347,35 @@ static void run_all(const char* label)
 		die("chdir /");
 }
 
+// relative paths whose fast path attempt falls back after it has resolved them: the walk must still start from the
+// same directory
+static void run_fallbacks(const char* label)
+{
+	static const char* const paths[] = {
+		"absproc", "relproc", "absexit", "relexit", "../f/absproc", "./relexit",
+		"absproc/nope", "relproc/nope", "absexit/nope", "relexit/nope", "absproc/..", "relexit/../x", "nope",
+	};
+	char host[1400];
+	snprintf(host, sizeof(host), "%s/f", P);
+	if (chdir(host))
+		die(host);
+	int dfd = open(host, O_RDONLY | O_DIRECTORY);
+	for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+		for (unsigned fl = 0; fl < 2; fl++)
+		{
+			compare(label, paths[i], fl, -100);
+			compare(label, paths[i], fl, dfd);
+		}
+	close(dfd);
+
+	snprintf(host, sizeof(host), "%s/usr/lib/sub/deep", P);
+	if (chdir(host))
+		die(host);
+	compare(label, "short", 1, -100);
+	if (chdir("/"))
+		die("chdir /");
+}
+
 // /proc/<pid>/<file> reaches the right file in both layouts of the prefix's /proc: the procfs mounted on it (the file
 // below the prefix) and, without a PID namespace of its own, a link to the host's /proc (the host's file)
 static void check_proc_files(bool proc_is_link, bool proc_is_mount)
@@ -374,7 +414,7 @@ static void expect_engaged_minimum(void)
 {
 	// the common cases must really use the fast path, or the comparison proves nothing
 	static const char* const must[] = { "/usr/lib/libSystem.dylib", "/etc/hosts", "/lib/libSystem.dylib",
-		"/usr/lib/sub/deep/er/file", "/a/b/libSystem.dylib" };
+		"/usr/lib/sub/deep/er/file", "/a/b/libSystem.dylib", "/usr/lib/nope", "/nope", "/lib/nope/x", "/usr/lib/sub/deep/er/nope/x/y" };
 	for (unsigned i = 0; i < sizeof(must) / sizeof(must[0]); i++)
 	{
 		struct vchroot_expand_args a;
@@ -484,6 +524,7 @@ int main(int argc, char** argv)
 	char label[64];
 	snprintf(label, sizeof(label), "[%s%s%s%s]", overlay ? "overlay" : "plain", procmount ? "+procfs" : "", procsym ? "+proc-link" : "", devmount ? "+dev" : "");
 	run_all(label);
+	run_fallbacks(label);
 	check_proc_files(procsym, procmount);
 	expect_engaged_minimum();
 

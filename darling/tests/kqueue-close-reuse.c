@@ -13,6 +13,8 @@
 //  dup2-bad-source: dup2() from a closed descriptor fails with EBADF and leaves the registration of
 //           the target alone.
 //  dup2-same: dup2(fd, fd) leaves the registration alone.
+//  kqueue:  closing a watched kqueue removes the registration (EV_DELETE fails with ENOENT), and a
+//           listener that gets the number can be registered with a kqueue that watched it.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -168,6 +170,41 @@ static int test_dup2_same(int kq)
 	return lost;
 }
 
+static int test_closed_kqueue(int kq)
+{
+	struct sockaddr_in addr;
+	struct kevent change;
+	int other = kqueue();
+	int inner = kqueue();
+	int lost = 0;
+
+	watch(kq, inner);
+	watch(other, inner);
+	close(inner);
+
+	EV_SET(&change, inner, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+	if (kevent(kq, &change, 1, NULL, 0, NULL) != -1 || errno != ENOENT) {
+		printf("kqueue: registration of closed kqueue %d is left\n", inner);
+		lost = 1;
+	}
+	// no EV_DELETE on 'other', and F_DUPFD rather than dup2(): both would drop a stale registration
+	int l = listener_on_loopback(&addr);
+	if (l != inner) {
+		if (fcntl(l, F_DUPFD, inner) != inner) {
+			perror("fcntl F_DUPFD");
+			_exit(2);
+		}
+		close(l);
+	}
+	watch(other, inner);
+	if (!connection_reported(other, inner, &addr))
+		lost = 1;
+	close(inner);
+	close(other);
+	printf("kqueue: lost %d of 1\n", lost);
+	return lost;
+}
+
 int main(void)
 {
 	int kq = kqueue();
@@ -180,6 +217,7 @@ int main(void)
 	lost += test_dup2(kq);
 	lost += test_dup2_bad_source(kq);
 	lost += test_dup2_same(kq);
+	lost += test_closed_kqueue(kq);
 	lost += test_closers(kq);
 	close(kq);
 	printf(lost ? "FAIL\n" : "PASS\n");

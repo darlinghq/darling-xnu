@@ -25,10 +25,13 @@
 #include <sys/errno.h>
 #include <sys/stat.h>
 
+#include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/stat/types.h>
 #include <darling/emulation/linux_premigration/ext/for-sandbox.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/stat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 // The calls of the "Sandbox" MAC policy that libsystem_sandbox makes through
 // __mac_syscall().
@@ -60,6 +63,7 @@
 #define SANDBOX_CALL_EXTENSION_ISSUE   5
 #define SANDBOX_CALL_EXTENSION_CONSUME 6
 #define SANDBOX_CALL_EXTENSION_RELEASE 7
+#define SANDBOX_CALL_PASSTHROUGH_ACCESS 12
 
 // Extension types (the second slot of an issue call)
 #define SANDBOX_EXTENSION_TYPE_FILE    0
@@ -95,6 +99,30 @@ struct sandbox_consume_args {
 
 struct sandbox_release_args {
 	int64_t handle;
+};
+
+// QUIRK: call 12 (what sandbox_passthrough_access() sends) checks access to an
+// open descriptor. Undocumented. Evidence: black-box observation on macOS
+// 26.7.3 x86_64 (tier 2), calling __mac_syscall("Sandbox", 12, block)
+// directly from an unsandboxed probe:
+// - the mode's low three bits are the access(2) bits (R_OK 4, W_OK 2, X_OK 1)
+//   and are checked against the descriptor's item with the caller's own
+//   credentials: a read-only directory fails W_OK with EACCES whatever the
+//   audit token says (also with a root token), a 0700 directory of the caller
+//   passes with a token of another user, and the token may be NULL;
+// - bit 8 (0x100) leaves those bits unchecked: everything passes, read-only
+//   items included;
+// - any other mode bit is EINVAL, a negative descriptor is EINVAL and a
+//   descriptor that is not open is EBADF.
+// Darling enforces no sandbox, so only the access check remains.
+// Test: tests/src/sandbox_passthrough_access.c in darling.
+#define PASSTHROUGH_ACCESS_BITS   0x7
+#define PASSTHROUGH_SANDBOX_ONLY  0x100
+
+struct sandbox_passthrough_args {
+	sandbox_slot_t fd;
+	sandbox_slot_t mode;
+	const void* audit_token; // the process the check is for; may be NULL
 };
 
 static size_t string_length(const char* s)
@@ -405,6 +433,39 @@ static long sandbox_extension_release(struct sandbox_release_args* args)
 	return result;
 }
 
+#define LINUX_AT_EACCESS_FLAG 0x200
+#define LINUX_AT_EMPTY_PATH_FLAG 0x1000
+
+static long sandbox_passthrough_access(struct sandbox_passthrough_args* args)
+{
+	darling_stat64_t st;
+	intptr_t fd;
+	long error;
+
+	if (args == NULL)
+		return -EFAULT;
+	fd = (intptr_t) args->fd;
+	if (fd < 0 || fd > INT32_MAX)
+		return -EINVAL;
+	if (args->mode & ~(sandbox_slot_t) (PASSTHROUGH_ACCESS_BITS | PASSTHROUGH_SANDBOX_ONLY))
+		return -EINVAL;
+
+	error = sys_fstat64((int) fd, &st);
+	if (error < 0)
+		return error;
+
+	if ((args->mode & PASSTHROUGH_SANDBOX_ONLY) || (args->mode & PASSTHROUGH_ACCESS_BITS) == 0)
+		return 0;
+
+	// faccessat2 (syscall 439 on the Linux ABIs Darling supports) tests the
+	// effective credentials of the descriptor's own item
+	error = LINUX_SYSCALL(439, (int) fd, "", (int) (args->mode & PASSTHROUGH_ACCESS_BITS),
+		LINUX_AT_EACCESS_FLAG | LINUX_AT_EMPTY_PATH_FLAG);
+	if (error < 0)
+		return errno_linux_to_bsd(error);
+	return 0;
+}
+
 long sandbox_policy_call(int call, void* arg)
 {
 	switch (call) {
@@ -416,6 +477,8 @@ long sandbox_policy_call(int call, void* arg)
 			return sandbox_extension_consume(arg);
 		case SANDBOX_CALL_EXTENSION_RELEASE:
 			return sandbox_extension_release(arg);
+		case SANDBOX_CALL_PASSTHROUGH_ACCESS:
+			return sandbox_passthrough_access(arg);
 		case SANDBOX_CALL_CONTAINER:
 			// No process has an app container (macOS 26.7.3 answers ENOTSUP
 			// for a process without one, sandboxed or not)

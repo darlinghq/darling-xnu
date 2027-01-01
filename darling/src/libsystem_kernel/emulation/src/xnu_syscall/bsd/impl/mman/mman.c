@@ -281,6 +281,19 @@ int __darling_maxprot_save(unsigned long addr, unsigned long len, struct dc_maxp
 	return n;
 }
 
+int __darling_shared_memory_possible = 0;
+
+// Tells darlingserver that [addr, addr + len) no longer maps what it had recorded as shared there. A process that never
+// mapped such memory has no records, and most processes never do; they unmap pages all the time, so the call is skipped.
+static void forget_shared_memory(void* addr, unsigned long len)
+{
+	unsigned long page_mask = dc_page_size() - 1;
+
+	if (!__atomic_load_n(&__darling_shared_memory_possible, __ATOMIC_ACQUIRE) || len > ~0ul - page_mask)
+		return;
+	dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr, (len + page_mask) & ~page_mask);
+}
+
 /* Re-record saved caps (after __darling_maxprot_save + a failed change). */
 void __darling_maxprot_load(const struct dc_maxprot_save* in, int count)
 {
@@ -411,19 +424,32 @@ static int prot_bsd_to_linux(int prot)
 /* The header gives 63 GB when the build does not define the platform macro it tests. */
 _Static_assert(DARWIN_ARM64_MMAP_LIMIT == 0x00007ffffe000000ULL, "not the macOS address limit");
 #define LOW_VA_GRANULE 0x1000000ULL
+#define LOW_VA_START 0x500000000ULL
+/* XNU runs no arm64 program that leaves memory below this usable (bsd/kern/mach_loader.c).
+ * Swift relies on it: it takes a smaller pointer for an enum case (SwiftShims/System.h). */
+#define DARWIN_ARM64_MMAP_MIN 0x100000000ULL
 
 static void* mmap_low(unsigned long len, int prot, int flags, int fd, long pos)
 {
 	/* Share the old Mach ANYWHERE fallback policy with direct BSD mappings. */
-	static uintptr_t next_low_vm_addr = 0x500000000ULL;
+	static uintptr_t next_low_vm_addr = LOW_VA_START;
 	uintptr_t span;
+	int wrapped = 0;
 	if (len > DARWIN_ARM64_MMAP_LIMIT - (LOW_VA_GRANULE - 1))
 		return (void*)-LINUX_ENOMEM;
 	span = (len + LOW_VA_GRANULE - 1) & ~(LOW_VA_GRANULE - 1);
 	for (;;) {
 		uintptr_t candidate = __atomic_load_n(&next_low_vm_addr, __ATOMIC_RELAXED);
-		if (candidate >= DARWIN_ARM64_MMAP_LIMIT || span > DARWIN_ARM64_MMAP_LIMIT - candidate)
-			return (void*)-LINUX_ENOMEM;
+		if (candidate >= DARWIN_ARM64_MMAP_LIMIT || span > DARWIN_ARM64_MMAP_LIMIT - candidate) {
+			if (wrapped)
+				return (void*)-LINUX_ENOMEM;
+			/* Start over once, for ranges that were unmapped since.
+			 * Test: darling/tests/mmap-range-reuse.c */
+			wrapped = 1;
+			__atomic_compare_exchange_n(&next_low_vm_addr, &candidate, LOW_VA_START,
+					0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+			continue;
+		}
 		if (!__atomic_compare_exchange_n(&next_low_vm_addr, &candidate, candidate + span,
 				0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
 			continue;
@@ -508,6 +534,12 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 	if ((linux_flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) &&
 			((uintptr_t)start >= DARWIN_ARM64_MMAP_LIMIT || len > DARWIN_ARM64_MMAP_LIMIT - (uintptr_t)start))
 		return (void*)(long)-EINVAL;
+
+	/* Linux would grant a lower hint; vm_map_enter() (osfmk/vm/vm_map.c) raises it.
+	 * libmalloc gives such hints. Test: darling/tests/mmap-low-hints.c */
+	if (!(linux_flags & (LINUX_MAP_FIXED | LINUX_MAP_FIXED_NOREPLACE)) &&
+			start != NULL && (uintptr_t)start < DARWIN_ARM64_MMAP_MIN)
+		start = (void*)DARWIN_ARM64_MMAP_MIN;
 #endif
 
 #ifdef __NR_mmap2
@@ -534,8 +566,8 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 		ret = (void*)(long) errno_linux_to_bsd((int) ret);
 	} else if (shared_anonymous_fd >= 0) {
 		if (flags & MAP_FIXED)
-			dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)ret,
-				shared_anonymous_size);
+			forget_shared_memory(ret, shared_anonymous_size);
+		__darling_note_shared_memory();
 		int registered = dserver_rpc_register_shared_memory(shared_anonymous_fd,
 			(uint64_t)(uintptr_t)ret, shared_anonymous_size);
 		LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
@@ -546,12 +578,8 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 			__darling_maxprot_forget((unsigned long) ret, len);
 		}
 	} else {
-		if (flags & MAP_FIXED) {
-			unsigned long page_mask = dc_page_size() - 1;
-			if (len <= ~0ul - page_mask)
-				dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)ret,
-					(len + page_mask) & ~page_mask);
-		}
+		if (flags & MAP_FIXED)
+			forget_shared_memory(ret, len);
 		__darling_maxprot_forget((unsigned long) ret, len); /* a new mapping has the full maximum */
 	}
 
@@ -566,10 +594,7 @@ long sys_munmap(void* addr, unsigned long len)
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else {
-		unsigned long page_mask = dc_page_size() - 1;
-		if (len <= ~0ul - page_mask)
-			dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr,
-				(len + page_mask) & ~page_mask);
+		forget_shared_memory(addr, len);
 		__darling_maxprot_forget((unsigned long) addr, len);
 	}
 
@@ -691,7 +716,7 @@ int __darling_mseal_range(void* addr, unsigned long len, int prot)
 		ret = errno_linux_to_bsd(ret);
 		goto fail;
 	}
-	dserver_rpc_unregister_shared_memory((uint64_t)(uintptr_t)addr, len);
+	forget_shared_memory(addr, len);
 
 	ret = LINUX_SYSCALL(__NR_mseal, addr, len, 0);
 	if (ret < 0)

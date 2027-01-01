@@ -14,12 +14,17 @@ enum {
 };
 
 static sysctl_handler(handle_proc_cputype);
+#if defined(__arm64__) || defined(__aarch64__)
 static sysctl_handler(handle_proc_translated);
+#endif
 static sysctl_handler(handle_proc_exec_affinity);
 
 const struct known_sysctl sysctls_sysctl[] = {
 	{ .oid = _PROC_CPUTYPE, .type = CTLTYPE_INT, .exttype = "I", .name = "proc_cputype", .handler = handle_proc_cputype },
+// Only Apple silicon has it: macOS on Intel (26.7.3 and 10.14.4) answers ENOENT, arm64 answers 0, and 1 under Rosetta
+#if defined(__arm64__) || defined(__aarch64__)
 	{ .oid = _PROC_TRANSLATED, .type = CTLTYPE_INT, .exttype = "I", .name = "proc_translated", .handler = handle_proc_translated },
+#endif
 	{ .oid = _PROC_EXEC_AFFINITY, .type = CTLTYPE_INT, .exttype = "I", .name = "proc_exec_affinity", .handler = handle_proc_exec_affinity },
 	{ .oid = -1 }
 };
@@ -53,6 +58,7 @@ sysctl_handler(handle_proc_cputype)
 	return 0;
 }
 
+#if defined(__arm64__) || defined(__aarch64__)
 sysctl_handler(handle_proc_translated)
 {
 	// Code runs natively on the host CPU, never under binary translation
@@ -60,6 +66,7 @@ sysctl_handler(handle_proc_translated)
 	*((int*) old) = 0;
 	return 0;
 }
+#endif
 
 // The architecture of a universal binary that the programs this process starts prefer (see binpref.c). The old value
 // is returned, a new one (a cpu type, or 0 for none) is set; the call is the documented way to run the PowerPC half of

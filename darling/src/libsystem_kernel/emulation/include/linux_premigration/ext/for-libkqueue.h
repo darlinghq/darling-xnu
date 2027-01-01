@@ -22,4 +22,22 @@ int _signal_watch_4libkqueue(int signum, int eventfd);
 VISIBLE
 void _signal_unwatch_4libkqueue(int signum, int eventfd);
 
+// A watcher read `count` pending deliveries of the signal from its signalfd,
+// which takes them from everybody else: counts them on the eventfds of the
+// signal's other watchers. own_eventfd is the reader's (-1 for none).
+VISIBLE
+void _signal_taken_4libkqueue(int signum, int own_eventfd, int count);
+
+// The host TCP state of socket fd (tcpi_state of Linux TCP_INFO, the
+// TCP_ESTABLISHED... numbering of Linux), without touching the socket's
+// pending error. Returns a negative Darwin errno for a descriptor that is no
+// TCP socket.
+VISIBLE
+int _tcp_state_4libkqueue(int fd);
+
+// Whether this side of a stream socket can no longer send (EVFILT_WRITE's
+// EV_EOF). Sends nothing. Returns 0 for other descriptors and when unsure.
+VISIBLE
+int _socket_write_closed_4libkqueue(int fd);
+
 #endif // _DARLING_EMULATION_FOR_LIBKQUEUE_H_

@@ -56,6 +56,7 @@ kern_return_t _kernelrpc_mach_port_unguard_trap_impl(mach_port_name_t target, ma
 kern_return_t _kernelrpc_mach_vm_allocate_trap_impl(mach_port_name_t target, mach_vm_offset_t *addr, mach_vm_size_t size, int flags);
 kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(mach_port_name_t target, mach_vm_address_t address, mach_vm_size_t size);
 kern_return_t _kernelrpc_mach_vm_map_trap_impl(mach_port_name_t target, mach_vm_offset_t *address, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_prot_t cur_protection);
+kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(mach_port_name_t target, mach_vm_address_t address, vm_purgable_t control, int* state);
 kern_return_t _kernelrpc_mach_vm_protect_trap_impl(mach_port_name_t target, mach_vm_address_t address, mach_vm_size_t size, boolean_t set_maximum, vm_prot_t new_protection);
 
 kern_return_t macx_backing_store_recovery_impl(int pid);
@@ -78,7 +79,7 @@ kern_return_t mach_voucher_extract_attr_recipe_trap_impl(mach_port_name_t vouche
 	mach_voucher_attr_raw_recipe_t recipe, mach_msg_type_number_t *recipe_size);
 
 kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time);
-kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t expire_time, uint64_t leeway, uint64_t flags);
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t flags, uint64_t expire_time, uint64_t leeway);
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time);
 kern_return_t mk_timer_destroy_impl(mach_port_name_t name);
 mach_port_name_t mk_timer_create_impl(void);

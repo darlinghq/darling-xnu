@@ -69,6 +69,7 @@ extern char *strcpy(char *dest, const char *src);
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 extern int strncmp (const char * str1, const char * str2, __SIZE_TYPE__ num);
 extern char *strchr(char *str, int character);
+extern char* strstr(const char* s, const char* find);
 extern void* malloc(__SIZE_TYPE__ len);
 extern void free(void* ptr);
 extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
@@ -93,16 +94,21 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
 		{
 			if (flavor == 2 /*PROC_SELFSET_THREADNAME*/)
 			{
-				// On macOS, pthread_setname_np() takes only one argument,
-				// thus we can ignore pid and assume we're talking about
-				// the current thread.
-				int ret;
+				// the calling thread's name, of `bufsize` bytes without a NUL
+				if (pid != sys_getpid())
+					return -EINVAL;
+				if ((uint32_t)bufsize > MAXTHREADNAMESIZE - 1)
+					return -ENAMETOOLONG;
 
-				ret = LINUX_SYSCALL(__NR_prctl, LINUX_PR_SET_NAME, buffer, 0UL, 0UL, 0UL);
+				int ret = dserver_rpc_set_thread_name(buffer, bufsize);
 				if (ret < 0)
 					return errno_linux_to_bsd(ret);
 
-				return ret;
+				// for the tools of the host; Linux keeps 15 characters
+				char linux_name[16] = { 0 };
+				memcpy(linux_name, buffer, bufsize < 15 ? bufsize : 15);
+				LINUX_SYSCALL(__NR_prctl, LINUX_PR_SET_NAME, linux_name, 0UL, 0UL, 0UL);
+				return 0;
 			}
 			else
 				return 0; // PROC_SELFSET_PCONTROL (1)
@@ -229,13 +235,13 @@ static bool parse_smaps_firstline(
 	uint64_t* pri_offset,
 	uint32_t* vst_dev,
 	uint64_t* vst_ino,
-	char* vip_path
+	const char** name
 );
 static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes);
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
-static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, void* buffer, int32_t bufsize);
+static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread, bool by_id, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, int32_t buffer_size);
 static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize);
@@ -300,7 +306,11 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		}
 		case PROC_PIDTHREADINFO:
 		{
-			return _proc_pidinfo_pidthreadinfo(pid, arg, buffer, bufsize);
+			return _proc_pidinfo_pidthreadinfo(pid, arg, false, buffer, bufsize);
+		}
+		case PROC_PIDTHREADID64INFO:
+		{
+			return _proc_pidinfo_pidthreadinfo(pid, arg, true, buffer, bufsize);
 		}
 		case PROC_PIDPATHINFO:
 		{
@@ -437,33 +447,24 @@ reterr:
 	return -EINVAL;
 }
 
-static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, void* buffer, int32_t bufsize)
+// `thread` is the handle of the thread, or its ID if `by_id`
+static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread, bool by_id, void* buffer, int32_t bufsize)
 {
-	char path[64], stat[1024];
-	int32_t tid = (int32_t)(thread_handle & 0xffffffff);
+	struct proc_threadinfo info = { 0 };
+	int ret;
 
-	// __simple_printf("Asking for pid/tid %d/%d\n", pid, tid);
-
-	struct proc_threadinfo* info = (struct proc_threadinfo*) buffer;
-	if (bufsize < sizeof(*info))
+	if (bufsize < (int32_t)sizeof(info))
 		return -ENOMEM;
+	if (buffer == NULL)
+		return -EFAULT;
 
-	memset(buffer, 0, bufsize);
+	ret = dserver_rpc_proc_thread_info(pid, thread, by_id, info.pth_name, &info.pth_user_time, &info.pth_system_time,
+		&info.pth_policy, &info.pth_run_state, &info.pth_curpri, &info.pth_priority, &info.pth_maxpriority);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
 
-	__simple_sprintf(path, "/proc/%d/task/%d/comm", pid, tid);
-	// __simple_printf("Reading thread name from %s\n", path);
-	if (!read_string(path, info->pth_name, sizeof(info->pth_name)))
-		return -ESRCH;
-	else
-	{
-		// Kill LF at the end of pth_name
-		int length = strlen(info->pth_name);
-		if (length > 0 && info->pth_name[length-1] == '\n')
-			info->pth_name[length-1] = 0;
-	}
-
-	// TODO: Other proc_threadinfo fields
-	return sizeof(*info);
+	memcpy(buffer, &info, sizeof(info));
+	return sizeof(info);
 }
 
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
@@ -549,7 +550,7 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	char proc_path[50];
 	int fd;
 
-	__simple_sprintf(proc_path, "/proc/%d/smaps", pid);
+	__simple_sprintf(proc_path, "/proc/%d/maps", pid);
 	fd = sys_open_nocancel(proc_path, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
@@ -558,6 +559,31 @@ static long _proc_pidinfo_regionpath_setup(int32_t pid, struct rdline_buffer* bu
 	return fd;
 };
 
+// maps names a mapped file by its host path; callers get the guest path, as from PROC_PIDPATHINFO.
+// Names that are not paths ([stack], [heap]) are left alone, and so is a " (deleted)" suffix.
+static int _proc_region_path(const char* line, const char* name, char* out, size_t size)
+{
+	struct vchroot_unexpand_args args;
+
+	// a line filling the buffer was cut, and with a long prefix what is left of the path can still fit
+	if (strlen(line) >= sizeof(((struct rdline_buffer*)0)->buffer) - 1)
+		return -ENAMETOOLONG;
+
+	if (name[0] == '/')
+	{
+		strcpy(args.path, name);
+		int rv = vchroot_unexpand(&args);
+		if (rv != 0)
+			return rv;
+		name = args.path;
+	}
+	if (strlen(name) >= size)
+		return -ENAMETOOLONG;
+
+	strcpy(out, name);
+	return 0;
+}
+
 static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer, int32_t bufsize, bool only_vnodes)
 {
 	struct rdline_buffer buf;
@@ -565,6 +591,8 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	const char* line;
 	struct proc_regionwithpathinfo my_rpi;
 	bool foundRegion = false;
+	const char* name;
+	int path_rv = 0;
 
 	if (!buffer)
 		return -EFAULT;
@@ -575,40 +603,41 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 	if (fd < 0)
 		return fd;
 
+	// there may be no mapping at all
+	my_rpi.prp_vip.vip_path[0] = '\0';
+
 	while ((line = _readline(fd, &buf)) != NULL)
 	{
-		if (!foundRegion)
+		// Searching for matching memory region.
+		// This call returns true if we see the start of another mapping.
+		if (parse_smaps_firstline(
+			line,
+			&my_rpi.prp_prinfo.pri_address,
+			&my_rpi.prp_prinfo.pri_size,
+			&my_rpi.prp_prinfo.pri_protection,
+			&my_rpi.prp_prinfo.pri_share_mode,
+			&my_rpi.prp_prinfo.pri_offset,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
+			&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
+			&name
+		))
 		{
-			// Searching for matching memory region.
-			// This call returns true if we see the start of another mapping.
-			if (parse_smaps_firstline(
-				line,
-				&my_rpi.prp_prinfo.pri_address,
-				&my_rpi.prp_prinfo.pri_size,
-				&my_rpi.prp_prinfo.pri_protection,
-				&my_rpi.prp_prinfo.pri_share_mode,
-				&my_rpi.prp_prinfo.pri_offset,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_dev,
-				&my_rpi.prp_vip.vip_vi.vi_stat.vst_ino,
-				my_rpi.prp_vip.vip_path
-			))
+			if (only_vnodes)
 			{
-				if (only_vnodes)
-				{
-					// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
-					// a path) that ends above the address: the one containing it, or else the next one.
-					if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && my_rpi.prp_vip.vip_path[0] == '/')
-						foundRegion = true;
-				}
-				else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
-				{
+				// PROC_PIDREGIONPATHINFO2 answers the first region backed by a vnode (one that has
+				// a path) that ends above the address: the one containing it, or else the next one.
+				if (arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size) && name[0] == '/')
 					foundRegion = true;
-				}
 			}
-		}
-		else
-		{
-			// TODO: Parse additional information (e.g. RSS)
+			else if (arg >= my_rpi.prp_prinfo.pri_address && arg < (my_rpi.prp_prinfo.pri_address + my_rpi.prp_prinfo.pri_size))
+			{
+				foundRegion = true;
+			}
+			if (foundRegion)
+			{
+				path_rv = _proc_region_path(line, name, my_rpi.prp_vip.vip_path, sizeof(my_rpi.prp_vip.vip_path));
+				break;
+			}
 		}
 	}
 	close_internal(fd);
@@ -624,6 +653,9 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 		// (observed on macOS 26.7.3 and 10.14.4); PROC_PIDREGIONPATHINFO keeps ESRCH.
 		return -EINVAL;
 	}
+
+	if (path_rv != 0)
+		return path_rv;
 
 	memcpy(buffer, &my_rpi, sizeof(my_rpi));
 	// proc_pidinfo returns the number of bytes it filled in
@@ -641,6 +673,8 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 	struct rdline_buffer readline_buffer;
 	const char* line;
 	bool found = false;
+	const char* name;
+	int path_rv = 0;
 
 	if (!buffer)
 		return -EFAULT;
@@ -650,6 +684,9 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 	fd = _proc_pidinfo_regionpath_setup(pid, &readline_buffer);
 	if (fd < 0)
 		return fd;
+
+	// there may be no mapping at all
+	my_rp.prpo_path[0] = '\0';
 
 	while ((line = _readline(fd, &readline_buffer)) != NULL) {
 		if (parse_smaps_firstline(
@@ -661,16 +698,23 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
 			NULL,
 			NULL,
 			NULL,
-			my_rp.prpo_path
+			&name
 		)) {
 			if (arg >= my_rp.prpo_addr && arg < (my_rp.prpo_addr + my_rp.prpo_regionlength)) {
-				found = true;
+				// XNU's proc_pidregionpath() answers EINVAL for a region with no vnode behind it
+				if (name[0] == '/') {
+					found = true;
+					path_rv = _proc_region_path(line, name, my_rp.prpo_path, sizeof(my_rp.prpo_path));
+				}
 				break;
 			}
 		}
 	}
 
 	close_internal(fd);
+
+	if (path_rv != 0)
+		return path_rv;
 
 	memcpy(buffer, &my_rp, sizeof(my_rp));
 	return found ? strlen(my_rp.prpo_path) : -EINVAL;
@@ -687,7 +731,7 @@ static bool parse_smaps_firstline(
 	uint64_t* pri_offset,
 	uint32_t* vst_dev,
 	uint64_t* vst_ino,
-	char* vip_path
+	const char** name
 )
 {
 	const char* p;
@@ -761,8 +805,8 @@ static bool parse_smaps_firstline(
 	// Read file name (may be empty)
 	while (*p == ' ')
 		p++;
-	if (*p && vip_path) // Is file name present? (and the caller wants it)
-		strcpy(vip_path, p);
+	if (name)
+		*name = p; // empty for a mapping without one
 
 	return true;
 }
@@ -1541,6 +1585,12 @@ static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize)
 	struct vchroot_unexpand_args args;
 	uint64_t fullLength;
 
+	// the sizes the kernel takes; a negative one counts as a large one
+	if ((uint32_t)bufsize < PROC_PIDPATHINFO_SIZE)
+		return -ENOMEM;
+	if ((uint32_t)bufsize > PROC_PIDPATHINFO_MAXSIZE)
+		return -EOVERFLOW;
+
 	int rv = dserver_rpc_get_executable_path(pid, args.path, sizeof(args.path), &fullLength);
 
 	if (rv < 0) 
@@ -1557,8 +1607,15 @@ static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize)
 	if (rv != 0)
 		return rv;
 
+	if (strlen(args.path) >= (size_t)bufsize)
+		return -ENOSPC;
+	if (buffer == NULL)
+		return -EFAULT;
+
+	// strncpy() clears the rest of the buffer, which the kernel does too.
+	// The call returns 0, not a length: proc_pidpath() measures the string.
 	strncpy(buffer, args.path, bufsize);
-	return strlen(args.path);
+	return 0;
 }
 
 static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
@@ -1614,7 +1671,10 @@ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
 	uint64_t rss = __simple_atoi(elem, NULL);
 
 	ti->pti_virtual_size = vsize;
-	ti->pti_resident_size = rss;
+	long page_size = native_sysconf(LINUX_SC_PAGESIZE);
+	if (page_size <= 0)
+		page_size = 4096;
+	ti->pti_resident_size = rss * page_size;
 	// in mach absolute time units, like proc_pid_rusage()
 	long ticks_per_sec = native_sysconf(LINUX_SC_CLK_TCK);
 	if (ticks_per_sec <= 0)
@@ -1661,61 +1721,22 @@ static long _proc_pidinfo_taskallinfo(int32_t pid, void* buffer, int32_t bufsize
 	return sizeof(struct proc_taskallinfo);
 }
 
-#ifndef isdigit
-#	define isdigit(c) (c >= '0' && c <= '9')
-#endif
-#ifndef DT_DIR
-#	define DT_DIR	4
-#endif
-
+// The list holds thread handles (what pthread_self() is made of), which PROC_PIDTHREADINFO
+// takes; only the server knows them.
 static long _proc_pidinfo_listthreads(int32_t pid, void* buffer, int32_t bufsize)
 {
+	uint64_t count = 0;
+	int ret;
+
 	if (!buffer)
 		return -EFAULT;
-	
-	uint64_t* threads = (uint64_t*)buffer;
-	int32_t maxCount = bufsize / sizeof(uint64_t);
-	int32_t count = 0;
-	int fd, ret;
-	long basep = 0;
-	char dents[256];
-	char path[64];
+	if (bufsize < 0)
+		return -EINVAL;
 
-	__simple_sprintf(path, "/proc/%d/task", pid);
+	ret = dserver_rpc_proc_list_threads(pid, (uint64_t*) buffer, bufsize / sizeof(uint64_t), &count);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
 
-	fd = sys_open_nocancel(path, BSD_O_RDONLY | BSD_O_DIRECTORY, 0);
-	if (fd < 0)
-		return -ESRCH;
-
-	while ((ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep)) > 0)
-	{
-		int pos = 0;
-		
-		while (pos < ret)
-		{
-			struct bsd_dirent* dent = (struct bsd_dirent*) &dents[pos];
-
-			if (dent->d_type != DT_DIR || !isdigit(dent->d_name[0]))
-			{
-				pos += dent->d_reclen;
-				continue;
-			}
-
-			threads[count] = __simple_atoi(dent->d_name, NULL);
-			++count;
-
-			if (count >= maxCount)
-			{
-				goto bail;
-				return -ENOSPC;
-			}
-
-			pos += dent->d_reclen;
-		}
-	}
-
-bail:
-	close_internal(fd);
 	return count * sizeof(uint64_t);
 }
 
@@ -1845,6 +1866,23 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	ri->ri_pageins = majflt;
 	ri->ri_resident_size = rss * page_size;
 	ri->ri_phys_footprint = rss * page_size;
+
+	if (flavor < RUSAGE_INFO_V2)
+		return 0;
+
+	// Linux shows these only for processes that the caller may trace. They stay 0 for others.
+	// It counts a write when the page becomes dirty, macOS when it goes to the disk.
+	__simple_sprintf(path, "/proc/%d/io", pid);
+	if (read_string(path, stat, sizeof(stat)))
+	{
+		struct rusage_info_v2* ri2 = (struct rusage_info_v2*) buffer;
+		const char* bytes = strstr(stat, "\nread_bytes: ");
+		if (bytes)
+			ri2->ri_diskio_bytesread = __simple_atoi(bytes + 13, NULL);
+		bytes = strstr(stat, "\nwrite_bytes: ");
+		if (bytes)
+			ri2->ri_diskio_byteswritten = __simple_atoi(bytes + 14, NULL);
+	}
 
 	return 0;
 }

@@ -5,8 +5,8 @@ int atflags_bsd_to_linux(int flags)
 {
 	int linux_flags = 0;
 
-	// AT_SYMLINK_NOFOLLOW_ANY (no symlink in any component): Linux's *at calls have no such flag (openat2's
-	// RESOLVE_NO_SYMLINKS only), so only the last component is not followed and the others are not checked.
+	// AT_SYMLINK_NOFOLLOW_ANY (no symlink in any component): Linux's *at calls have no such flag, so only the last
+	// component is not followed here; the others are checked by the lookup (atflags_bsd_to_vchroot).
 	if (flags & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
 		linux_flags |= LINUX_AT_SYMLINK_NOFOLLOW;
 	if (flags & BSD_AT_REMOVEDIR || flags & BSD_AT_REMOVEDIR_DATALESS)
@@ -22,7 +22,7 @@ int atflags_bsd_to_linux(int flags)
 	flags &= ~BSD_AT_EACCESS;
 	flags &= ~BSD_AT_REALDEV;
 	flags &= ~BSD_AT_FDONLY;
-	// AT_RESOLVE_BENEATH, AT_NODELETEBUSY, AT_UNIQUE: restrictions, not enforced here
+	// AT_RESOLVE_BENEATH is the lookup's too; AT_NODELETEBUSY and AT_UNIQUE are restrictions not enforced here
 	flags &= ~(BSD_AT_SYMLINK_NOFOLLOW_ANY | BSD_AT_RESOLVE_BENEATH | BSD_AT_NODELETEBUSY | BSD_AT_UNIQUE);
 	if (flags != 0)
 		linux_flags = LINUX_AT_INVALID;

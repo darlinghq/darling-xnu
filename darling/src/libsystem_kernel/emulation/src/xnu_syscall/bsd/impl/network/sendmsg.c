@@ -9,9 +9,12 @@
 #include <darling/emulation/conversion/network/cmsg.h>
 #include <darling/emulation/conversion/network/duct.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/writev.h>
 
 extern void *malloc(__SIZE_TYPE__ size);
 extern void free(void* ptr);
@@ -35,6 +38,7 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
 static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int flags, bool cancelable)
 {
 	int ret, linux_flags;
+	uintptr_t interruptions = sigexc_interruptions();
 	int dir_fd = -1;
 	struct linux_msghdr lmsg;
 	struct linux_iovec_copy iov_copy;
@@ -129,7 +133,12 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 		ret = errno_linux_to_bsd(ret);
 		if (local_datagram && ret == -EAGAIN)
 			ret = -ENOBUFS;
-	}
+	} else
+		route_socket_written(socket);
+
+	// (the first part has carried the control data)
+	if (ret > 0)
+		ret = iovec_write_rest(socket, msg->msg_iov, msg->msg_iovlen, ret, flags, cancelable, interruptions);
 
 	if (heap_control != NULL)
 		free(heap_control);

@@ -1,8 +1,12 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/lstat.h>
 
 #include <sys/errno.h>
+#include <string.h>
 
 #include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/birthtime.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
@@ -26,9 +30,12 @@ long sys_lstat(const char* path, struct stat* stat)
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
-	if (ret < 0)
+	if (ret < 0 && ret != -LINUX_ENOTDIR)
 		return errno_linux_to_bsd(ret);
+	int expanded = ret;
 
+	if (expanded >= 0)
+	{
 	#if defined(__NR_lstat64)
 		ret = LINUX_SYSCALL(__NR_lstat64, vc.path, &lstat);
 	#elif defined(__NR_lstat)
@@ -40,11 +47,29 @@ long sys_lstat(const char* path, struct stat* stat)
 			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
 		#endif
 	#endif
+	}
+	else
+		ret = expanded;
+
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_stat(get_perthread_wd(), path, &lstat, 1);
+		if (fork == 0)
+			ret = 0;
+		else if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
 	stat_linux_to_bsd(&lstat, stat);
+	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
+#if defined(__aarch64__) || defined(__arm64__)
+	struct darling_birthtime birth;
+	darling_birthtime_at(LINUX_AT_FDCWD, vc.path, LINUX_AT_SYMLINK_NOFOLLOW, &birth);
+	stat_set_birthtime64(stat, birth.seconds, birth.nanoseconds);
+#endif
 	if (darling_bsdflags_applies(lstat.st_mode))
 		stat_set_flags(stat, darling_bsdflags_get_at(vc.dfd, vc.path, 1));
 
@@ -66,9 +91,12 @@ long sys_lstat64(const char* path, darling_stat64_t* stat)
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
-	if (ret < 0)
+	if (ret < 0 && ret != -LINUX_ENOTDIR)
 		return errno_linux_to_bsd(ret);
+	int expanded = ret;
 
+	if (expanded >= 0)
+	{
 	#if defined(__NR_lstat64)
 		ret = LINUX_SYSCALL(__NR_lstat64, vc.path, &lstat);
 	#elif defined(__NR_lstat)
@@ -80,11 +108,27 @@ long sys_lstat64(const char* path, darling_stat64_t* stat)
 			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
 		#endif
 	#endif
+	}
+	else
+		ret = expanded;
+
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_stat(get_perthread_wd(), path, &lstat, 1);
+		if (fork == 0)
+			ret = 0;
+		else if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
 	stat_linux_to_bsd64(&lstat, stat);
+	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
+	struct darling_birthtime birth;
+	darling_birthtime_at(LINUX_AT_FDCWD, vc.path, LINUX_AT_SYMLINK_NOFOLLOW, &birth);
+	stat_set_birthtime64(stat, birth.seconds, birth.nanoseconds);
 	if (darling_bsdflags_applies(lstat.st_mode))
 		stat_set_flags64(stat, darling_bsdflags_get_at(vc.dfd, vc.path, 1));
 

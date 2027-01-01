@@ -150,6 +150,16 @@ static long timespec_in(long ts, struct scratch* scratch)
 	return (long) scratch->timespec;
 }
 
+// The time that is left, which the kernel wrote to the scratch area, back to the guest's timespec
+static void timespec_out(long ts, const struct scratch* scratch)
+{
+	if (ts == 0)
+		return;
+	long* words = (long*) ts;
+	words[0] = linux_le32(scratch->timespec[0]);
+	words[1] = linux_le32(scratch->timespec[1]);
+}
+
 // A signal mask of the guest (a 64-bit integer) that the kernel reads, copied to the scratch area in its byte order:
 // *mask, if it points to a mask of the size that the call is given
 static void sigset_in(long* mask, long size, struct scratch* scratch)
@@ -336,19 +346,23 @@ static void convert_args(int nr, long* a1, long* a2, long* a3, long* a4, long* a
 	}
 }
 
-static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4)
+static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4, long a5, const struct scratch* scratch)
 {
 	switch (nr)
 	{
 		case __NR_poll:
+			pollfds_convert(a1, a2);
+			break;
 		case __NR_ppoll:
 			pollfds_convert(a1, a2);
+			timespec_out(a3, scratch);
 			break;
 		case __NR_ioctl:
 			ioctl_convert(a2, a3);
 			break;
 		case __NR_pselect6:
 			fdsets_convert(a1, a2, a3, a4);
+			timespec_out(a5, scratch);
 			break;
 		case __NR_clock_gettime:
 		case __NR_clock_getres:
@@ -418,11 +432,11 @@ static void convert_results(int nr, long ret, long a1, long a2, long a3, long a4
 long linux_abi_call(linux_abi_syscall_fn fn, long a1, long a2, long a3, long a4, long a5, long a6, int nr)
 {
 	struct scratch scratch;
-	const long out1 = a1, out2 = a2, out3 = a3, out4 = a4;
+	const long out1 = a1, out2 = a2, out3 = a3, out4 = a4, out5 = a5;
 
 	convert_args(nr, &a1, &a2, &a3, &a4, &a5, &a6, &scratch);
 	long ret = fn(a1, a2, a3, a4, a5, a6, nr);
-	convert_results(nr, ret, out1, out2, out3, out4);
+	convert_results(nr, ret, out1, out2, out3, out4, out5, &scratch);
 	return ret;
 }
 
