@@ -18,6 +18,7 @@
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
@@ -192,6 +193,7 @@ long sys_fork(void)
 			__simple_abort();
 		}
 		dserver_ring_postfork_checkin();
+		__uidgid_postfork_child();
 		LINUX_SYSCALL(__NR_close, sync_pipe[1]);
 		if (bsdthread_registered())
 			set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));

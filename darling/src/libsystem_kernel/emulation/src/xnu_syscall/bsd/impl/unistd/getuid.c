@@ -7,6 +7,9 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/errno.h>
 
+#include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+
 #include <darlingserver/rpc.h>
 
 // the UID and GID related calls are called frequently, so making a server call for them each time is expensive.
@@ -55,6 +58,80 @@ void __getuidgid(int32_t* uid, int32_t* gid) {
 	}
 };
 
+#define LINUX_X_OK 1
+#define LINUX_AT_EACCESS 0x200
+#define LINUX_CAPABILITY_VERSION_3 0x20080522
+#define LINUX_CAP_DAC_BITS ((1u << 1) | (1u << 2)) // CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH
+
+// Makes the calling thread's effective DAC capabilities those of `wanted` that are permitted. Returns the bits it had,
+// or -1 where they cannot be read. Best effort: on a failure nothing changes.
+static int set_dac_capabilities(uint32_t wanted) {
+#if !defined(__ppc__) && !defined(__ppc64__) // the emulator would hand the host PowerPC's byte order
+	struct { uint32_t version; int pid; } header = { LINUX_CAPABILITY_VERSION_3, 0 };
+	struct { uint32_t effective, permitted, inheritable; } data[2];
+
+	if (LINUX_SYSCALL(__NR_capget, &header, data) != 0) {
+		return -1;
+	}
+	const uint32_t held = data[0].effective & LINUX_CAP_DAC_BITS;
+	const uint32_t effective = (data[0].effective & ~LINUX_CAP_DAC_BITS) | (wanted & data[0].permitted);
+	if (effective != data[0].effective) {
+		data[0].effective = effective;
+		LINUX_SYSCALL(__NR_capset, &header, data);
+	}
+	return held;
+#else
+	return -1;
+#endif
+}
+
+// Only guest user 0 may ignore file permissions. Linux goes by the effective capabilities of the calling thread, and the
+// process stays user 0 of its namespace whatever the guest ids are.
+void __apply_guest_uid(int32_t uid) {
+	set_dac_capabilities(uid == 0 ? LINUX_CAP_DAC_BITS : 0);
+}
+
+// every exec of mldr starts with all capabilities, so user 0 has nothing to apply then
+void __apply_inherited_guest_uid(void) {
+	int32_t uid;
+	__getuidgid(&uid, NULL);
+	if (uid != 0) {
+		__apply_guest_uid(uid);
+	}
+}
+
+void __uidgid_postfork_child(void) {
+	libsimple_rwlock_init(&uidgid_rwlock); // another thread may have held it at the fork
+	// the child has the forking thread's capabilities, which may lag behind the process's ids either way
+	int32_t uid;
+	__getuidgid(&uid, NULL);
+	__apply_guest_uid(uid);
+}
+
+// faccessat() with the effective capabilities, as file access itself is judged. Returns a Linux error.
+long __access_as_guest(int dfd, const char* path, int mode) {
+	long ret = LINUX_SYSCALL(__NR_faccessat2, dfd, path, mode, LINUX_AT_EACCESS);
+	if (ret == -LINUX_ENOSYS || ret == -LINUX_EPERM) {
+		ret = LINUX_SYSCALL(__NR_faccessat, dfd, path, mode);
+	}
+	return ret;
+}
+
+// openat() of something the emulation reads for itself, where macOS asks for execute (search) permission only.
+long __open_for_emulation(int dfd, const char* path, int linux_flags) {
+	long fd = LINUX_SYSCALL(__NR_openat, dfd, path, linux_flags, 0);
+	if (fd != -LINUX_EACCES || __access_as_guest(dfd, path, LINUX_X_OK) != 0) {
+		return fd;
+	}
+	// restore what the thread had: this copy's cached ids may be older than its capabilities (dyld has its own)
+	const int held = set_dac_capabilities(LINUX_CAP_DAC_BITS);
+	fd = LINUX_SYSCALL(__NR_openat, dfd, path, linux_flags, 0);
+	if (held >= 0) {
+		set_dac_capabilities(held);
+	}
+	return fd;
+}
+
 long __setuidgid(int32_t uid, int32_t gid) {
 	int ret = 0;
 
@@ -65,6 +142,7 @@ long __setuidgid(int32_t uid, int32_t gid) {
 		// only -1 means "unchanged"; other negative values are real ids (e.g. -2 is `nobody`)
 		if (uid != -1) {
 			stored_uid = uid;
+			__apply_guest_uid(uid);
 		}
 		if (gid != -1) {
 			stored_gid = gid;

@@ -40,11 +40,16 @@
 
 #include <sys/errno.h>
 #include <sys/fcntl.h>
+#include <string.h>
 
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
+#include <darling/emulation/common/bsdthread/per_thread_wd.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/vchroot_expand.h>
 
 #define FAT_MAGIC_BYTES    0xcafebabeu
 #define FAT_MAGIC_64_BYTES 0xcafebabfu
@@ -94,10 +99,25 @@ int binpref_check_header(const unsigned char* header, size_t length, const cpu_t
 	return -EBADARCH;
 }
 
+int sys_open_program(const char* path)
+{
+	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
+
+	if (fd != -EACCES)
+		return fd;
+
+	struct vchroot_expand_args vc = { .flags = VCHROOT_FOLLOW, .dfd = get_perthread_wd() };
+	strcpy(vc.path, path);
+	if (vchroot_expand(&vc) < 0)
+		return fd;
+	long execute_only = __open_for_emulation(vc.dfd, vc.path, LINUX_O_RDONLY);
+	return execute_only < 0 ? fd : (int) execute_only;
+}
+
 int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT])
 {
 	unsigned char header[BINPREF_HEADER_SIZE];
-	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
+	int fd = sys_open_program(path);
 	long got;
 
 	if (fd < 0)

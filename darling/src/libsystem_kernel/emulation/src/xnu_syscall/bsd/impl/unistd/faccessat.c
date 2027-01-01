@@ -57,22 +57,23 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 
 	if (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
 		linux_flags |= LINUX_AT_SYMLINK_NOFOLLOW;
-	if (flag & BSD_AT_EACCESS)
-		linux_flags |= LINUX_AT_EACCESS;
+	// With or without BSD_AT_EACCESS: a guest process has one user ID, and only the effective capabilities follow it.
+	// The plain Linux call judges real user 0 by the permitted ones.
+	linux_flags |= LINUX_AT_EACCESS;
 
 	// The original Linux faccessat accepts three arguments and ignores flags.
-	if (linux_flags)
-		ret = LINUX_SYSCALL(__NR_faccessat2, vc.dfd, vc.path, amode, linux_flags);
-	else
-		ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
+	ret = LINUX_SYSCALL(__NR_faccessat2, vc.dfd, vc.path, amode, linux_flags);
 
-	// Without faccessat2 (Linux before 5.8, or a seccomp filter) NOFOLLOW_ANY still works: the lookup has refused
-	// every link but a final one, which grants any access itself.
-	if ((ret == -LINUX_ENOSYS || ret == -LINUX_EPERM) && linux_flags == LINUX_AT_SYMLINK_NOFOLLOW &&
-		(flag & BSD_AT_SYMLINK_NOFOLLOW_ANY))
+	// Without faccessat2 (Linux before 5.8, or a seccomp filter) the plain call has to do. NOFOLLOW_ANY still works:
+	// the lookup has refused every link but a final one, which grants any access itself.
+	if (ret == -LINUX_ENOSYS || ret == -LINUX_EPERM)
 	{
 		char link;
-		if (LINUX_SYSCALL(__NR_readlinkat, vc.dfd, vc.path, &link, 1) > 0)
+		if (!(linux_flags & LINUX_AT_SYMLINK_NOFOLLOW))
+			ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
+		else if (!(flag & BSD_AT_SYMLINK_NOFOLLOW_ANY))
+			; // a final link cannot be judged itself
+		else if (LINUX_SYSCALL(__NR_readlinkat, vc.dfd, vc.path, &link, 1) > 0)
 			ret = 0;
 		else
 			ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
