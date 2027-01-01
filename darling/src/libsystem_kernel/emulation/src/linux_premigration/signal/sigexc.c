@@ -9,6 +9,7 @@
 #include <_libkernel_init.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/exit.h>
@@ -77,6 +78,8 @@ struct sigexc_thread_state
 	// (LINUX_SS_DISABLE in ss_flags when none is), and where that handler's stack started
 	struct linux_stack parked;
 	uintptr_t handler_sp;
+	// the mask that sigsuspend() or pselect() waits with (sigexc_set_wait_mask())
+	const linux_sigset_t* wait_mask;
 };
 #define SIGEXC_STATE_SIZE 64
 _Static_assert(sizeof(struct sigexc_thread_state) <= SIGEXC_STATE_SIZE, "state must fit its reserve");
@@ -139,6 +142,7 @@ static struct sigexc_thread_state* thread_state(void)
 	state->darling.ss_flags = 0;
 	state->parked.ss_flags = LINUX_SS_DISABLE;
 	state->handler_sp = 0;
+	state->wait_mask = NULL;
 	record_state(state);
 	return state;
 }
@@ -246,6 +250,27 @@ static uintptr_t interrupted_sp(const struct linux_ucontext* ctxt)
 #endif
 }
 
+// The result register of ctxt, which is -EINTR if the signal ended a system call.
+static long interrupted_result(const struct linux_ucontext* ctxt)
+{
+#if defined(__x86_64__)
+	return ctxt->uc_mcontext.gregs.rax;
+#elif defined(__i386__)
+	return ctxt->uc_mcontext.gregs.eax;
+#elif defined(__aarch64__) || defined(__arm64__)
+	return ctxt->uc_mcontext.gregs.regs[0];
+#elif defined(__ppc__)
+	return ctxt->uc_mcontext.gregs.r[3];
+#endif
+}
+
+void sigexc_set_wait_mask(const linux_sigset_t* mask)
+{
+	struct sigexc_thread_state* state = thread_state();
+	if (state != NULL)
+		state->wait_mask = mask;
+}
+
 // Where the application's handler for the signal of ctxt runs: 0 for right here, on the stack the
 // kernel gave sigexc_handler, or the stack pointer to run it at on the interrupted stack. The kernel
 // switched to the alternate stack because the handler asked for it (SA_ONSTACK), or because the
@@ -344,7 +369,8 @@ static void run_app_handler_off_altstack(void* arg)
 // The slot counts the guest's handlers in its low half and the signals the guest does not see in its high half.
 #define SIGEXC_UNSEEN ((uintptr_t) 1 << (sizeof(uintptr_t) * 4))
 
-// Does not ask whether there is a TSD: sigexc_handler() has used it for its fault guard by then.
+// Does not ask whether there is a TSD: sigexc_handler() has used it for its fault guard by then, and the handler
+// for SIGCHLD calls this only after a kqueue filter was added.
 void sigexc_count_unseen(void)
 {
 	_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN, (void*)(sigexc_interruptions() + SIGEXC_UNSEEN));
@@ -368,19 +394,43 @@ void sigexc_run_app_handler(int linux_signum, struct linux_siginfo* info, struct
 	const unsigned int states_before = debug_registers_for_app_handler(ctxt);
 #endif
 
+	// The signals that were blocked stay blocked. In sigsuspend() and pselect() these are the ones of the
+	// mask given to the call, but the frame has the mask from before it. A signal that came right before the
+	// system call has interrupted the thread with its own mask, and the call is still to come.
+	linux_sigset_t blocked = *mask;
+	struct sigexc_thread_state* state = recorded_state();
+	const linux_sigset_t* wait_mask = NULL;
+	if (state != NULL && state != &sigexc_no_altstack)
+	{
+		wait_mask = state->wait_mask;
+		state->wait_mask = NULL;
+	}
+	if (ctxt != NULL)
+	{
+		if (wait_mask != NULL && interrupted_result(ctxt) == -LINUX_EINTR)
+		{
+			blocked |= *wait_mask;
+			wait_mask = NULL;
+		}
+		else
+			blocked |= ctxt->uc_sigmask;
+	}
+
 	uintptr_t stack = ctxt ? app_handler_stack(linux_signum, ctxt) : 0;
 	const linux_sigset_t all = ~0ull;
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */,
-		stack != 0 ? &all : mask, NULL, sizeof(linux_sigset_t));
+		stack != 0 ? &all : &blocked, NULL, sizeof(linux_sigset_t));
 
 	if (stack != 0)
 	{
-		struct app_handler_call call = { linux_signum, info, ctxt, *mask, stack };
+		struct app_handler_call call = { linux_signum, info, ctxt, blocked, stack };
 		sigexc_call_on_stack(stack, run_app_handler_off_altstack, &call);
 	}
 	else
 		handler_linux_to_bsd(linux_signum, info, ctxt);
 
+	if (wait_mask != NULL)
+		state->wait_mask = wait_mask;
 	if (ctxt != NULL)
 		keep_current_altstack(ctxt);
 
@@ -854,8 +904,14 @@ static bool is_thread_fault(int linux_signum, const struct linux_siginfo* info)
 
 // A slot holds an eventfd plus one; zero means free.
 static int kqueue_watchers[32][SIGEXC_KQUEUE_WATCHERS];
+static int kqueue_watcher_count[32];
 // Number of threads currently writing to the eventfds above.
 static int kqueue_notifiers;
+
+bool sigexc_kqueue_watched(int linux_signum)
+{
+	return __atomic_load_n(&kqueue_watcher_count[linux_signum], __ATOMIC_SEQ_CST) != 0;
+}
 
 int sigexc_kqueue_watch(int linux_signum, int fd)
 {
@@ -867,7 +923,11 @@ int sigexc_kqueue_watch(int linux_signum, int fd)
 		int expected = 0;
 		if (__atomic_compare_exchange_n(&kqueue_watchers[linux_signum][i], &expected, fd + 1,
 				false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		{
+			__atomic_add_fetch(&kqueue_watcher_count[linux_signum], 1, __ATOMIC_SEQ_CST);
+			sigaction_watch_changed(linux_signum);
 			return 0;
+		}
 	}
 	return -ENOSPC;
 }
@@ -882,7 +942,11 @@ void sigexc_kqueue_unwatch(int linux_signum, int fd)
 		int expected = fd + 1;
 		if (__atomic_compare_exchange_n(&kqueue_watchers[linux_signum][i], &expected, 0,
 				false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		{
+			__atomic_sub_fetch(&kqueue_watcher_count[linux_signum], 1, __ATOMIC_SEQ_CST);
+			sigaction_watch_changed(linux_signum);
 			break;
+		}
 	}
 
 	// The caller closes the eventfd next. Wait until no thread can still be
@@ -913,11 +977,15 @@ static void sigexc_kqueue_count(int linux_signum, uint64_t count, int except_fd)
 // now has the descriptor numbers of the parent's eventfds.
 void sigexc_kqueue_postfork_child(void)
 {
+	const bool sigchld_watched = sigexc_kqueue_watched(LINUX_SIGCHLD);
 	__builtin_memset(kqueue_watchers, 0, sizeof(kqueue_watchers));
+	__builtin_memset(kqueue_watcher_count, 0, sizeof(kqueue_watcher_count));
 	kqueue_notifiers = 0;
+	if (sigchld_watched)
+		sigaction_watch_changed(LINUX_SIGCHLD);
 }
 
-static void sigexc_kqueue_notify(int linux_signum)
+void sigexc_kqueue_notify(int linux_signum)
 {
 	sigexc_kqueue_count(linux_signum, 1, -1);
 }
@@ -1797,11 +1865,20 @@ void sigexc_thread_setup(void)
 	LINUX_SYSCALL(__NR_sigaltstack, &newstack, NULL);
 }
 
-// Not called at the moment.
+// Unmaps the alternate stack of a thread that receives no further signals. It needs the thread's
+// TSD, so it must run before anything that lets a joiner free the thread.
 void sigexc_thread_exit(void)
 {
 	struct sigexc_thread_state* state = thread_state();
 	if (state == NULL)
+		return;
+
+	size_t length = SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE + state->darling.ss_size;
+	char* mapping = (char*) state->darling.ss_sp - SIGEXC_STATE_SIZE - SIGEXC_THREAD_GUARD;
+
+	// pthread_exit() called on this very stack (from a handler that runs there): keep it
+	char here;
+	if (&here >= mapping && &here < mapping + length)
 		return;
 
 	const struct linux_stack off = { .ss_sp = NULL, .ss_flags = LINUX_SS_DISABLE, .ss_size = 0 };
@@ -1809,8 +1886,6 @@ void sigexc_thread_exit(void)
 	if (LINUX_SYSCALL(__NR_sigaltstack, NULL, &current) == 0 && current.ss_sp == state->darling.ss_sp)
 		LINUX_SYSCALL(__NR_sigaltstack, &off, NULL);
 
-	size_t size = state->darling.ss_size;
-	char* mapping = (char*) state->darling.ss_sp - SIGEXC_STATE_SIZE - SIGEXC_THREAD_GUARD;
-	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL, (void*) (uintptr_t) guard_signal());
-	sys_munmap(mapping, SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE + size);
+	record_state(&sigexc_no_altstack);
+	sys_munmap(mapping, length);
 }

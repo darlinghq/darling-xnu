@@ -69,6 +69,7 @@ extern char *strcpy(char *dest, const char *src);
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 extern int strncmp (const char * str1, const char * str2, __SIZE_TYPE__ num);
 extern char *strchr(char *str, int character);
+extern char* strstr(const char* s, const char* find);
 extern void* malloc(__SIZE_TYPE__ len);
 extern void free(void* ptr);
 extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
@@ -1670,7 +1671,10 @@ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
 	uint64_t rss = __simple_atoi(elem, NULL);
 
 	ti->pti_virtual_size = vsize;
-	ti->pti_resident_size = rss;
+	long page_size = native_sysconf(LINUX_SC_PAGESIZE);
+	if (page_size <= 0)
+		page_size = 4096;
+	ti->pti_resident_size = rss * page_size;
 	// in mach absolute time units, like proc_pid_rusage()
 	long ticks_per_sec = native_sysconf(LINUX_SC_CLK_TCK);
 	if (ticks_per_sec <= 0)
@@ -1717,61 +1721,22 @@ static long _proc_pidinfo_taskallinfo(int32_t pid, void* buffer, int32_t bufsize
 	return sizeof(struct proc_taskallinfo);
 }
 
-#ifndef isdigit
-#	define isdigit(c) (c >= '0' && c <= '9')
-#endif
-#ifndef DT_DIR
-#	define DT_DIR	4
-#endif
-
+// The list holds thread handles (what pthread_self() is made of), which PROC_PIDTHREADINFO
+// takes; only the server knows them.
 static long _proc_pidinfo_listthreads(int32_t pid, void* buffer, int32_t bufsize)
 {
+	uint64_t count = 0;
+	int ret;
+
 	if (!buffer)
 		return -EFAULT;
-	
-	uint64_t* threads = (uint64_t*)buffer;
-	int32_t maxCount = bufsize / sizeof(uint64_t);
-	int32_t count = 0;
-	int fd, ret;
-	long basep = 0;
-	char dents[256];
-	char path[64];
+	if (bufsize < 0)
+		return -EINVAL;
 
-	__simple_sprintf(path, "/proc/%d/task", pid);
+	ret = dserver_rpc_proc_list_threads(pid, (uint64_t*) buffer, bufsize / sizeof(uint64_t), &count);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
 
-	fd = sys_open_nocancel(path, BSD_O_RDONLY | BSD_O_DIRECTORY, 0);
-	if (fd < 0)
-		return -ESRCH;
-
-	while ((ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep)) > 0)
-	{
-		int pos = 0;
-		
-		while (pos < ret)
-		{
-			struct bsd_dirent* dent = (struct bsd_dirent*) &dents[pos];
-
-			if (dent->d_type != DT_DIR || !isdigit(dent->d_name[0]))
-			{
-				pos += dent->d_reclen;
-				continue;
-			}
-
-			threads[count] = __simple_atoi(dent->d_name, NULL);
-			++count;
-
-			if (count >= maxCount)
-			{
-				goto bail;
-				return -ENOSPC;
-			}
-
-			pos += dent->d_reclen;
-		}
-	}
-
-bail:
-	close_internal(fd);
 	return count * sizeof(uint64_t);
 }
 
@@ -1901,6 +1866,23 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	ri->ri_pageins = majflt;
 	ri->ri_resident_size = rss * page_size;
 	ri->ri_phys_footprint = rss * page_size;
+
+	if (flavor < RUSAGE_INFO_V2)
+		return 0;
+
+	// Linux shows these only for processes that the caller may trace. They stay 0 for others.
+	// It counts a write when the page becomes dirty, macOS when it goes to the disk.
+	__simple_sprintf(path, "/proc/%d/io", pid);
+	if (read_string(path, stat, sizeof(stat)))
+	{
+		struct rusage_info_v2* ri2 = (struct rusage_info_v2*) buffer;
+		const char* bytes = strstr(stat, "\nread_bytes: ");
+		if (bytes)
+			ri2->ri_diskio_bytesread = __simple_atoi(bytes + 13, NULL);
+		bytes = strstr(stat, "\nwrite_bytes: ");
+		if (bytes)
+			ri2->ri_diskio_byteswritten = __simple_atoi(bytes + 14, NULL);
+	}
 
 	return 0;
 }

@@ -2,6 +2,7 @@
 #ifndef DARLING_GUEST_MOUNT_H
 #define DARLING_GUEST_MOUNT_H
 
+#include <stdint.h>
 #include <darling/emulation/conversion/stat/common.h>
 
 //
@@ -48,6 +49,18 @@ long guest_mount_statfs(const char* host_path, struct bsd_statfs64* buf);
  */
 long guest_mount_volume_name(const char* host_path, char* name, __SIZE_TYPE__ name_size);
 
+// What a volume records about itself: the "darling.volume.info" xattr of the root of a FUSE file system (darling-dmg)
+struct guest_volume_info
+{
+	uint32_t file_count;
+	uint32_t folder_count;
+	int64_t create_time;    // seconds since 1970
+};
+
+// Returns 1 and fills `info` when the volume that holds `host_path` records it, otherwise 0. `is_root` tells whether
+// `host_path` is the volume's root.
+int guest_mount_volume_info(const char* host_path, struct guest_volume_info* info, int* is_root);
+
 /**
  * Fills `buf` with the statfs of each volume visible to the guest, the root volume first, and returns how many
  * were written (at most bufsize / sizeof(struct bsd_statfs64)). With a NULL buffer returns how many there are.
@@ -61,5 +74,13 @@ long guest_mount_list(struct bsd_statfs64* buf, int bufsize);
  * getfsstat without 64-bit inodes); bufsize is in bytes of that structure.
  */
 long guest_mount_list_legacy(struct bsd_statfs* buf, int bufsize);
+
+/**
+ * Finds a volume that guest_mount_list() leaves out (a host mount outside the guest root) by its f_fsid and writes the
+ * guest path of its root to `name`. Such a volume's files are still reachable, below /Volumes/SystemRoot.
+ *
+ * @retval 1 if found, otherwise 0
+ */
+int guest_mount_find_unlisted(unsigned long long fsid, char* name, __SIZE_TYPE__ name_size);
 
 #endif // DARLING_GUEST_MOUNT_H

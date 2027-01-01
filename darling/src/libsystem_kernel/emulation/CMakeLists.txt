@@ -149,6 +149,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/misc/binpref.c
 	src/xnu_syscall/bsd/helper/misc/nofile_limit.c
 	src/xnu_syscall/bsd/helper/misc/fd_confined.c
+	src/xnu_syscall/bsd/helper/xattr/rsrc_fork.c
 	src/xnu_syscall/bsd/helper/misc/posix_ipc_name.c
 	src/xnu_syscall/bsd/helper/misc/host_platform.c
 	src/xnu_syscall/bsd/helper/misc/platform_identity.c
@@ -318,6 +319,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
 	src/xnu_syscall/bsd/impl/sysv_sem/semget.c
 	src/xnu_syscall/bsd/impl/sysv_sem/semop.c
+	src/xnu_syscall/bsd/impl/sysv_shm/shm.c
 	src/xnu_syscall/bsd/impl/time/futimes.c
 	src/xnu_syscall/bsd/impl/time/getitimer.c
 	src/xnu_syscall/bsd/impl/time/gettimeofday.c

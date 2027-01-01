@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/lstat.h>
 
 #include <sys/errno.h>
@@ -29,9 +30,12 @@ long sys_lstat(const char* path, struct stat* stat)
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
-	if (ret < 0)
+	if (ret < 0 && ret != -LINUX_ENOTDIR)
 		return errno_linux_to_bsd(ret);
+	int expanded = ret;
 
+	if (expanded >= 0)
+	{
 	#if defined(__NR_lstat64)
 		ret = LINUX_SYSCALL(__NR_lstat64, vc.path, &lstat);
 	#elif defined(__NR_lstat)
@@ -43,6 +47,18 @@ long sys_lstat(const char* path, struct stat* stat)
 			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
 		#endif
 	#endif
+	}
+	else
+		ret = expanded;
+
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_stat(get_perthread_wd(), path, &lstat, 1);
+		if (fork == 0)
+			ret = 0;
+		else if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
@@ -75,9 +91,12 @@ long sys_lstat64(const char* path, darling_stat64_t* stat)
 	strcpy(vc.path, path);
 
 	ret = vchroot_expand(&vc);
-	if (ret < 0)
+	if (ret < 0 && ret != -LINUX_ENOTDIR)
 		return errno_linux_to_bsd(ret);
+	int expanded = ret;
 
+	if (expanded >= 0)
+	{
 	#if defined(__NR_lstat64)
 		ret = LINUX_SYSCALL(__NR_lstat64, vc.path, &lstat);
 	#elif defined(__NR_lstat)
@@ -89,6 +108,18 @@ long sys_lstat64(const char* path, darling_stat64_t* stat)
 			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
 		#endif
 	#endif
+	}
+	else
+		ret = expanded;
+
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_stat(get_perthread_wd(), path, &lstat, 1);
+		if (fork == 0)
+			ret = 0;
+		else if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);

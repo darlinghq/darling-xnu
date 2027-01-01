@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/fchmodat.h>
 
 #include <sys/stat.h>
@@ -73,7 +74,15 @@ long sys_fchmodat(int fd, const char* path, int mode, int flag)
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_refused(atfd(fd), path);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_vchroot_to_bsd(ret);
+	}
 	vchroot_rebase_beneath(&vc);
 
 	linux_flags = atflags_bsd_to_linux(flag);
@@ -81,6 +90,12 @@ long sys_fchmodat(int fd, const char* path, int mode, int flag)
 		return -EINVAL;
 
 	ret = do_linux_fchmodat(vc.dfd, vc.path, mode, linux_flags);
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(fd), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

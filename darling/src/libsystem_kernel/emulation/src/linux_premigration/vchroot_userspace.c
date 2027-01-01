@@ -773,7 +773,7 @@ static void init_vchroot_path(void)
 // root (/Volumes/SystemRoot/...) are resolved with RESOLVE_NO_SYMLINKS (the walk resolves an absolute symlink there
 // inside the prefix, the kernel would not). The fast path only answers paths that exist, and leaves everything else to
 // the walk: "..", /proc, a nested /Volumes/SystemRoot, a result inside the prefix's /proc or /Volumes/SystemRoot
-// mounts, and every error, including a missing component (the walk's case-insensitive lookup) and a dangling link.
+// mounts, and every error, including a dangling link. A missing component is vchroot_fast_missing()'s.
 // It differs from the walk in one way: the kernel follows up to 40 symbolic links in one lookup where the walk, as
 // macOS, gives up after 32, so a path that follows 33 to 40 links translates here. A path of more than 40 links fails
 // in the kernel and goes to the walk, which gives ELOOP. Following links here keeps the paths that go through one
@@ -931,13 +931,15 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 	return rv;
 }
 
-// true if it produced the result (ctxt->current_path, *out_rv); false: run the walk as before
+// true if it produced the result (ctxt->current_path, *out_rv); false: *out_rv is -LINUX_ENOENT if the kernel found a
+// component missing, and the walk has to run as before
 static bool vchroot_fast(struct context* ctxt, const char* input_path, int* out_rv)
 {
 	char path[4096];
 	bool in_prefix;
 	int n;
 
+	*out_rv = VCH_FALLBACK;
 	if (vch_fast_off)
 		return false;
 
@@ -999,8 +1001,94 @@ static bool vchroot_fast(struct context* ctxt, const char* input_path, int* out_
 		return true;
 	}
 	// anything but a plain success (a missing component, a dangling link, ENOTDIR, ELOOP, a case-insensitive match,
-	// permission errors) is the walk's to work out
+	// permission errors) is not worked out here
+	*out_rv = rv;
 	return false;
+}
+
+// Programs ask for files that do not exist about as often as for those that do (a bundle's resources in every
+// language, the places a library may be in). For such an absolute path, which vchroot_fast() has found to have a missing
+// component, the kernel resolves the part that exists, and only that directory is searched for another spelling of the
+// missing name. The rest is appended as it is, as in the walk. false: run the walk.
+// Not a part of vchroot_fast(), whose buffer would sit under those of the directory scan.
+__attribute__((noinline))
+static bool vchroot_fast_missing(struct context* ctxt, const char* input_path)
+{
+	char* const out = ctxt->current_path;
+	const int size = sizeof(ctxt->current_path);
+	const bool in_prefix = !vch_is_exit_component(input_path + 1);
+	if (!in_prefix)
+		input_path += sizeof(EXIT_PATH) - 1;
+
+	// Leave out components until the rest exists. Usually the first one does it, and the walk is no slower than a long
+	// row of attempts.
+	int end = strlen(input_path);
+	int len = -LINUX_ENOENT;
+	for (int tries = 0; tries < 4 && len == -LINUX_ENOENT; tries++)
+	{
+		while (end > 0 && input_path[end - 1] == '/')
+			end--;
+		while (end > 0 && input_path[end - 1] != '/')
+			end--;
+		if (end == 0)
+			return false;
+		memcpy(out, input_path, end);
+		out[end] = '\0';
+		len = vch_resolve(out, in_prefix, true, out, size);
+	}
+	if (len < 0)
+		return false;
+	if (len == 1 && out[0] == '/')
+		len = 0;
+
+	const char* comp = input_path + end;
+	const int comp_len = strcspn(comp, "/");
+	if (comp_len == 0 || comp_len > 255 || (comp_len == 1 && comp[0] == '.') ||
+		len + (int)strlen(comp) + 2 > size)
+		return false;
+
+	// the name itself: a link that leads nowhere exists
+	stat_t st;
+	out[len] = '/';
+	memcpy(out + len + 1, comp, comp_len);
+	out[len + 1 + comp_len] = '\0';
+	if (vch_lstat(out, &st) != -LINUX_ENOENT)
+		return false;
+#if defined(TEST) || !defined(VARIANT_DYLD)
+	if (icase_enabled)
+	{
+		bool found = false;
+		char name[ICASE_NAME_MAX];
+		uint16_t name_len;
+		int scanned_len;
+
+		out[len] = '\0';
+		const char* parent = len > 0 ? out : "/";
+		if (vch_lstat(parent, &st) != 0)
+			return false;
+		if (!icase_cache_lookup(&st, out + len + 1, &found, name, &name_len))
+			found = icase_scan_dir(parent, &st, 0, out + len + 1, comp_len, name, sizeof(name), &scanned_len);
+		if (found)
+			return false;
+		out[len] = '/';
+	}
+#endif
+
+	int n = len;
+	const char* next;
+	for (const char* p = comp; next_component(p, &next); p = *next ? next + 1 : next)
+	{
+		const int l = next - p;
+		if (l == 0 || (l == 1 && p[0] == '.'))
+			continue;
+		out[n++] = '/';
+		memcpy(out + n, p, l);
+		n += l;
+	}
+	out[n] = '\0';
+	ctxt->current_path_len = n;
+	ctxt->unknown_component = true;
+	return true;
 }
 
 
@@ -1086,6 +1174,11 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	int rv;
 	// the fast path cannot tell which symlinks or ".." the kernel went through
 	bool fast = allow_fast && !ctxt.strict && vchroot_fast(&ctxt, input_path, &rv);
+	if (!fast && allow_fast && !ctxt.strict && rv == -LINUX_ENOENT && *input_path == '/')
+	{
+		fast = vchroot_fast_missing(&ctxt, input_path);
+		rv = 0;
+	}
 	if (used_fast)
 		*used_fast = fast;
 	if (!fast)

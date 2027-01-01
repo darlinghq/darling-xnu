@@ -201,6 +201,9 @@ static const char* const abs_paths[] = {
 	"/A/B/LIBSYSTEM.DYLIB", "/casedir/inner.txt", "/CASEDIR/INNER.TXT", "/CaseDir/Inner.TXT", "/CaseDir/inner.txt/x",
 	"/.nofollow/usr/lib", "/.nofollow/chain1", "/.nofollow/lib/libSystem.dylib", "/.nofollow/nope", "/.nofollow/",
 	"/dev", "/dev/", "/dev/null", "/dev/NULL", "/dev/stdin", "/dev/fd/0", "/dev/nonexistent", "/dev/pts", "/dev/shm/x",
+	"/usr/lib/nope//x/./y/", "/usr/lib/nope/.", "/usr/lib/n/o/p/e", "/usr/lib/n/o/p/e/n/o/p/e", "/usr/lib/absself/nope/x", "/nope", "/nope/",
+	"/Nope/X", "/usr/lib/Mixed/nope/mixed.txt", "/usr/lib/mixed/nope", "/usr/lib/nope/proc", "/nope/proc/self", "/lib/dangling/x",
+	"/dangling/x/y", "/dangrel/x/y", "/usr/lib/sub/nope/er/file", "/f/absproc/nope/x", "/f/relexit/nope/x", "/toexit/nope/x",
 	"/usr/lib/\xc3\xa9", "/usr/lib/e\xcc\x81", "", "x", ".", "..", "./usr", "../..",
 };
 
@@ -208,7 +211,7 @@ static const char* const abs_paths[] = {
 static const char* const outside_rel[] = {
 	"", "/", "/a", "/A", "/a/", "/abslink", "/rellink", "/dotdot", "/toprefix", "/toprefix/libSystem.dylib", "/todir",
 	"/todir/x", "/dir/x", "/dir/X", "/dir/../a", "/dir/..", "/nope", "/nope/x", "/hostroot", "/hostroot/etc",
-	"/a/x", "/dir/./x", "/dir//x",
+	"/a/x", "/dir/nope/x/y", "/Dir/nope", "/todir/nope", "/toprefix/nope/x", "/dir/./x", "/dir//x",
 };
 
 // relative paths, resolved from a directory inside the prefix and from one outside it
@@ -411,7 +414,7 @@ static void expect_engaged_minimum(void)
 {
 	// the common cases must really use the fast path, or the comparison proves nothing
 	static const char* const must[] = { "/usr/lib/libSystem.dylib", "/etc/hosts", "/lib/libSystem.dylib",
-		"/usr/lib/sub/deep/er/file", "/a/b/libSystem.dylib" };
+		"/usr/lib/sub/deep/er/file", "/a/b/libSystem.dylib", "/usr/lib/nope", "/nope", "/lib/nope/x", "/usr/lib/sub/deep/er/nope/x/y" };
 	for (unsigned i = 0; i < sizeof(must) / sizeof(must[0]); i++)
 	{
 		struct vchroot_expand_args a;

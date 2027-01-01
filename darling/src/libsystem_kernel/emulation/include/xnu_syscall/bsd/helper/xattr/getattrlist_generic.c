@@ -3,6 +3,8 @@
 #include <sys/errno.h>
 #include <sys/stat.h>
 
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/dirent/getdirentries.h>
@@ -41,6 +43,8 @@
 #define ATTR_VOL_SPACEAVAIL 0x00000010
 #define ATTR_VOL_MINALLOCATION 0x00000020
 #define ATTR_VOL_IOBLOCKSIZE 0x00000080
+#define ATTR_VOL_FILECOUNT 0x00000200
+#define ATTR_VOL_DIRCOUNT 0x00000400
 #define ATTR_VOL_MOUNTPOINT 0x00001000
 #define ATTR_VOL_NAME 0x00002000
 #define ATTR_VOL_MOUNTFLAGS 0x00004000
@@ -64,7 +68,9 @@
 	ATTR_VOL_MINALLOCATION | ATTR_VOL_IOBLOCKSIZE | ATTR_VOL_MOUNTPOINT | ATTR_VOL_MOUNTFLAGS | \
 	ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_MOUNTEXTFLAGS | ATTR_VOL_FSTYPENAME | ATTR_VOL_FSSUBTYPE | ATTR_VOL_OWNER | \
 	ATTR_VOL_SPACEUSED)
-#define VOLUME_SUPPORTED (VOLUME_STATFS_ATTRS | ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID | ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO)
+// answered only for a volume that records them (guest_mount_volume_info), so not claimed by ATTR_VOL_ATTRIBUTES
+#define VOLUME_COUNT_ATTRS (ATTR_VOL_FILECOUNT | ATTR_VOL_DIRCOUNT)
+#define VOLUME_SUPPORTED (VOLUME_STATFS_ATTRS | ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID | ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO | VOLUME_COUNT_ATTRS)
 // the volume attributes that are strings (an attrreference_t in the fixed part, the text in the variable part)
 #define VOLUME_STRING_ATTRS (ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_FSTYPENAME)
 #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
@@ -191,7 +197,7 @@ struct attr_width {
 static void attribute_pack_support(uint32_t* attributes)
 {
 	attributes[0] = COMMON_SUPPORTED | ATTR_CMN_RETURNED_ATTRS;
-	attributes[1] = VOLUME_SUPPORTED;
+	attributes[1] = VOLUME_SUPPORTED & ~VOLUME_COUNT_ATTRS;
 	attributes[2] = DIR_SUPPORTED_ALL;
 	attributes[3] = FILE_SUPPORTED_ALL;
 	attributes[4] = EXTENDED_SUPPORTED;
@@ -435,6 +441,8 @@ struct volume_attrs {
 	__SIZE_TYPE__ nameLength;
 	const struct bsd_statfs64* fs;  // the attributes taken from statfs (VOLUME_STATFS_ATTRS, and the capabilities of the file system)
 	uint64_t device;                // for ATTR_VOL_UUID
+	uint32_t fileCount;             // ATTR_VOL_FILECOUNT and ATTR_VOL_DIRCOUNT
+	uint32_t folderCount;
 };
 
 static __SIZE_TYPE__ volume_string_size(__SIZE_TYPE__ length)
@@ -495,6 +503,12 @@ static char* volume_pack(uint32_t packed, const struct volume_attrs* volume, cha
 				break;
 			case ATTR_VOL_SPACEUSED:
 				pack_uint64(next, (uint64_t)(volume->fs->f_blocks - volume->fs->f_bfree) * volume->fs->f_bsize);
+				break;
+			case ATTR_VOL_FILECOUNT:
+				*((uint32_t*)next) = volume->fileCount;
+				break;
+			case ATTR_VOL_DIRCOUNT:
+				*((uint32_t*)next) = volume->folderCount;
 				break;
 			case ATTR_VOL_MOUNTPOINT:
 				volume_pack_string(next, variable, volume->fs->f_mntonname);
@@ -724,6 +738,12 @@ int bulk)
 
 	struct vchroot_expand_args vc;
 	rv = attribute_vchroot_expand(fd, path, options, &vc);
+	if (rv == -ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(fd), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (rv < 0)
 		return rv;
 
@@ -734,6 +754,12 @@ int bulk)
 	rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 		(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
 #endif
+	if (rv == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_refused(atfd(fd), path);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 #else
@@ -949,7 +975,9 @@ int bulk)
 
 	// The volume attributes describe the volume that holds the object (the caller passes the volume root, but any
 	// object names its volume). Its mount is found by the host path of the object, as statfs does.
-	if (alist->volattr & (ATTR_VOL_NAME | VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES)) {
+	uint32_t unavailableVolume = VOLUME_COUNT_ATTRS;
+	if (alist->volattr && ((alist->volattr & (ATTR_VOL_NAME | VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES | VOLUME_COUNT_ATTRS))
+			|| (alist->commonattr & 0x00000200))) {
 		char hostPath[4096];
 #if HAS_PATH
 		int pathfd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path,
@@ -968,9 +996,25 @@ int bulk)
 			volume.nameLength = strlen(volumeName) + 1;
 		if (rv >= 0 && (alist->volattr & (VOLUME_STATFS_ATTRS | ATTR_VOL_CAPABILITIES)))
 			rv = guest_mount_statfs(hostPath, &volumeFs);
+		struct guest_volume_info info;
+		int isVolumeRoot = 0;
+		if (rv >= 0 && guest_mount_volume_info(hostPath, &info, &isVolumeRoot)) {
+			unavailableVolume = 0;
+			volume.fileCount = info.file_count;
+			volume.folderCount = info.folder_count;
+			// Linux has no creation time for a FUSE file system: that of its root is the volume's
+			if ((alist->commonattr & 0x00000200) && !(availableCommon & 0x00000200U) && isVolumeRoot) {
+				birthStat.seconds = info.create_time;
+				birthStat.nanoseconds = 0;
+				availableCommon |= 0x00000200U;
+			}
+		}
 		if (rv < 0)
 			return rv;
 	}
+
+	if (!returnSupportedAttributes && (alist->volattr & unavailableVolume))
+		return -ENOTSUP;
 
 	int reserveAllRequested = packInvalidAttributes || !returnSupportedAttributes;
 	packedCommon = reserveAllRequested ? alist->commonattr :
@@ -985,7 +1029,7 @@ int bulk)
 		packedDir = 0;
 	packedExtended = alist->volattr ? 0 :
 		(reserveAllRequested ? alist->forkattr : (alist->forkattr & availableExtended));
-	packedVolume = reserveAllRequested ? alist->volattr : (alist->volattr & VOLUME_SUPPORTED);
+	packedVolume = reserveAllRequested ? alist->volattr : (alist->volattr & VOLUME_SUPPORTED & ~unavailableVolume);
 	volume.device = fileStat.st_dev;
 
 	// The fixed-size part has room for every requested attribute of the
@@ -1029,7 +1073,7 @@ int bulk)
 		returned = (uint32_t*)next;
 		returned[0] = (alist->commonattr & availableCommon) | ATTR_CMN_RETURNED_ATTRS;
 		// ATTR_VOL_INFO only says that volume attributes are asked for: macOS 26.7.3 does not return it
-		returned[1] = alist->volattr & VOLUME_SUPPORTED & ~ATTR_VOL_INFO;
+		returned[1] = alist->volattr & VOLUME_SUPPORTED & ~ATTR_VOL_INFO & ~unavailableVolume;
 		returned[2] = packedDir & availableDir;
 		returned[3] = packedFile & FILE_SUPPORTED_ALL;
 		returned[4] = alist->volattr ? 0 : (alist->forkattr & availableExtended);

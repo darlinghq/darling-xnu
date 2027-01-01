@@ -41,11 +41,16 @@ void sigexc_set_disposition(int linux_signum, bool has_handler, int bsd_flags);
 // signal filters); returns 0 or a negative BSD errno.
 int sigexc_kqueue_watch(int linux_signum, int fd);
 void sigexc_kqueue_unwatch(int linux_signum, int fd);
+bool sigexc_kqueue_watched(int linux_signum);
 // Counts pending signals, which the watcher with eventfd own_fd (or -1) read
 // from a signalfd, on the eventfds of the other watchers.
 void sigexc_kqueue_taken(int linux_signum, int own_fd, int count);
 // The child of fork() has none of its parent's watchers: forgets them.
 void sigexc_kqueue_postfork_child(void);
+
+// Counts a delivery of the signal, for a signal that does not go through sigexc_handler. The caller has
+// blocked the signals that can run a handler (ksyn_block_signals()).
+void sigexc_kqueue_notify(int linux_signum);
 
 // How many guest signal handlers the calling thread has run so far. A blocking Linux syscall that
 // returns EINTR was interrupted by a signal the guest sees only if this changed over the call; other
@@ -72,7 +77,12 @@ int sigexc_interrupt_enter(bool transparent);
 // application handlers calls it first.
 void sigexc_unpark_abandoned_altstack(struct linux_ucontext* ctxt);
 
-// Runs the application's handler of a signal (handler_linux_to_bsd()) with the signal mask given, for
+// Around a system call that waits with a signal mask of its own: the mask, and NULL afterwards. A handler that
+// ends the wait runs with that mask, which Linux does not report.
+void sigexc_set_wait_mask(const linux_sigset_t* mask);
+
+// Runs the application's handler of a signal (handler_linux_to_bsd()) with the signals of the mask given
+// blocked in addition to those that were blocked when the signal came, for
 // sigexc_handler and for the handler sigaction() installs for SIGCHLD, SIGTTOU and SIGTTIN. Where the
 // kernel ran the caller on an alternate stack the application's handler is not to run on (Darling's
 // own, or any for a handler without SA_ONSTACK), it runs on the interrupted stack, below its red zone.

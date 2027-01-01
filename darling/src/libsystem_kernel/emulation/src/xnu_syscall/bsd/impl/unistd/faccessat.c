@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/faccessat.h>
 
 #include <sys/errno.h>
@@ -34,7 +35,15 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 
 	ret = vchroot_expand(&vc);
 	if (ret < 0)
+	{
+		if (ret == -LINUX_ENOTDIR)
+		{
+			long fork = rsrc_fork_access(atfd(fd), filename, amode);
+			if (fork != RSRC_NOT_FORK)
+				return fork;
+		}
 		return errno_vchroot_to_bsd(ret);
+	}
 	vchroot_rebase_beneath(&vc);
 
 	if (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
@@ -60,6 +69,12 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 			ret = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, amode);
 	}
 
+	if (ret == -LINUX_ENOTDIR)
+	{
+		long fork = rsrc_fork_access(atfd(fd), filename, amode);
+		if (fork != RSRC_NOT_FORK)
+			return fork;
+	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

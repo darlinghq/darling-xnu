@@ -215,6 +215,11 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ct
 	if (lc != NULL)
 	{
 		mcontext_bsd_to_linux(bc.uc_mcontext, &lc->uc_mcontext);
+
+		// the mask the thread goes on with, without the signals Darwin does not have
+		linux_sigset_t uc_sigmask;
+		sigset_bsd_to_linux(&bc.uc_sigmask, &uc_sigmask);
+		lc->uc_sigmask = (lc->uc_sigmask & ~0x7fffffffull) | uc_sigmask;
 	}
 	
 	// __simple_printf("Signal handled\n");
