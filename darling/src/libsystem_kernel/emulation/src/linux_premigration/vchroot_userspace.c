@@ -1592,6 +1592,9 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	}
 	else
 	{
+		// the host's root is /Volumes/SystemRoot, without a slash at its end
+		if (rv == 1)
+			link[--rv] = '\0';
 		if (args->maxlen < sizeof(EXIT_PATH) + rv)
 			return -LINUX_ENAMETOOLONG;
 
@@ -1666,6 +1669,9 @@ int vchroot_unexpand(struct vchroot_unexpand_args* args)
 		;
 	else
 	{
+		// as in vchroot_fdpath
+		if (strcmp(args->path, "/") == 0)
+			args->path[0] = '\0';
 		int bytes = strlen(args->path) + 1;
 		memmove(args->path + sizeof(EXIT_PATH) - 1, args->path, bytes);
 		memcpy(args->path, EXIT_PATH, sizeof(EXIT_PATH) - 1);
