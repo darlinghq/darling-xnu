@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/common/dc_image_snapshot.h>
 
@@ -425,6 +426,11 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 			break;
 		case F_GETPATH:
 		{
+			long fork_result;
+
+			if (rsrc_fork_count && rsrc_fork_getpath(fd, arg, MAXPATHLEN, &fork_result))
+				return fork_result < 0 ? errno_linux_to_bsd(fork_result) : 0;
+
 			ret = fdpath(fd, arg, MAXPATHLEN);
 			if (ret < 0)
 				return errno_linux_to_bsd(ret);
@@ -455,6 +461,9 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 		case F_RDADVISE:
 		case F_RDAHEAD:
 		case F_FULLFSYNC:
+			if (rsrc_fork_count && rsrc_fork_is(fd))
+				return rsrc_fork_sync(fd);
+			// fall through
 		case F_BARRIERFSYNC:
 		case F_LOG2PHYS:
 		case F_LOG2PHYS_EXT:
@@ -542,6 +551,8 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 				nosigpipe_dup(fd, ret);
 				route_socket_dup(fd, ret);
 				fd_confined_dup(fd, ret);
+				if (rsrc_fork_count)
+					rsrc_fork_dup(fd, ret);
 			}
 			break;
 	}

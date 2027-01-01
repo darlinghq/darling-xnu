@@ -8,7 +8,13 @@
 
 #include <darlingserver/rpc.h>
 
+int __identity_assumed = 0;
+
 long sys_settid(int uid, int gid)
 {
-	return __setuidgid(uid, gid);
+	long ret = __setuidgid(uid, gid);
+	// KAUTH_UID_NONE gives the identity up
+	if (ret >= 0)
+		__identity_assumed = uid != -101;
+	return ret;
 }

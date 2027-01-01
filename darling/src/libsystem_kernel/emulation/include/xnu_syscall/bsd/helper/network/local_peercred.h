@@ -5,7 +5,8 @@
 // local_peercred_get() returns this for a socket that isn't local (AF_UNIX)
 #define LOCAL_PEERCRED_NOT_LOCAL 1
 
-// getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED): 0 or a negative BSD errno.
-long local_peercred_get(int fd, void* optval, int* optlen);
+// getsockopt(fd, SOL_LOCAL, optname) for LOCAL_PEERCRED, LOCAL_PEERPID, LOCAL_PEEREPID and LOCAL_PEERTOKEN: 0 or a
+// negative BSD errno.
+long local_peercred_get(int fd, int optname, void* optval, int* optlen);
 
 #endif

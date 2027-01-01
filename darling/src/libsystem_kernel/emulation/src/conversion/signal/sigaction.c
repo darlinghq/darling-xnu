@@ -215,6 +215,11 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ct
 	if (lc != NULL)
 	{
 		mcontext_bsd_to_linux(bc.uc_mcontext, &lc->uc_mcontext);
+
+		// the mask the thread goes on with, without the signals Darwin does not have
+		linux_sigset_t uc_sigmask;
+		sigset_bsd_to_linux(&bc.uc_sigmask, &uc_sigmask);
+		lc->uc_sigmask = (lc->uc_sigmask & ~0x7fffffffull) | uc_sigmask;
 	}
 	
 	// __simple_printf("Signal handled\n");
@@ -239,6 +244,10 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
 	memcpy(&bm->es, &lc->uc_mcontext.es, sizeof(bm->es));
 	memcpy(&bm->ss, &lc->uc_mcontext.gregs, sizeof(bm->ss));
 	memcpy(&bm->fs, &lc->uc_mcontext.fs, sizeof(bm->fs));
+	memcpy(&bm->vs, &lc->uc_mcontext.vs, sizeof(bm->vs));
+	// As XNU: the size of the context tells the handler whether the interrupted code has used AltiVec
+	if (!(lc->uc_flags & LINUX_PPC_UC_VECTORS))
+		bc->uc_mcsize -= sizeof(bm->vs);
 #elif defined(__aarch64__) || defined(__arm64__)
 	bm->es.faultvaddr = lc->uc_mcontext.gregs.fault_address;
 	bm->es.err = 0;
@@ -330,6 +339,7 @@ static void mcontext_bsd_to_linux(const struct bsd_mcontext* bm, struct linux_mc
 #if defined(__ppc__)
 	memcpy(&lm->gregs, &bm->ss, sizeof(lm->gregs));
 	memcpy(&lm->fs, &bm->fs, sizeof(lm->fs));
+	memcpy(&lm->vs, &bm->vs, sizeof(lm->vs));
 #elif defined(__aarch64__) || defined(__arm64__)
 	for (int i = 0; i < 29; i++)
 		lm->gregs.regs[i] = bm->ss.x[i];

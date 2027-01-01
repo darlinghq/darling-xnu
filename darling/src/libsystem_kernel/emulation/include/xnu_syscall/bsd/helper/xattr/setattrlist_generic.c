@@ -5,6 +5,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/conversion/time/utimes.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
@@ -57,6 +58,7 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 
 #define LINUX_UTIME_OMIT	((1l << 30) - 2l)
 
+// the values in the caller's buffer, in its own layout
 struct timespec
 {
 	long tv_sec;
@@ -229,9 +231,9 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
     if (alist->commonattr & ATTR_CMN_MODTIME)
 	{
 		struct timespec* ts = (struct timespec*) next;
-		struct timespec times[2] = {
-			{ LINUX_UTIME_OMIT, LINUX_UTIME_OMIT },
-			*ts
+		struct linux_utimensat_timespec times[2] = {
+			{ 0, LINUX_UTIME_OMIT },
+			{ ts->tv_sec, ts->tv_nsec }
 		};
 #if HAS_PATH
 		rv = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, times, linux_at_flag);
@@ -250,9 +252,9 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	if (alist->commonattr & ATTR_CMN_ACCTIME)
 	{
 		struct timespec* ts = (struct timespec*) next;
-		struct timespec times[2] = {
-			*ts,
-			{ LINUX_UTIME_OMIT, LINUX_UTIME_OMIT }
+		struct linux_utimensat_timespec times[2] = {
+			{ ts->tv_sec, ts->tv_nsec },
+			{ 0, LINUX_UTIME_OMIT }
 		};
 #if HAS_PATH
 		rv = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, times, linux_at_flag);

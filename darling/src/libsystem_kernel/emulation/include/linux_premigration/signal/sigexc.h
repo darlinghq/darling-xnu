@@ -2,6 +2,7 @@
 #define _SIGEXC_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "rtsig.h"
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
@@ -18,6 +19,9 @@ void sigexc_setup(void);
 
 // for PT_SIGEXC to handle this operation synchronously
 void darling_sigexc_self(void);
+// si_code of the SIGCONT with which PT_CONTINUE resumes a process (one that Linux accepts from another process)
+#define SIGEXC_SI_RESUME (-100)
+
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt);
 
 // Whether sigexc_handler is the Linux handler of this signal once the application has called
@@ -37,12 +41,29 @@ void sigexc_set_disposition(int linux_signum, bool has_handler, int bsd_flags);
 // signal filters); returns 0 or a negative BSD errno.
 int sigexc_kqueue_watch(int linux_signum, int fd);
 void sigexc_kqueue_unwatch(int linux_signum, int fd);
+bool sigexc_kqueue_watched(int linux_signum);
+// Counts pending signals, which the watcher with eventfd own_fd (or -1) read
+// from a signalfd, on the eventfds of the other watchers.
+void sigexc_kqueue_taken(int linux_signum, int own_fd, int count);
+// The child of fork() has none of its parent's watchers: forgets them.
+void sigexc_kqueue_postfork_child(void);
+
+// Counts a delivery of the signal, for a signal that does not go through sigexc_handler. The caller has
+// blocked the signals that can run a handler (ksyn_block_signals()).
+void sigexc_kqueue_notify(int linux_signum);
 
 // How many guest signal handlers the calling thread has run so far. A blocking Linux syscall that
 // returns EINTR was interrupted by a signal the guest sees only if this changed over the call; other
 // interruptions (signals that are ignored or dropped, darlingserver's own) are not visible to the guest.
 // Only valid once libpthread has registered (bsdthread_registered()).
 unsigned long sigexc_handlers_run(void);
+
+// For a call that a signal can end with a part of the data: whether the signals the thread has taken since
+// sigexc_interruptions() returned the value given are only ones the guest does not see (and there were any).
+uintptr_t sigexc_interruptions(void);
+bool sigexc_only_unseen_since(uintptr_t interruptions);
+// Called by the Linux handler for such a signal.
+void sigexc_count_unseen(void);
 
 // Tells darlingserver that the calling thread has entered a signal handler (dserver_rpc_interrupt_enter()),
 // with every other signal that could run a handler blocked until the server has answered. `transparent` is
@@ -56,7 +77,12 @@ int sigexc_interrupt_enter(bool transparent);
 // application handlers calls it first.
 void sigexc_unpark_abandoned_altstack(struct linux_ucontext* ctxt);
 
-// Runs the application's handler of a signal (handler_linux_to_bsd()) with the signal mask given, for
+// Around a system call that waits with a signal mask of its own: the mask, and NULL afterwards. A handler that
+// ends the wait runs with that mask, which Linux does not report.
+void sigexc_set_wait_mask(const linux_sigset_t* mask);
+
+// Runs the application's handler of a signal (handler_linux_to_bsd()) with the signals of the mask given
+// blocked in addition to those that were blocked when the signal came, for
 // sigexc_handler and for the handler sigaction() installs for SIGCHLD, SIGTTOU and SIGTTIN. Where the
 // kernel ran the caller on an alternate stack the application's handler is not to run on (Darling's
 // own, or any for a handler without SA_ONSTACK), it runs on the interrupted stack, below its red zone.

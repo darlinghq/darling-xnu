@@ -49,6 +49,7 @@ enum {
 	_KERN_NUM_TASKTHREADS,
 	_KERN_WQ_MAX_THREADS,
 	_KERN_WQ_MAX_CONSTRAINED_THREADS,
+	_KERN_MEMORYSTATUS_VM_PRESSURE_LEVEL,
 
 	_KERN_SEMMNS = 1000,
 };
@@ -71,6 +72,7 @@ static sysctl_handler(handle_num_taskthreads);
 static sysctl_handler(handle_wq_max_threads);
 static sysctl_handler(handle_wq_max_constrained_threads);
 static sysctl_handler(handle_memorystatus_level);
+static sysctl_handler(handle_memorystatus_vm_pressure_level);
 static sysctl_handler(handle_max_task_pmem);
 static sysctl_handler(handle_maxfiles);
 static sysctl_handler(handle_maxfilesperproc);
@@ -101,6 +103,7 @@ const struct known_sysctl sysctls_kern_sysv[] = {
 
 const struct known_sysctl sysctls_kern[] = {
 	{ .oid = _KERN_MEMORYSTATUS_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_level", .handler = handle_memorystatus_level },
+	{ .oid = _KERN_MEMORYSTATUS_VM_PRESSURE_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_vm_pressure_level", .handler = handle_memorystatus_vm_pressure_level },
 	{ .oid = _KERN_MAX_TASK_PMEM, .type = CTLTYPE_INT, .exttype = "I", .name = "max_task_pmem", .handler = handle_max_task_pmem },
 	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
 	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
@@ -600,6 +603,24 @@ static sysctl_handler(handle_memorystatus_level) {
 	sysctl_handle_size(sizeof(int));
 	return _sysctl_memorystatus_level((int*)old);
 }
+
+// NOTE_MEMORYSTATUS_PRESSURE_NORMAL of sys/event.h, which only declares it for private clients.
+#define PRESSURE_NORMAL 1
+
+static sysctl_handler(handle_memorystatus_vm_pressure_level) {
+	if (_new != NULL || newlen != 0)
+		return -EPERM;
+	if (!oldlen)
+		return -EINVAL;
+	sysctl_handle_size(sizeof(int));
+	// GUESS: always normal. On macOS XNU derives the level from the share of
+	// memory held by its compressor (osfmk/vm/vm_pageout.c, VM_PRESSURE_NORMAL_TO_WARNING and the rest), not
+	// from kern.memorystatus_level, and Linux has no equivalent count to apply those thresholds to.
+	// A caller that waits for the warning or critical level (memory_pressure -l) never sees it.
+	*(int*)old = PRESSURE_NORMAL;
+	return 0;
+}
+
 // Darling has no XNU per-task physical footprint limit. XNU reports zero
 // when that limit is disabled.
 static sysctl_handler(handle_max_task_pmem)

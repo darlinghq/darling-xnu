@@ -2,6 +2,7 @@
 
 #include <sys/errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <limits.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/psynch/ulock_wait.h>
