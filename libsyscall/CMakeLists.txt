@@ -634,6 +634,7 @@ set(syscall_sources
 	bsdsyscalls/_pwritev.S
 	bsdsyscalls/_quotactl.S
 	bsdsyscalls/_readlinkat.S
+	bsdsyscalls/_freadlink.S
 	bsdsyscalls/_readlink.S
 	bsdsyscalls/___read_nocancel.S
 	bsdsyscalls/_read.S
