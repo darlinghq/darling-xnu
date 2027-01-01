@@ -1,4 +1,4 @@
-// Copyright (C) 2027 Lê Đình Quốc Hưng (@bobbyshop-vui)
+// Made by Lê Đình Quốc Hưng @bobbyshop-vui
 // freadlink() gives the target of a symbolic link that was opened with O_SYMLINK, as readlink() gives it for the path of
 // the link: without a NUL, cut to the size of the buffer, and EINVAL for anything that is not a link.
 // Run without arguments; prints PASS or FAIL.
