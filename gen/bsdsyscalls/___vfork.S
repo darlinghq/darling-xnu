@@ -125,6 +125,13 @@ L2:
  */
 
 LEAF(___vfork, 0)
+#if defined(DARLING_HOST_XNU)
+	// QUIRK: the vfork system call raises SIGSYS in a native process (not under Rosetta), so this is a fork, which
+	// vfork may behave as. Not documented. Evidence: black-box call of system call 66 on arm64 macOS 26.1 (tier 2);
+	// on Intel macOS 26.7.3 the smoke program with the vfork system call ended with SIGSYS in CI.
+	// Test: "(f) <arch>: stubs, errno, fork and vfork with the TSD in a key slot" in Darling's tests/host-xnu/run.sh.
+	jmp		___fork
+#else
 	movq		__current_pid@GOTPCREL(%rip), %rax
 	movl		(%rax), %eax
 0:
@@ -177,10 +184,11 @@ L2:
 	addl		$1, (%rdx)
 #ifdef DARLING
 	ret
-	UNWIND_EPILOGUE
 #else
 	jmp		*%rdi
 #endif
+#endif // DARLING_HOST_XNU
+	UNWIND_EPILOGUE
 
 #elif defined(__arm__)
 
@@ -252,6 +260,13 @@ Lparent:
 #elif defined(__arm64__)
 
 	MI_ENTRY_POINT(___vfork)
+#if defined(DARLING_HOST_XNU)
+	// QUIRK: the vfork system call raises SIGSYS in a native process (not under Rosetta), so this is a fork, which
+	// vfork may behave as. Not documented. Evidence: black-box call of system call 66 on arm64 macOS 26.1 (tier 2);
+	// on Intel macOS 26.7.3 the smoke program with the vfork system call ended with SIGSYS in CI.
+	// Test: "(f) <arch>: stubs, errno, fork and vfork with the TSD in a key slot" in Darling's tests/host-xnu/run.sh.
+	b	___fork
+#else
 	ARM64_STACK_PROLOG
 
 #ifdef DARLING
@@ -315,6 +330,7 @@ Lparent:
 	cbnz	w11, Lparent		// If exclusive store failed, retry
 	ARM64_STACK_EPILOG		// Done, return
 #endif // DARLING
+#endif // DARLING_HOST_XNU
 
 #elif defined(__ppc__)
 

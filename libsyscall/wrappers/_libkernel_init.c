@@ -33,7 +33,7 @@
 #include <mach/vm_page_size.h>
 #include "_libkernel_init.h"
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 extern int mach_init(const char** applep);
 extern void sigexc_setup(void);
 #else
@@ -76,7 +76,7 @@ __attribute__((visibility("hidden")))
 _libkernel_functions_t _libkernel_functions;
 
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 __attribute__((visibility("hidden")))
 _darling_libkernel_functions_t _darling_libkernel_functions;
 
@@ -114,7 +114,7 @@ __libkernel_init(_libkernel_functions_t fns,
 		_dlsym = fns->dlsym;
 	}
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	mach_init(apple);
 #ifdef __ppc__
 	_init_cpu_capabilities();
