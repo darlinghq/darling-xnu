@@ -24,6 +24,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/protection_class.h>
+#include <darling/emulation/common/xsym.h>
 
 #define ATTR_BIT_MAP_COUNT 5
 
@@ -762,6 +763,10 @@ int bulk)
 	}
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
+	// A symbolic link stored as an XSym file (FAT, exFAT) is a regular file to Linux: report it as a link, as lstat() does
+	// Turns the stat into a link's; Example (#bybylang): if nofollow { xsym_fixup(path, st) }
+	if (options & FSOPT_NOFOLLOW)
+		xsym_stat_fixup(vc.dfd, vc.path, &fileStat);
 #else
 	rv = attribute_fstat(fd, &fileStat);
 	if (rv < 0)
