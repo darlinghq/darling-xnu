@@ -1,4 +1,4 @@
-// Copyright (C) 2027 Lê Đình Quốc Hưng (@bobbyshop-vui)
+// Made by Lê Đình Quốc Hưng @bobbyshop-vui
 // readlink() and readlinkat() fail with EINVAL for anything that is not a symbolic link and leave the buffer alone, and
 // give the length of the target for a link, cut to the size of the buffer (readlink(2)). A program that resolves paths
 // calls readlink() on every component, so a regular file that looks like a link breaks it.
