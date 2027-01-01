@@ -2,6 +2,7 @@
 
 #include <sys/types.h>
 #include <sys/kauth.h>
+#include <string.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>

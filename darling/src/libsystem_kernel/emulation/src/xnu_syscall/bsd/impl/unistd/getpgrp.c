@@ -1,4 +1,5 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpgrp.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpgid.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
