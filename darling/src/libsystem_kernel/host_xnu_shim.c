@@ -92,8 +92,13 @@ OUT int __darling_vchroot_expand(const char *path, char *out)
 		len++;
 	if (path[len] != '\0')
 		return -ERR_ENAMETOOLONG;
-	if (out != path)
-		__builtin_memmove(out, path, len + 1);
+	if (out < path) {
+		for (size_t i = 0; i <= len; i++)
+			out[i] = path[i];
+	} else if (out > path) {
+		for (size_t i = len + 1; i > 0; i--)
+			out[i - 1] = path[i - 1];
+	}
 	return 0;
 }
 
