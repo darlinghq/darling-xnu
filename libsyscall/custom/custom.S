@@ -123,7 +123,7 @@ _i386_set_ldt:
 	ALIGN
 	.globl __thread_set_tsd_base
 __thread_set_tsd_base:
-#if defined(DARLING_HOST_XNU) && !defined(DARLING_GUEST_GS)
+#if defined(DARLING_HOST_XNU) && !defined(DARLING_GUEST_GS) // see os/tsd.h
 	// Store the guest base in the launcher's host pthread key slot; gs is never written.
 	// through the GOT, as the C readers of the offset: another image's definition may be the one in use
 	movq	___darling_tsd_slot_offset@GOTPCREL(%rip), %rax

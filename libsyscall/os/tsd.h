@@ -167,6 +167,9 @@ _os_cpu_number(void)
 }
 
 /* DARLING_GUEST_GS: the library of an x86_64 guest that an emulator runs. There gs is the guest's own, as on a Mac. */
+#if defined(DARLING_GUEST_GS) && !defined(__x86_64__)
+#error DARLING_GUEST_GS is only supported on x86_64
+#endif
 #if defined(DARLING_HOST_XNU) && !defined(DARLING_GUEST_GS)
 
 /* On a macOS host the thread register stays the host's: the guest's TSD base is in a host pthread key slot,
