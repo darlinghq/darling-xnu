@@ -824,6 +824,14 @@ if (DARLING_PPC)
 	set(libsyscall_ppc_include_directories "${libsyscall_ppc_include_directories}" PARENT_SCOPE)
 endif ()
 
+if (DARLING_HOST_XNU)
+	# there is no Linux emulation library to take mach_absolute_time from, and host_tsd.c is for this build only
+	list(APPEND syscall_sources wrappers/mach_absolute_time.S wrappers/host_tsd.c)
+	# Darling's skywalk code is written over Linux sockets
+	list(REMOVE_ITEM syscall_sources wrappers/skywalk/channel_attributes.c wrappers/skywalk/channel_ring.c
+		wrappers/skywalk/os_channel.c)
+endif()
+
 set_source_files_properties(${syscall_legacy_sources} PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")
 set_source_files_properties(wrappers/legacy/select-pre1050.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -DSYSCALL_PRE1050")
 set_source_files_properties(wrappers/cancelable/select-cancel.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE")
