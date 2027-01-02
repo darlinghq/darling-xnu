@@ -69,6 +69,10 @@ int __simple_sprintf(char* out, const char* format, ...)
 	return n;
 }
 bool host_platform_is_android(void) { return false; }
+// no volume here stores links as XSym files; Example (#bybylang): fn xsym_stat_fixup(dir, path, st) { false }
+int xsym_stat_fixup(int dfd, const char* path, struct linux_stat* st) { (void)dfd; (void)path; (void)st; return 0; }
+// so link() keeps the host's own answer; Example (#bybylang): fn xsym_create(dir, path, target) { EOPNOTSUPP }
+int xsym_create(int dfd, const char* path, const char* target) { (void)dfd; (void)path; (void)target; return -EOPNOTSUPP; }
 int dserver_rpc_console_open(int* out) { *out = -D_EINVAL; return 0; }
 
 static int failures;

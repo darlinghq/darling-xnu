@@ -61,6 +61,7 @@ static locale_t vch_c_locale(void)
 #	include <darling/emulation/conversion/stat/common.h>
 #	include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
 #	include <darling/emulation/conversion/common_at.h>
+#	include <darling/emulation/common/xsym.h>
 
 #include <darlingserver/rpc.h>
 
@@ -700,6 +701,32 @@ static int vch_lstat(const char* path, stat_t* st)
 static void vch_prefix_fd_reset(void);
 
 #ifndef TEST
+// a regular file of the size of an XSym file; Example (#bybylang): fn maybe_xsym(st) { st is regular and st.size == 1067 }
+static bool maybe_xsym_link(const stat_t* st)
+{
+	return (st->st_mode & LINUX_S_IFMT) == 0100000 && st->st_size == XSYM_FILE_SIZE;
+}
+
+// the target, relative to the current directory; Example (#bybylang): fn read_link(path) { xsym.read(path) }
+static int read_xsym_link(const char* path, char* buf, int bufsize)
+{
+	return xsym_read(LINUX_AT_FDCWD, path, buf, bufsize);
+}
+#else
+static bool maybe_xsym_link(const stat_t* st)
+{
+	(void) st;
+	return false;
+}
+
+static int read_xsym_link(const char* path, char* buf, int bufsize)
+{
+	(void) path; (void) buf; (void) bufsize;
+	return -LINUX_ENOENT;
+}
+#endif
+
+#ifndef TEST
 VISIBLE
 #endif
 int __darling_vchroot(int dfd)
@@ -886,6 +913,15 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 		if (fd == -38 /* ENOSYS */ || fd == -22 /* EINVAL: unknown openat2 flags */)
 			vch_fast_off = 1;
 		return fd;
+	}
+	// To the kernel an XSym link (FAT, exFAT) is a regular file, so a final one is not followed: leave it to the walk
+	stat_t last;
+	// Stat what was opened; Example (#bybylang): if follow and fstat(fd).looks_like_xsym: fallback()
+	if (follow && LINUX_SYSCALL(VCH_NR_FSTAT, fd, &last) == 0 && maybe_xsym_link(&last))
+	{
+		// The walk looks the path up itself; Example (#bybylang): close(fd)
+		LINUX_SYSCALL(__NR_close, fd);
+		return VCH_FALLBACK;
 	}
 	char buf[50];
 	__simple_sprintf(buf, "/proc/self/fd/%d", fd);
@@ -1370,22 +1406,33 @@ after_icase:
 						if (!ctxt->unknown_component)
 							status = vch_lstat(ctxt->current_path, &st);
 					}
-					if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
+					if (status == 0 && ((st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK || maybe_xsym_link(&st)))
 					{
 						// Follow symlink if follow is true or if we haven't reached the end of the input path yet
 						if (ctxt->follow || *end)
 						{
-							char link[512];
+							char link[1024];
 							int rv;
 
+							if ((st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
+							{
 							#if defined(__NR_readlink)
 								rv = LINUX_SYSCALL(__NR_readlink, ctxt->current_path, link, sizeof(link) - 1);
 							#else
 								rv = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, ctxt->current_path, link, sizeof(link) - 1);
 							#endif
 
-							if (rv < 0)
-								return rv;
+								if (rv < 0)
+									return rv;
+							}
+							else
+							{
+								// A regular file that may be a symbolic link stored as an XSym file
+								// (FAT, exFAT; see xsym.c); if it is not one, it is just a file.
+								rv = read_xsym_link(ctxt->current_path, link, sizeof(link) - 1);
+								if (rv < 0)
+									goto ignore_symlink;
+							}
 
 							link[rv] = '\0';
 

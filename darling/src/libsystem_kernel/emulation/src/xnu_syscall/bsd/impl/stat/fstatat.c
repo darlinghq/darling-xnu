@@ -14,6 +14,7 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/common/xsym.h>
 
 
 long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
@@ -69,6 +70,8 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	if (flag & BSD_AT_SYMLINK_NOFOLLOW)
+		xsym_stat_fixup(vc.dfd, vc.path, &lstat);
 	stat_linux_to_bsd(&lstat, stat);
 	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 #if defined(__aarch64__) || defined(__arm64__)
@@ -134,6 +137,8 @@ long sys_fstatat64(int fd, const char* path, darling_stat64_t* stat, int flag)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	if (flag & BSD_AT_SYMLINK_NOFOLLOW)
+		xsym_stat_fixup(vc.dfd, vc.path, &lstat);
 	stat_linux_to_bsd64(&lstat, stat);
 	darling_id_paths_note(lstat.st_dev, lstat.st_ino, vc.path);
 	struct darling_birthtime birth;
