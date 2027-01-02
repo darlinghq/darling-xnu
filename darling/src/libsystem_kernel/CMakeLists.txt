@@ -8,7 +8,10 @@ endif(COMMAND cmake_policy)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
-add_subdirectory(emulation)
+# the emulation of XNU over Linux: a macOS host has the real kernel
+if (NOT DARLING_HOST_XNU)
+	add_subdirectory(emulation)
+endif()
 
 # The SSE options are for the Intel slices only
 darling_archs(_sse_archs FAMILY x86)
@@ -48,6 +51,21 @@ set_source_files_properties(
 	PROPERTIES PPC_COMPILE_FLAGS "-U_DARWIN_C_SOURCE")
 
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libsystem_kernel.dylib")
+if (DARLING_HOST_XNU)
+	# Stubs for Darling-specific exports expected by frameworks when running on real XNU.
+	add_library(host_xnu_shim OBJECT host_xnu_shim.c)
+	# no sibling library exists in this build yet
+	add_circular(system_kernel FAT
+		OBJECTS
+			$<TARGET_OBJECTS:libsyscall_64>
+			$<TARGET_OBJECTS:libsyscall>
+			${libsyscall_pre1050_objects}
+			$<TARGET_OBJECTS:libsyscall_dynamic>
+			$<TARGET_OBJECTS:host_xnu_shim>
+		DEPENDENCIES
+			libsimple_darling
+	)
+else()
 add_circular(system_kernel FAT PPC PPC_STRICT
 	PPC_SIBLINGS system_c system_malloc system_pthread platform system_dyld compiler_rt
 	PPC_SOURCES
@@ -80,6 +98,7 @@ add_circular(system_kernel FAT PPC PPC_STRICT
 		system_malloc
 		system_pthread
 )
+endif()
 if (DARLING_PPC)
 	# the ppc slice compiles the MIG interfaces generated in libsyscall/
 	foreach (ppc_target system_kernel_ppc system_kernel_ppc_firstpass)
@@ -101,13 +120,22 @@ if (DARLING_PPC)
 endif ()
 #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
 make_fat(system_kernel)
+if (DARLING_HOST_XNU)
+	# the final dylib needs the sibling libraries: build only the firstpass one until they exist
+	set_target_properties(system_kernel PROPERTIES EXCLUDE_FROM_ALL TRUE)
+endif()
+
+set(_emulation_dyld_objects "")
+if (NOT DARLING_HOST_XNU)
+	set(_emulation_dyld_objects $<TARGET_OBJECTS:emulation_dyld>)
+endif()
 
 if (BUILD_TARGET_32BIT)
 	add_library(system_kernel_static32 STATIC
 		$<TARGET_OBJECTS:libsyscall_32>
 		$<TARGET_OBJECTS:libsyscall>
 		${libsyscall_pre1050_objects}
-		$<TARGET_OBJECTS:emulation_dyld>
+		${_emulation_dyld_objects}
 	)
 	target_link_libraries(system_kernel_static32 PRIVATE
 		libsimple_darling
@@ -119,7 +147,7 @@ if (BUILD_TARGET_64BIT)
 		$<TARGET_OBJECTS:libsyscall_64>
 		$<TARGET_OBJECTS:libsyscall>
 		${libsyscall_pre1050_objects}
-		$<TARGET_OBJECTS:emulation_dyld>
+		${_emulation_dyld_objects}
 	)
 	target_link_libraries(system_kernel_static64 PRIVATE
 		libsimple_darling

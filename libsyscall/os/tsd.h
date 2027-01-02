@@ -52,11 +52,11 @@
 #include <arm/arch.h>
 #endif
 
-#if defined(DARLING) && !defined(__ppc__)
+#if defined(DARLING) && !defined(__ppc__) && !defined(DARLING_HOST_XNU)
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #endif
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -79,7 +79,15 @@ _os_cpu_number(void)
 	/* 32-bit PowerPC user code has no way to read the CPU number, and a ppc image only ever runs
 	 * emulated, where there is one logical CPU as far as it is concerned. */
 	return 0;
-#elif defined(DARLING)
+#elif defined(DARLING_HOST_XNU) && defined(__arm64__)
+	// QUIRK: XNU keeps the CPU number in TPIDR_EL0. The low 3 bits of TPIDRRO_EL0, where the Darwin arm below looks
+	// for it, read as 0.
+	// Not documented. Evidence: black-box reads of both registers on macOS 26.1 (tier 2).
+	// Test: "(f) arm64: _os_cpu_number matches pthread_cpu_number_np" in Darling's tests/host-xnu/run.sh.
+	uint64_t n;
+	__asm__("mrs %0, TPIDR_EL0" : "=r" (n));
+	return (unsigned int)(n & 0xfff);
+#elif defined(DARLING) && !defined(DARLING_HOST_XNU)
 #if defined(__x86_64__)
 	// Linux stores (node << 12) | cpu in IA32_TSC_AUX, which RDTSCP returns
 	// without entering the kernel; the vDSO's getcpu() reads it the same way.
@@ -158,7 +166,46 @@ _os_cpu_number(void)
 #endif // !DARLING
 }
 
-#if defined(__i386__) || defined(__x86_64__)
+/* DARLING_GUEST_GS: the library of an x86_64 guest that an emulator runs. There gs is the guest's own, as on a Mac. */
+#if defined(DARLING_GUEST_GS) && !defined(__x86_64__)
+#error DARLING_GUEST_GS is only supported on x86_64
+#endif
+#if defined(DARLING_HOST_XNU) && !defined(DARLING_GUEST_GS)
+
+/* On a macOS host the thread register stays the host's: the guest's TSD base is in a host pthread key slot,
+ * __darling_tsd_slot_offset bytes from the host thread pointer (1UL << 55 while unset, so that the read faults;
+ * see wrappers/host_tsd.c). Nothing is checked: an access with an unset offset or an empty slot has to crash, not
+ * share a fallback between threads. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+__attribute__((visibility("default"))) extern unsigned long __darling_tsd_slot_offset;
+#ifdef __cplusplus
+}
+#endif
+
+__attribute__((always_inline))
+static __inline__ void**
+_os_tsd_get_base(void)
+{
+	unsigned long offset = __darling_tsd_slot_offset;
+#if defined(__arm64__)
+	uintptr_t host;
+	__asm__("mrs %0, TPIDRRO_EL0" : "=r" (host));
+	/* the low 3 bits are cleared, as the Darwin arm below does */
+	return *(void***)((host & ~(uintptr_t)0x7) + offset);
+#elif defined(__x86_64__)
+	void** base;
+	/* volatile: the slot changes under the compiler when a thread sets its base */
+	__asm__ __volatile__("movq %%gs:(%1), %0" : "=r" (base) : "r" (offset));
+	return base;
+#else
+#error the macOS host build has arm64 and x86_64 only
+#endif
+}
+#define _os_tsd_get_base()  _os_tsd_get_base()
+
+#elif defined(__i386__) || defined(__x86_64__)
 
 #if defined(__has_attribute)
 #if __has_attribute(address_space)

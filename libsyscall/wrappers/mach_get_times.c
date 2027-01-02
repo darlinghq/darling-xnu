@@ -64,7 +64,7 @@ mach_get_times(uint64_t* absolute_time, uint64_t* cont_time, struct timespec *tp
 			if (__gettimeofday_with_mach(&tv, NULL, &tbr) < 0) {
 				return KERN_FAILURE;
 			} else if (tbr == 0) {
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 				// In the past, Apple had a fallback solution if the tbr is still 0. However,
 				// they removed this in their recent code. In the long run, it might be a good
 				// idea to figure out why tbr returns 0 for notifyd.

@@ -123,10 +123,25 @@ _i386_set_ldt:
 	ALIGN
 	.globl __thread_set_tsd_base
 __thread_set_tsd_base:
+#if defined(DARLING_HOST_XNU) && !defined(DARLING_GUEST_GS) // see os/tsd.h
+	// Store the guest base in the launcher's host pthread key slot; gs is never written.
+	// through the GOT, as the C readers of the offset: another image's definition may be the one in use
+	movq	___darling_tsd_slot_offset@GOTPCREL(%rip), %rax
+	movq	(%rax), %rax
+	movabsq	$(1 << 55), %rcx	// unset, see host_tsd.c
+	cmpq	%rcx, %rax
+	je	9f
+	movq	%rdi, %gs:(%rax)
+	xorl	%eax, %eax
+	ret
+9:	movl	$-1, %eax
+	ret
+#else
 	movl	$0, %esi	// 0 as the second argument
 	movl    $ SYSCALL_CONSTRUCT_MDEP(3), %eax	// Machine-dependent syscall number 3
 	MACHDEP_SYSCALL_TRAP
 	ret
+#endif
 
 #elif defined(__arm__)
 
@@ -143,7 +158,23 @@ __thread_set_tsd_base:
 	.align 2
 	.globl __thread_set_tsd_base
 __thread_set_tsd_base:
-#ifdef DARLING
+#ifdef DARLING_HOST_XNU
+	// Store the guest base in the launcher's host pthread key slot; TPIDRRO_EL0 is only read.
+	// through the GOT, as the C readers of the offset: another image's definition may be the one in use
+	adrp	x2, ___darling_tsd_slot_offset@GOTPAGE
+	ldr	x2, [x2, ___darling_tsd_slot_offset@GOTPAGEOFF]
+	ldr	x2, [x2]
+	mov	x3, #(1 << 55)		// unset, see host_tsd.c
+	cmp	x2, x3
+	b.eq	9f
+	mrs	x1, TPIDRRO_EL0
+	and	x1, x1, #~0x7
+	str	x0, [x1, x2]
+	mov	x0, #0
+	ret
+9:	mov	x0, #-1
+	ret
+#elif defined(DARLING)
 	// x0 already has the tsd base from the C caller; pass 0 as the second
 	// arg ("unk") and route through Darling's machdep syscall dispatcher.
 	mov	x1, #0

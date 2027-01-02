@@ -62,7 +62,7 @@
 #include <stdbool.h>
 #include "externs.h"
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darlingserver/rpc.h>
 #endif
@@ -82,7 +82,7 @@ vm_size_t vm_page_size = 0;
 vm_size_t vm_page_mask = 0;
 int vm_page_shift = 0;
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 int mach_init(const char** applep);
 #else
 int mach_init(void);
@@ -92,7 +92,7 @@ int _mach_fork_child(void);
 int _mach_fork_parent(void);
 #endif
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 static void mach_init_doit(const char** applep);
 #else
 static void mach_init_doit(void);
@@ -113,7 +113,7 @@ host_page_size(__unused host_t host, vm_size_t *out_page_size)
  * called by libSystem_initializer() in dynamic executables
  */
 int
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 mach_init(const char** applep)
 #else
 mach_init(void)
@@ -121,7 +121,7 @@ mach_init(void)
 {
 	static bool mach_init_inited = false;
 	if (!mach_init_inited) {
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 		mach_init_doit(applep);
 #else
 		mach_init_doit();
@@ -135,7 +135,7 @@ mach_init(void)
 int
 _mach_fork_child(void)
 {
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	mach_init_doit(NULL);
 #else
 	mach_init_doit();
@@ -164,19 +164,19 @@ int _mach_fork_parent(void) {
 #define COMM_PAGE_KERNEL_PAGE_SHIFT_MIN_VERSION 3
 #endif
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 extern void mach_driver_init(const char** applep);
 extern void mach_driver_init_pthread(void);
 #endif
 
 void
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 mach_init_doit(const char** applep)
 #else
 mach_init_doit(void)
 #endif
 {
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	mach_driver_init(applep);
 #endif
 
