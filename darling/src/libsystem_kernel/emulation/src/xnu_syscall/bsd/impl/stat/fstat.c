@@ -8,6 +8,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/posix_shm_object.h>
 
 // An open /dev/bpfN is a packet socket underneath; report the character
 // device it stands for.
@@ -40,6 +41,11 @@ long sys_fstat(int fd, struct stat* stat)
 	bpf_fstat_fixup(fd, &lstat);
 	if (rsrc_fork_count)
 		rsrc_fork_fstat(fd, &lstat);
+	if (posix_shm_is_object(&lstat)) {
+		posix_shm_stat_fixup(&lstat);
+		stat_linux_to_bsd(&lstat, stat);
+		return 0;
+	}
 	stat_linux_to_bsd(&lstat, stat);
 #if defined(__aarch64__) || defined(__arm64__)
 	struct darling_birthtime birth;
@@ -69,6 +75,11 @@ long sys_fstat64(int fd, darling_stat64_t* stat)
 	bpf_fstat_fixup(fd, &lstat);
 	if (rsrc_fork_count)
 		rsrc_fork_fstat(fd, &lstat);
+	if (posix_shm_is_object(&lstat)) {
+		posix_shm_stat_fixup(&lstat);
+		stat_linux_to_bsd64(&lstat, stat);
+		return 0;
+	}
 	stat_linux_to_bsd64(&lstat, stat);
 	struct darling_birthtime birth;
 	darling_birthtime_at(fd, "", 0x1000 /* AT_EMPTY_PATH */, &birth);

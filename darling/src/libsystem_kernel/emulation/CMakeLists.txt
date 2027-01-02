@@ -151,6 +151,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/helper/misc/fd_confined.c
 	src/xnu_syscall/bsd/helper/xattr/rsrc_fork.c
 	src/xnu_syscall/bsd/helper/misc/posix_ipc_name.c
+	src/xnu_syscall/bsd/helper/misc/posix_shm_object.c
 	src/xnu_syscall/bsd/helper/misc/host_platform.c
 	src/xnu_syscall/bsd/helper/misc/platform_identity.c
 	src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
