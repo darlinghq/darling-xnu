@@ -49,7 +49,8 @@ long sys_unlinkat(int fd, const char* path, int flag)
 		return darling_refuse_dot_name(vc.dfd, vc.path);
 
 	// the AppleDouble file with the extended attributes of the file goes with it
-	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path);
+	APPLEDOUBLE_LOCKS(locks);
+	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path, &locks);
 
 	ret = LINUX_SYSCALL(__NR_unlinkat, vc.dfd, vc.path, linux_flags);
 	if (ret == -LINUX_ENOTDIR)

@@ -109,6 +109,9 @@ static int xs_is_missing(long linux_ret)
 /*
  * The host path for the sidecar. Return 0 on success, 1 for no path, or a negative BSD error.
  */
+// The buffer xs_location() needs: only a descriptor's name has to be asked for. The stack can be small.
+#define XS_LOCATION_SIZE(t) ((t)->fd < 0 ? 1 : XS_PATH_MAX)
+
 static int xs_location(const struct xattr_target* t, int* dfd, const char** path, char* buf)
 {
 	char link[48];
@@ -257,7 +260,7 @@ static long xs_get_rsrc_slice(const struct xattr_target* t, const char* lname, c
 	}
 	if (xs_is_missing(len))
 	{
-		char buf[XS_PATH_MAX];
+		char buf[XS_LOCATION_SIZE(t)];
 		const char* path;
 		int dfd;
 
@@ -269,11 +272,21 @@ static long xs_get_rsrc_slice(const struct xattr_target* t, const char* lname, c
 	return xs_native_error(len);
 }
 
-long xattr_store_get(const struct xattr_target* t, const char* name, void* value, unsigned long size,
+// The sidecar of a descriptor is found by the name the file has at that moment. Whether to ask again after `result`:
+// the file may have been renamed meanwhile. ENOENT says so, whether the file is marked already or not; ENOATTR may
+// for a marked file, the only kind with a sidecar to miss.
+static int xs_moved(const struct xattr_target* t, long result, int* tries)
+{
+	if (t->fd < 0 || (result != -ENOENT && result != -ENOATTR) || (*tries)++ >= (result == -ENOENT ? 100 : 4))
+		return 0;
+	return result == -ENOENT || LINUX_SYSCALL(__NR_fgetxattr, t->fd, APPLEDOUBLE_MARK, NULL, 0) >= 0;
+}
+
+static long xs_store_get(const struct xattr_target* t, const char* name, void* value, unsigned long size,
 		unsigned int pos, int options)
 {
 	char lname[XATTR_LINUX_NAME_BUFSIZE];
-	char buf[XS_PATH_MAX];
+	char buf[XS_LOCATION_SIZE(t)];
 	const char* path;
 	int dfd, rsrc = xs_is_rsrc(name);
 	long r;
@@ -322,12 +335,24 @@ long xattr_store_get(const struct xattr_target* t, const char* name, void* value
 	return appledouble_get(dfd, path, name, value, size, 0);
 }
 
+long xattr_store_get(const struct xattr_target* t, const char* name, void* value, unsigned long size,
+		unsigned int pos, int options)
+{
+	int tries = 0;
+	long r;
+
+	do
+		r = xs_store_get(t, name, value, size, pos, options);
+	while (xs_moved(t, r, &tries));
+	return r;
+}
+
 // Sets an attribute in whichever store takes it (not the position rules of the resource fork).
 static long xs_set_plain(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
 		int options)
 {
 	char lname[XATTR_LINUX_NAME_BUFSIZE];
-	char buf[XS_PATH_MAX];
+	char buf[XS_LOCATION_SIZE(t)];
 	const char* path = NULL;
 	int dfd = 0, have_loc, sopts = options;
 	int flags = xattr_options_to_linux_flags(options);
@@ -584,7 +609,7 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 	if (existing != 0)
 	{
 		char lname[XATTR_LINUX_NAME_BUFSIZE];
-		char buf[XS_PATH_MAX];
+		char buf[XS_LOCATION_SIZE(t)];
 		const char* path;
 		int dfd;
 
@@ -629,7 +654,7 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 	return r;
 }
 
-long xattr_store_set(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
+static long xs_store_set(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
 		unsigned int pos, int options)
 {
 	if (xs_is_reserved(name))
@@ -651,10 +676,22 @@ long xattr_store_set(const struct xattr_target* t, const char* name, const void*
 	return xs_set_plain(t, name, value, size, options);
 }
 
+long xattr_store_set(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
+		unsigned int pos, int options)
+{
+	int tries = 0;
+	long r;
+
+	do
+		r = xs_store_set(t, name, value, size, pos, options);
+	while (xs_moved(t, r, &tries));
+	return r;
+}
+
 static long xs_remove(const struct xattr_target* t, const char* name)
 {
 	char lname[XATTR_LINUX_NAME_BUFSIZE];
-	char buf[XS_PATH_MAX];
+	char buf[XS_LOCATION_SIZE(t)];
 	const char* path;
 	int dfd;
 	long nr, sr = -ENOATTR;
@@ -679,7 +716,7 @@ static long xs_remove(const struct xattr_target* t, const char* name)
 	return xs_native_error(nr);
 }
 
-long xattr_store_remove(const struct xattr_target* t, const char* name, int options)
+static long xs_store_remove(const struct xattr_target* t, const char* name, int options)
 {
 	struct xs_update u;
 	long r;
@@ -696,9 +733,20 @@ long xattr_store_remove(const struct xattr_target* t, const char* name, int opti
 	return r;
 }
 
+long xattr_store_remove(const struct xattr_target* t, const char* name, int options)
+{
+	int tries = 0;
+	long r;
+
+	do
+		r = xs_store_remove(t, name, options);
+	while (xs_moved(t, r, &tries));
+	return r;
+}
+
 long xattr_store_list(const struct xattr_target* t, char* namebuf, unsigned long size, int options)
 {
-	char buf[XS_PATH_MAX];
+	char buf[XS_LOCATION_SIZE(t)];
 	const char* path;
 	int dfd, tries;
 	char* extra = NULL;
@@ -734,7 +782,7 @@ long xattr_store_list(const struct xattr_target* t, char* namebuf, unsigned long
 	else
 	{
 		struct linux_stat st;
-		char link[48], lpath[XS_PATH_MAX];
+		char link[48];
 		long n = LINUX_SYSCALL(XS_FSTAT, t->fd, &st);
 
 		if (n < 0)
@@ -742,6 +790,8 @@ long xattr_store_list(const struct xattr_target* t, char* namebuf, unsigned long
 		else if (S_ISLNK(st.st_mode))
 		{
 			// for a symbolic link the host list call takes the path
+			char lpath[XS_PATH_MAX];
+
 			__simple_sprintf(link, "/proc/self/fd/%d", t->fd);
 #if defined(__NR_readlink)
 			n = LINUX_SYSCALL(__NR_readlink, link, lpath, sizeof(lpath) - 1);

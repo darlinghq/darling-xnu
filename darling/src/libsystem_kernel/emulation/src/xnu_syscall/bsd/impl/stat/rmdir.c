@@ -35,7 +35,8 @@ long sys_rmdir(const char* path)
 		return darling_refuse_dot_name(vc.dfd, vc.path);
 
 	// the AppleDouble file with the extended attributes of the directory goes with it
-	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path);
+	APPLEDOUBLE_LOCKS(locks);
+	int sidecar = appledouble_unlink_begin(vc.dfd, vc.path, &locks);
 
 	ret = LINUX_SYSCALL(__NR_unlinkat, vc.dfd, vc.path, LINUX_AT_REMOVEDIR);
 	if (ret == -LINUX_ENOTEMPTY && appledouble_remove_orphans(vc.dfd, vc.path))

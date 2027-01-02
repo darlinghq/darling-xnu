@@ -132,10 +132,15 @@ static const char kOverflowTag[16] = "Darling overflow";
 #define AD_MAX_ENTRIES_END  65536u
 #define AD_MAX_VALUE        0x7fffffffu
 #define AD_PATH_MAX         4128
+// Path buffers are sized by the path they are made from, not by the longest one: the stack of a thread or of a signal
+// handler can be small. The 48 bytes are what the names made from a path add to it.
+#define AD_ROOM(path)       (ad_strlen(path) + 48)
 
 #define AD_ATTR_ENTRY_LEN(namelen) ((11u + (namelen) + 3u) & ~3u)
 
+#define LOCK_SH 1
 #define LOCK_EX 2
+#define LOCK_NB 4
 
 #ifdef __NR_newfstatat
 #	define AD_STATAT __NR_newfstatat
@@ -418,9 +423,94 @@ static const char* ad_host_path(int dfd, const char* path, char* buf)
 	return buf;
 }
 
-static int ad_marked(int dfd, const char* path)
+/*
+ * Writers of the sidecars of one directory take turns through a lock on it, and so do rename and unlink of a marked
+ * file, which move or remove a sidecar. The wait is bounded: an application may lock directories itself, and a signal
+ * handler may interrupt the holder in its own thread.
+ */
+static long ad_lock(int dfd, const char* dir, int how, int milliseconds)
 {
-	char buf[AD_PATH_MAX];
+	long fd = LINUX_SYSCALL(__NR_openat, dfd, dir, LINUX_O_RDONLY | LINUX_O_CLOEXEC | LINUX_O_DIRECTORY, 0);
+	int i;
+
+	if (fd < 0)
+		return -1;
+	for (i = 0; i < milliseconds; i++)
+	{
+		long r = LINUX_SYSCALL(__NR_flock, (int) fd, how | LOCK_NB);
+		long pause[2] = { 0, 1000000 }; // struct timespec: one millisecond
+
+		if (r != -LINUX_EAGAIN && r != -LINUX_EINTR)
+			break;
+		LINUX_SYSCALL(__NR_nanosleep, pause, NULL);
+	}
+	return fd;
+}
+
+// The directory of `path` into `dir`, which has room for the path and two bytes more
+static void ad_directory_of(const char* path, char* dir)
+{
+	unsigned long len = ad_strlen(path), n;
+
+	while (len > 1 && path[len - 1] == '/')
+		len--;
+	while (len > 0 && path[len - 1] != '/')
+		len--;
+	for (n = 0; n < len; n++)
+		dir[n] = path[n];
+	if (len == 0)
+		dir[len++] = '.';
+	dir[len] = '\0';
+}
+
+static long ad_lock_directory_of(int dfd, const char* path)
+{
+	char dir[AD_ROOM(path)];
+
+	ad_directory_of(path, dir);
+	return ad_lock(dfd, dir, LOCK_EX, 2000);
+}
+
+void appledouble_unlock(struct appledouble_locks* locks)
+{
+	int i;
+
+	for (i = 0; i < 2; i++)
+	{
+		if (locks->fd[i] >= 0)
+			LINUX_SYSCALL(__NR_close, (int) locks->fd[i]);
+		locks->fd[i] = -1;
+	}
+}
+
+// Locks the directories of the two paths, once if they are one, always in the same order
+static void ad_lock_both(int olddfd, const char* oldpath, int newdfd, const char* newpath,
+		struct appledouble_locks* locks)
+{
+	char olddir[AD_ROOM(oldpath)], newdir[AD_ROOM(newpath)];
+	struct linux_stat a, b;
+
+	ad_directory_of(oldpath, olddir);
+	ad_directory_of(newpath, newdir);
+	if (LINUX_SYSCALL(AD_STATAT, olddfd, olddir, &a, 0) < 0 || LINUX_SYSCALL(AD_STATAT, newdfd, newdir, &b, 0) < 0)
+		return;
+	if (a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+		locks->fd[0] = ad_lock(olddfd, olddir, LOCK_EX, 2000);
+	else if (a.st_dev < b.st_dev || (a.st_dev == b.st_dev && a.st_ino < b.st_ino))
+	{
+		locks->fd[0] = ad_lock(olddfd, olddir, LOCK_EX, 2000);
+		locks->fd[1] = ad_lock(newdfd, newdir, LOCK_EX, 2000);
+	}
+	else
+	{
+		locks->fd[1] = ad_lock(newdfd, newdir, LOCK_EX, 2000);
+		locks->fd[0] = ad_lock(olddfd, olddir, LOCK_EX, 2000);
+	}
+}
+
+static __attribute__((noinline)) int ad_marked(int dfd, const char* path)
+{
+	char buf[AD_ROOM(path)];
 	long r = LINUX_SYSCALL(__NR_lgetxattr, ad_host_path(dfd, path, buf), APPLEDOUBLE_MARK, NULL, 0);
 
 	// reading the attributes of a file needs read access to it; the filler of the sidecar has to tell then
@@ -430,7 +520,7 @@ static int ad_marked(int dfd, const char* path)
 // Whether the file system of the directory takes user attributes
 static int ad_native_directory(int dfd, const char* dir)
 {
-	char buf[AD_PATH_MAX];
+	char buf[AD_ROOM(dir)];
 
 	return LINUX_SYSCALL(__NR_getxattr, ad_host_path(dfd, dir, buf), "user.darling.probe", NULL, 0) != -LINUX_EOPNOTSUPP;
 }
@@ -462,10 +552,9 @@ static int ad_store_of(int dfd, const char* path, char* store)
 	return ad_store_name_of(path, 'a', store) == 0 && ad_marked(dfd, path) && ad_has_filler(dfd, store);
 }
 
-// The file of `name`, the sidecar it is Darling's of
-static int ad_is_store(int dfd, const char* path)
+// Whether `path`, whose last component is a store name, belongs to a marked file
+static __attribute__((noinline)) int ad_companion_marked(int dfd, const char* path)
 {
-	char companion[AD_PATH_MAX];
 	unsigned long len = ad_strlen(path), i, n;
 
 	i = len;
@@ -473,46 +562,84 @@ static int ad_is_store(int dfd, const char* path)
 		i--;
 	if (len - i <= AD_PREFIX_LEN || len >= AD_PATH_MAX || !appledouble_store_name(path + i))
 		return 0;
+
+	// the file it belongs to: the path without the prefix of the name
+	char companion[len + 1];
+
 	for (n = 0; n < i; n++)
 		companion[n] = path[n];
 	for (n = i + AD_PREFIX_LEN; n <= len; n++)
 		companion[n - AD_PREFIX_LEN] = path[n];
-	return ad_marked(dfd, companion) && ad_has_filler(dfd, path);
+	return ad_marked(dfd, companion);
+}
+
+// Whether it is the sidecar of a marked file. Not inlined, like what it calls: every lookup goes through
+// appledouble_hidden(), which has to stay without a stack frame of its own.
+static __attribute__((noinline)) int ad_is_store(int dfd, const char* path)
+{
+	return ad_companion_marked(dfd, path) && ad_has_filler(dfd, path);
+}
+
+// An entry of a directory with a store name. While a writer replaces a sidecar or a rename moves it, there are
+// moments at which it does not look like one: with the lock of the directory taken, it does or is gone.
+static __attribute__((noinline)) int ad_entry_hidden(int dirfd, const char* name)
+{
+	struct linux_stat st;
+	long fd;
+
+	if (ad_is_store(dirfd, name))
+		return 1;
+	// gone since the directory was read
+	if (LINUX_SYSCALL(AD_STATAT, dirfd, name, &st, LINUX_AT_SYMLINK_NOFOLLOW) == -LINUX_ENOENT)
+		return 1;
+	if (!ad_has_filler(dirfd, name) && !ad_companion_marked(dirfd, name))
+		return 0;
+	fd = ad_lock(dirfd, ".", LOCK_SH, 2000);
+	if (fd >= 0)
+		LINUX_SYSCALL(__NR_close, (int) fd);
+	return LINUX_SYSCALL(AD_STATAT, dirfd, name, &st, LINUX_AT_SYMLINK_NOFOLLOW) == -LINUX_ENOENT ||
+			ad_is_store(dirfd, name);
 }
 
 int appledouble_hidden(int dfd, const char* path)
 {
-	const char* name = path;
-	const char* p;
+	const char* name = path + ad_strlen(path);
 
-	for (p = path; *p != '\0'; p++)
-	{
-		if (*p == '/')
-			name = p + 1;
-	}
+	while (name > path && name[-1] != '/')
+		name--;
 	return appledouble_store_name(name) && ad_is_store(dfd, path);
 }
 
 int appledouble_entry_hidden(int dirfd, const char* name)
 {
-	return appledouble_store_name(name) && ad_is_store(dirfd, name);
+	return appledouble_store_name(name) && ad_entry_hidden(dirfd, name);
 }
 
 // The sidecar that holds the attributes of `path`: Darling's own, else "._<name>". 1 for the former, 0 for the
 // latter, -1 if the file can have neither.
-static int ad_pick(int dfd, const char* path, char* side, char* tmp, char* dir)
+// `wait`: for a reader. A marked file without its sidecar may be in the middle of a rename.
+static int ad_pick(int dfd, const char* path, char* side, char* tmp, char* dir, int wait)
 {
-	char store[AD_PATH_MAX];
-	unsigned long n;
-
 	if (ad_names(path, side, tmp, dir) < 0)
 		return -1;
-	if (!ad_store_of(dfd, path, store))
+	if (!ad_marked(dfd, path))
 		return 0;
-	for (n = 0; store[n] != '\0'; n++)
-		side[n] = store[n];
-	side[n] = '\0';
-	return 1;
+	if (ad_store_name_of(path, 'a', side) == 0)
+	{
+		if (ad_has_filler(dfd, side))
+			return 1;
+		if (wait)
+		{
+			long fd = ad_lock(dfd, dir, LOCK_SH, 2000);
+
+			if (fd >= 0)
+				LINUX_SYSCALL(__NR_close, (int) fd);
+			if (ad_has_filler(dfd, side))
+				return 1;
+		}
+	}
+	ad_names(path, side, tmp, dir);
+	return 0;
 }
 
 /*
@@ -702,10 +829,10 @@ static void ad_attr_at(const struct ad_view* v, u32* cursor, struct ad_attr* a)
 // Loads and checks the sidecar of a file. `im` is to be released with ad_release when 0 is returned.
 static long ad_open(int dfd, const char* path, struct ad_image* im, struct ad_view* v)
 {
-	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	char side[AD_ROOM(path)], tmp[AD_ROOM(path)], dir[AD_ROOM(path)];
 	long r;
 
-	if (ad_pick(dfd, path, side, tmp, dir) < 0)
+	if (ad_pick(dfd, path, side, tmp, dir, 1) < 0)
 		return -ENOATTR;
 	r = ad_load(dfd, side, im);
 	if (r == -ENOENT)
@@ -841,10 +968,10 @@ static int ad_fork_find(int fd, struct ad_fork* f)
 // Opens the sidecar of `path`. The descriptor, or a negative BSD errno (-ENOATTR if there is none).
 static long ad_open_side(int dfd, const char* path, int flags)
 {
-	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	char side[AD_ROOM(path)], tmp[AD_ROOM(path)], dir[AD_ROOM(path)];
 	long fd;
 
-	if (ad_pick(dfd, path, side, tmp, dir) < 0)
+	if (ad_pick(dfd, path, side, tmp, dir, 1) < 0)
 		return -ENOATTR;
 	fd = LINUX_SYSCALL(__NR_openat, dfd, side, flags, 0);
 	// as in ad_load: nothing stored here
@@ -881,7 +1008,7 @@ static long ad_get_rsrc(int dfd, const char* path, void* value, unsigned long si
 
 long appledouble_write_rsrc(int dfd, const char* path, const void* value, unsigned long size, unsigned long pos)
 {
-	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	char side[AD_ROOM(path)], tmp[AD_ROOM(path)], dir[AD_ROOM(path)];
 	struct ad_fork f;
 	u64 end = (u64) pos + size;
 	u8 newlen[4];
@@ -897,7 +1024,7 @@ long appledouble_write_rsrc(int dfd, const char* path, const void* value, unsign
 		LINUX_SYSCALL(__NR_flock, (int) dirfd, LOCK_EX);
 
 	// a "._" file beside native attributes moves to Darling's name with the rewrite
-	if (ad_native_directory(dfd, dir) && ad_pick(dfd, path, side, tmp, dir) == 0)
+	if (ad_native_directory(dfd, dir) && ad_pick(dfd, path, side, tmp, dir, 0) == 0)
 	{
 		r = APPLEDOUBLE_REWRITE;
 		goto out;
@@ -1250,9 +1377,15 @@ struct ad_moved
 // Takes the largest native attribute of `path` away. 0, or -1 if there is none to take.
 static int ad_move_largest(const char* path, struct ad_moved* m)
 {
-	char list[4096], lname[264];
+	char lname[264];
 	long n, i, len, best = -1;
 	unsigned long k, bestlen = 0;
+
+	n = LINUX_SYSCALL(__NR_llistxattr, path, NULL, 0);
+	if (n <= 0 || n > 65536)
+		return -1;
+
+	char list[n];
 
 	n = LINUX_SYSCALL(__NR_llistxattr, path, list, sizeof(list));
 	if (n <= 0)
@@ -1314,7 +1447,7 @@ static void ad_move_back(const char* path, struct ad_moved* moved, int count)
 // Marks `path`. The number of attributes that had to move, or a negative BSD errno.
 static long ad_mark(int dfd, const char* path, struct ad_moved* moved)
 {
-	char buf[AD_PATH_MAX];
+	char buf[AD_ROOM(path)];
 	const char* host = ad_host_path(dfd, path, buf);
 	int count = 0;
 	long r;
@@ -1336,7 +1469,7 @@ static long ad_mark(int dfd, const char* path, struct ad_moved* moved)
 
 static void ad_unmark(int dfd, const char* path)
 {
-	char buf[AD_PATH_MAX];
+	char buf[AD_ROOM(path)];
 
 	LINUX_SYSCALL(__NR_lremovexattr, ad_host_path(dfd, path, buf), APPLEDOUBLE_MARK);
 }
@@ -1345,7 +1478,7 @@ static void ad_unmark(int dfd, const char* path)
 static long ad_update(int dfd, const char* path, enum ad_op_kind kind, const char* name, const u8* data,
 		unsigned long len, int options)
 {
-	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	char side[AD_ROOM(path)], tmp[AD_ROOM(path)], dir[AD_ROOM(path)];
 	struct ad_image im = { NULL, 0, 0 };
 	struct ad_view v;
 	struct ad_model m;
@@ -1357,17 +1490,27 @@ static long ad_update(int dfd, const char* path, enum ad_op_kind kind, const cha
 	u8* out = NULL;
 	unsigned long out_size = 0;
 	// Darling's own sidecar, on a file system with user attributes
-	char legacy[AD_PATH_MAX];
+	char legacy[AD_ROOM(path)];
 	int native, own = 0, use_legacy = 0, drop_legacy = 0, nmoved = 0, changed = 0;
 	struct ad_moved moved[AD_MAX_MOVED];
 
 	if (ad_names(path, side, tmp, dir) < 0)
 		return APPLEDOUBLE_UNUSABLE;
 
-	// writers of one directory take turns; readers do not need the lock
-	dirfd = LINUX_SYSCALL(__NR_openat, dfd, dir, LINUX_O_RDONLY | LINUX_O_CLOEXEC | LINUX_O_DIRECTORY, 0);
-	if (dirfd >= 0)
-		LINUX_SYSCALL(__NR_flock, (int) dirfd, LOCK_EX);
+	// writers of one directory take turns
+	dirfd = ad_lock(dfd, dir, LOCK_EX, 10000);
+
+	// renamed or removed since it was looked up
+	{
+		struct linux_stat st;
+
+		if (LINUX_SYSCALL(AD_STATAT, dfd, path, &st, LINUX_AT_SYMLINK_NOFOLLOW) == -LINUX_ENOENT)
+		{
+			if (dirfd >= 0)
+				LINUX_SYSCALL(__NR_close, (int) dirfd);
+			return -ENOENT;
+		}
+	}
 
 	native = ad_native_directory(dfd, dir);
 	{
@@ -1379,7 +1522,7 @@ static long ad_update(int dfd, const char* path, enum ad_op_kind kind, const cha
 	}
 	if (native)
 	{
-		char store[AD_PATH_MAX], newname[AD_PATH_MAX];
+		char store[AD_ROOM(path)], newname[AD_ROOM(path)];
 		struct linux_stat st;
 		unsigned long n;
 
@@ -1596,7 +1739,7 @@ static long ad_update(int dfd, const char* path, enum ad_op_kind kind, const cha
 out:
 	if (native && !changed)
 	{
-		char buf[AD_PATH_MAX];
+		char buf[AD_ROOM(path)];
 
 		ad_move_back(ad_host_path(dfd, path, buf), moved, nmoved);
 		if (!own)
@@ -1637,11 +1780,15 @@ long appledouble_remove(int dfd, const char* path, const char* name)
 #define AD_NEW_STORE 8
 #define AD_SAME_FILE 16
 
-int appledouble_unlink_begin(int dfd, const char* path)
+int appledouble_unlink_begin(int dfd, const char* path, struct appledouble_locks* locks)
 {
-	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX], store[AD_PATH_MAX];
+	char side[AD_ROOM(path)], tmp[AD_ROOM(path)], dir[AD_ROOM(path)], store[AD_ROOM(path)];
 	struct linux_stat st;
-	int result = ad_store_of(dfd, path, store) ? AD_STORE : 0;
+	int result;
+
+	if (ad_marked(dfd, path))
+		locks->fd[0] = ad_lock_directory_of(dfd, path);
+	result = ad_store_of(dfd, path, store) ? AD_STORE : 0;
 
 	if (ad_names(path, side, tmp, dir) < 0 || !ad_is_sidecar(dfd, side, 1))
 		return result;
@@ -1654,7 +1801,7 @@ int appledouble_unlink_begin(int dfd, const char* path)
 
 void appledouble_unlink_end(int dfd, const char* path, int sidecars)
 {
-	char side[AD_PATH_MAX], tmp[AD_PATH_MAX], dir[AD_PATH_MAX];
+	char side[AD_ROOM(path)], tmp[AD_ROOM(path)], dir[AD_ROOM(path)];
 
 	if ((sidecars & AD_STORE) && ad_store_name_of(path, 'a', side) == 0)
 		LINUX_SYSCALL(__NR_unlinkat, dfd, side, 0);
@@ -1662,9 +1809,10 @@ void appledouble_unlink_end(int dfd, const char* path, int sidecars)
 		LINUX_SYSCALL(__NR_unlinkat, dfd, side, 0);
 }
 
-int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const char* newpath)
+int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const char* newpath,
+		struct appledouble_locks* locks)
 {
-	char store[AD_PATH_MAX];
+	char store[(AD_ROOM(oldpath) > AD_ROOM(newpath)) ? AD_ROOM(oldpath) : AD_ROOM(newpath)];
 	struct linux_stat a, b;
 	int result = 0;
 
@@ -1673,6 +1821,8 @@ int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const 
 			LINUX_SYSCALL(AD_STATAT, newdfd, newpath, &b, LINUX_AT_SYMLINK_NOFOLLOW) >= 0 &&
 			a.st_ino == b.st_ino && a.st_dev == b.st_dev)
 		return AD_SAME_FILE;
+	if (ad_marked(olddfd, oldpath) || ad_marked(newdfd, newpath))
+		ad_lock_both(olddfd, oldpath, newdfd, newpath, locks);
 	if (ad_store_of(olddfd, oldpath, store))
 		result |= AD_OLD_STORE;
 	if (ad_store_of(newdfd, newpath, store))
@@ -1681,17 +1831,28 @@ int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const 
 }
 
 void appledouble_rename_end(int olddfd, const char* oldpath, int newdfd, const char* newpath, int sidecars,
-		int exchange)
+		int exchange, const struct appledouble_locks* locks)
 {
-	char oside[AD_PATH_MAX], otmp[AD_PATH_MAX], odir[AD_PATH_MAX];
-	char nside[AD_PATH_MAX], ntmp[AD_PATH_MAX], ndir[AD_PATH_MAX];
-	char ostore[AD_PATH_MAX], nstore[AD_PATH_MAX], spare[AD_PATH_MAX];
+	APPLEDOUBLE_LOCKS(late);
+	char oside[AD_ROOM(oldpath)], otmp[AD_ROOM(oldpath)], odir[AD_ROOM(oldpath)];
+	char nside[AD_ROOM(newpath)], ntmp[AD_ROOM(newpath)], ndir[AD_ROOM(newpath)];
+	char ostore[AD_ROOM(oldpath)], nstore[AD_ROOM(newpath)], spare[AD_ROOM(oldpath)];
 	struct linux_stat st;
 	int have_old = (sidecars & AD_OLD_STORE) && ad_store_name_of(oldpath, 'a', ostore) == 0;
 	int have_new = (sidecars & AD_NEW_STORE) && ad_store_name_of(newpath, 'a', nstore) == 0;
 
 	if (sidecars & AD_SAME_FILE)
 		return;
+
+	// The first large attribute may have been written while the file was being renamed: its mark came along, its
+	// sidecar is at the old name, or about to be.
+	if (!exchange && !have_old && locks->fd[0] < 0 && ad_marked(newdfd, newpath) &&
+			ad_store_name_of(oldpath, 'a', ostore) == 0)
+	{
+		late.fd[0] = ad_lock_directory_of(olddfd, oldpath);
+		have_old = ad_has_filler(olddfd, ostore) &&
+				LINUX_SYSCALL(AD_STATAT, olddfd, oldpath, &st, LINUX_AT_SYMLINK_NOFOLLOW) == -LINUX_ENOENT;
+	}
 
 	if (exchange)
 	{
@@ -1742,9 +1903,13 @@ void appledouble_rename_end(int olddfd, const char* oldpath, int newdfd, const c
 
 void appledouble_linked(int olddfd, const char* oldpath, int newdfd, const char* newpath)
 {
-	char ostore[AD_PATH_MAX], nstore[AD_PATH_MAX];
+	char ostore[AD_ROOM(oldpath)], nstore[AD_ROOM(newpath)];
+
+	APPLEDOUBLE_LOCKS(locks);
 
 	// the mark is on the file, so the new name has it; it gets a name of the sidecar too
+	if (ad_marked(olddfd, oldpath))
+		locks.fd[0] = ad_lock_directory_of(olddfd, oldpath);
 	if (ad_store_of(olddfd, oldpath, ostore) && ad_store_name_of(newpath, 'a', nstore) == 0)
 		LINUX_SYSCALL(__NR_linkat, olddfd, ostore, newdfd, nstore, 0);
 }

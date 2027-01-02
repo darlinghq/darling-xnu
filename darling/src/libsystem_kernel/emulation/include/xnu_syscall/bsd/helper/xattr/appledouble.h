@@ -69,13 +69,24 @@ int appledouble_remove_orphans(int dfd, const char* path);
 
 // The sidecar of a file that is being unlinked or renamed. On a volume without native extended attributes the
 // VFS of macOS removes the "._" file together with its file and renames it together with it.
+// The locks of the directories of files whose sidecar a call moves or removes, which the writers of sidecars take.
+// Released at the end of the scope.
+struct appledouble_locks
+{
+	long fd[2];
+};
+void appledouble_unlock(struct appledouble_locks* locks);
+#define APPLEDOUBLE_LOCKS(var) \
+	__attribute__((cleanup(appledouble_unlock))) struct appledouble_locks var = { { -1, -1 } }
+
 // The _begin functions are called before the system call, and what they return is given to the _end function after it
 // succeeded. A "._" file of a file that keeps another hard link stays; every link has its own name of Darling's sidecar.
-int appledouble_unlink_begin(int dfd, const char* path);
+int appledouble_unlink_begin(int dfd, const char* path, struct appledouble_locks* locks);
 void appledouble_unlink_end(int dfd, const char* path, int sidecars);
-int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const char* newpath);
+int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const char* newpath,
+		struct appledouble_locks* locks);
 void appledouble_rename_end(int olddfd, const char* oldpath, int newdfd, const char* newpath, int sidecars,
-		int exchange);
+		int exchange, const struct appledouble_locks* locks);
 // Called after a successful link.
 void appledouble_linked(int olddfd, const char* oldpath, int newdfd, const char* newpath);
 

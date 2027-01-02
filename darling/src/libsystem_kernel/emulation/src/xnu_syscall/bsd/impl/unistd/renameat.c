@@ -62,7 +62,8 @@ long sys_renameat(int oldfd, const char* oldpath, int newfd, const char* newpath
 	if (darling_last_component_dots(newpath))
 		return darling_refuse_dot_name(vc2.dfd, vc2.path);
 
-	int sidecars = appledouble_rename_begin(vc.dfd, vc.path, vc2.dfd, vc2.path);
+	APPLEDOUBLE_LOCKS(locks);
+	int sidecars = appledouble_rename_begin(vc.dfd, vc.path, vc2.dfd, vc2.path, &locks);
 
 	ret = LINUX_SYSCALL(__NR_renameat, vc.dfd, vc.path, vc2.dfd, vc2.path);
 	// a directory that looks empty to the guest can be replaced
@@ -81,7 +82,7 @@ long sys_renameat(int oldfd, const char* oldpath, int newfd, const char* newpath
 		return errno_linux_to_bsd(ret);
 
 	// the AppleDouble file with the extended attributes of the file is renamed with it
-	appledouble_rename_end(vc.dfd, vc.path, vc2.dfd, vc2.path, sidecars, 0);
+	appledouble_rename_end(vc.dfd, vc.path, vc2.dfd, vc2.path, sidecars, 0, &locks);
 	darling_id_paths_renamed(vc.path, vc2.path);
 
 	return 0;

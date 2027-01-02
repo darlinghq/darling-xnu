@@ -162,7 +162,8 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 	if (darling_last_component_dots(to))
 		return darling_refuse_dot_name(vc2.dfd, vc2.path);
 
-	int sidecars = appledouble_rename_begin(vc.dfd, vc.path, vc2.dfd, vc2.path);
+	APPLEDOUBLE_LOCKS(locks);
+	int sidecars = appledouble_rename_begin(vc.dfd, vc.path, vc2.dfd, vc2.path, &locks);
 
 	if (linux_flags == 0)
 	{
@@ -186,7 +187,8 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 		return errno_linux_to_bsd(ret);
 
 	// the sidecars go with their files (of a swap only Darling's own change places; "._" files stay)
-	appledouble_rename_end(vc.dfd, vc.path, vc2.dfd, vc2.path, sidecars, !!(flags & DARWIN_RENAME_SWAP));
+	appledouble_rename_end(vc.dfd, vc.path, vc2.dfd, vc2.path, sidecars, !!(flags & DARWIN_RENAME_SWAP),
+			&locks);
 	if (!(flags & DARWIN_RENAME_SWAP))
 		darling_id_paths_renamed(vc.path, vc2.path);
 	return 0;
