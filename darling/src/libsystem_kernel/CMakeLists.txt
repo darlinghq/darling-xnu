@@ -47,6 +47,8 @@ set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/wrappers/lega
 
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libsystem_kernel.dylib")
 if (DARLING_HOST_XNU)
+	# Stubs for Darling-specific exports expected by frameworks when running on real XNU.
+	add_library(host_xnu_shim OBJECT host_xnu_shim.c)
 	# no sibling library exists in this build yet
 	add_circular(system_kernel FAT
 		OBJECTS
@@ -54,6 +56,7 @@ if (DARLING_HOST_XNU)
 			$<TARGET_OBJECTS:libsyscall>
 			${libsyscall_pre1050_objects}
 			$<TARGET_OBJECTS:libsyscall_dynamic>
+			$<TARGET_OBJECTS:host_xnu_shim>
 		DEPENDENCIES
 			libsimple_darling
 	)
