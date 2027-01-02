@@ -31,7 +31,9 @@ OUT int __darling_nanosleep(int cancelable, int64_t sec, int32_t nsec)
 {
 	if (sec < 0 || nsec < 0 || nsec >= 1000000000)
 		return ERR_EINVAL;
-	while (sec > 100000000) {
+	if (sec == 0 && nsec == 0)
+		return 0;
+	while (sec >= 100000000) {
 		struct tv d = { 100000000, 0 };
 		if ((cancelable ? sel_c : sel)(0, 0, 0, 0, &d))
 			return *__error();
@@ -84,15 +86,14 @@ OUT int __darling_get_platform_identity(void *identity) { (void)identity; return
 OUT int __darling_vchroot_expand(const char *path, char *out)
 {
 	if (!path || !out)
-		return ERR_EINVAL;
-	size_t i = 0;
-	while (i < MAX_VCHROOT_PATH - 1 && path[i] != '\0') {
-		out[i] = path[i];
-		i++;
-	}
-	if (path[i] != '\0')
-		return ERR_ENAMETOOLONG;
-	out[i] = '\0';
+		return -ERR_EINVAL;
+	size_t len = 0;
+	while (len < MAX_VCHROOT_PATH - 1 && path[len] != '\0')
+		len++;
+	if (path[len] != '\0')
+		return -ERR_ENAMETOOLONG;
+	if (out != path)
+		__builtin_memmove(out, path, len + 1);
 	return 0;
 }
 
