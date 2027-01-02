@@ -14,6 +14,12 @@
 // from, which the stubs, having no frame, leave unused.
 //
 // PPC_DISPATCH(table, size, unknown) uses r0, r11 and r12 only before the call.
+//
+// xtrace hooks (the BSD and Mach dispatchers): PPC_DISPATCH_HOOKED also reserves four nops at two places, which
+// libxtrace overwrites with a call to its trampolines (lis r12; ori r12; mtctr r12; bctrl). The entry hook runs once the
+// dispatcher has its frame and the stack arguments are copied: r3-r10 and r0 still hold the call, and the trampoline
+// stores r3-r10 in the dispatcher's parameter area, next to the copied words. The exit hook runs before the epilogue,
+// with the result in r3 (and r4). At both places r12, ctr and lr are free: the dispatcher has saved its return address.
 
 #define PPC_DISPATCH_FRAME 128
 #define PPC_DISPATCH_R11 112
@@ -24,7 +30,11 @@
 	lwz r12, (PPC_DISPATCH_FRAME + PPC_DISPATCH_STACK_ARGS + 4 * (n))(r1) @\
 	stw r12, (PPC_DISPATCH_STACK_ARGS + 4 * (n))(r1)
 
-#define PPC_DISPATCH(table, size, unknown) \
+#define PPC_DISPATCH_HOOK(label) label: @ nop @ nop @ nop @ nop
+
+#define PPC_DISPATCH(table, size, unknown) PPC_DISPATCH_HOOKED(table, size, unknown, , )
+
+#define PPC_DISPATCH_HOOKED(table, size, unknown, entry_hook, exit_hook) \
 	mflr r12 @\
 	stw r12, 8(r1) @\
 	stwu r1, -PPC_DISPATCH_FRAME(r1) @\
@@ -35,6 +45,7 @@
 	PPC_DISPATCH_COPY(3) @\
 	PPC_DISPATCH_COPY(4) @\
 	PPC_DISPATCH_COPY(5) @\
+	entry_hook @\
 	cmplwi r0, size @\
 	bge- 2f @\
 	bcl 20, 31, 1f @\
@@ -50,7 +61,8 @@
 	b 3f @\
 2:	mr r3, r0 @\
 	bl unknown @\
-3:	lwz r11, PPC_DISPATCH_R11(r1) @\
+3:	exit_hook @\
+	lwz r11, PPC_DISPATCH_R11(r1) @\
 	lwz r1, 0(r1) @\
 	lwz r12, 8(r1) @\
 	mtlr r12 @\

@@ -162,9 +162,19 @@ __darling_mach_syscall:
 	bge+ 4f
 	mr r0, r12
 4:
-	PPC_DISPATCH(___mach_syscall_table, 128, ___unknown_mach_syscall)
+	PPC_DISPATCH_HOOKED(___mach_syscall_table, 128, ___unknown_mach_syscall,
+		PPC_DISPATCH_HOOK(Lentry_hook), PPC_DISPATCH_HOOK(Lexit_hook))
 
 	PPC_DISPATCH_TABLE_POINTER(___mach_syscall_table)
+
+// Where libxtrace writes its hooks
+.section        __DATA,__data
+.globl __darling_mach_syscall_entry
+.globl __darling_mach_syscall_exit
+__darling_mach_syscall_entry:
+	.long Lentry_hook
+__darling_mach_syscall_exit:
+	.long Lexit_hook
 
 #else
 #	error Missing assembly
