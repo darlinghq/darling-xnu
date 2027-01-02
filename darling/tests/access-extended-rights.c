@@ -54,6 +54,37 @@ int main(void)
 	CHECK("wo", _READ_OK, EACCES);
 	CHECK("wo", _REXT_OK, EACCES);
 	CHECK("missing", _READ_OK, ENOENT);
+	// the owner may change attributes and permissions of a file that cannot be written
+	CHECK("ro", _WATTR_OK, 0);
+	CHECK("ro", _WPERM_OK, 0);
+	CHECK("ro", _WATTR_OK | _WPERM_OK | _READ_OK, 0);
+	CHECK("ro", _WATTR_OK | _WRITE_OK, EACCES);
+	CHECK("ro", _WEXT_OK, EACCES);
+	CHECK("ro", _WATTR_OK | W_OK, 0);
+	make("none", 0);
+	CHECK("none", _WATTR_OK | _WPERM_OK, 0);
+	chmod("d", 0500);
+	CHECK("d", _WATTR_OK | _WPERM_OK, 0);
+	CHECK("d", _APPEND_OK, EACCES);
+	chmod("d", 0700);
+	CHECK("missing", _WPERM_OK, ENOENT);
+	if (faccessat(AT_FDCWD, "none", _WATTR_OK, AT_EACCESS) != 0)
+	{
+		perror("FAIL faccessat _WATTR_OK");
+		failures++;
+	}
+	// someone else needs write access
+	struct stat other;
+	if (stat("/bin/ls", &other) == 0 && other.st_uid != getuid() && access("/bin/ls", W_OK) != 0)
+	{
+		// the errno depends on what protects the file
+		errno = 0;
+		if (access("/bin/ls", _WATTR_OK) == 0 || access("/bin/ls", _WPERM_OK) == 0)
+		{
+			printf("FAIL another user's file\n");
+			failures++;
+		}
+	}
 	// the POSIX bits beside extended rights are ignored
 	CHECK("ro", _READ_OK | W_OK, 0);
 	CHECK("ro", R_OK | _WRITE_OK, EACCES);
@@ -69,6 +100,7 @@ int main(void)
 	unlink("rw");
 	unlink("ro");
 	unlink("wo");
+	unlink("none");
 	rmdir("d");
 	chdir("/");
 	rmdir(directory);

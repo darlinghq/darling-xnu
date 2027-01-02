@@ -22,8 +22,16 @@
 #include <stdint.h>
 #include <sys/errno.h>
 
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/vchroot_expand.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/stat/linux_statfs.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/faccessat.h>
+
+extern char* strcpy(char* dst, const char* src);
 
 // The table that accessx_np() hands over (<sys/unistd.h>): an array of
 // descriptors followed by the NUL-terminated paths they point at.
@@ -54,6 +62,9 @@ struct accessx_entry {
 #define RPERM_OK   (1 << 19)
 #define WPERM_OK   (1 << 20)
 #define CHOWN_OK   (1 << 21)
+
+// Rights to change the attributes and permissions of a file.
+#define ATTRIBUTE_OK (WATTR_OK | WPERM_OK)
 
 // The extended rights reduced to the POSIX ones the host checks. Reading
 // attributes, extended attributes or permissions needs only the lookup;
@@ -100,15 +111,73 @@ static long check_delete(int fd, const char* path)
 	return sys_faccessat(fd, parent, POSIX_W_OK | POSIX_X_OK, 0);
 }
 
+// Whether the caller owns the file and its file system can be written.
+static int owns_writable_file(int fd, const char* filename, int flag)
+{
+	struct vchroot_expand_args vc;
+	struct linux_stat st;
+	struct linux_statfs64 fs;
+#ifdef __NR_getuid32
+	const int nr_getuid = __NR_getuid32; // the plain i386 one has 16-bit ids
+	const int nr_geteuid = __NR_geteuid32;
+#else
+	const int nr_getuid = __NR_getuid;
+	const int nr_geteuid = __NR_geteuid;
+#endif
+
+	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+	vc.flags |= atflags_bsd_to_vchroot(flag);
+	vc.dfd = atfd(fd);
+	strcpy(vc.path, filename);
+	if (vchroot_expand(&vc) < 0)
+		return 0;
+	vchroot_rebase_beneath(&vc);
+
+	const int stat_flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
+		? LINUX_AT_SYMLINK_NOFOLLOW : 0;
+#ifdef __NR_newfstatat
+	if (LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &st, stat_flags) < 0)
+#else
+	if (LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &st, stat_flags) < 0)
+#endif
+		return 0;
+	if ((uint32_t) st.st_uid != (uint32_t) LINUX_SYSCALL((flag & BSD_AT_EACCESS) ? nr_geteuid : nr_getuid))
+		return 0;
+
+	// Linux reports the mode before a read-only mount
+	char path[4096];
+	const char* host = vc.path;
+	if (vc.path[0] != '/' && vc.dfd != -100)
+	{
+		__simple_snprintf(path, sizeof(path), "/proc/self/fd/%d/%s", vc.dfd, vc.path);
+		host = path;
+	}
+	return linux_statfs_path(host, &fs) >= 0 && !(fs.f_flags & 1 /* ST_RDONLY */);
+}
+
+// The owner of a file may change its attributes and permissions whatever its mode is, as with chmod() and
+// chflags(); black-box observation on macOS 10.14.4 and 26.7.3. Anyone else needs write access.
+// Test: darling/tests/access-extended-rights.c
+static long check_rights(int fd, const char* filename, int rights, int flag)
+{
+	long error = sys_faccessat(fd, filename, posix_mode(rights & ~ATTRIBUTE_OK), flag);
+
+	if (error == 0 && (rights & ATTRIBUTE_OK))
+	{
+		error = sys_faccessat(fd, filename, POSIX_W_OK, flag);
+		if (error == -EACCES && owns_writable_file(fd, filename, flag))
+			error = 0;
+	}
+	if (error == 0 && (rights & DELETE_OK))
+		error = check_delete(fd, filename);
+	return error;
+}
+
 // access() and faccessat() with extended rights (_READ_OK and the others of <sys/unistd.h>). The POSIX bits beside
 // them are ignored, as in XNU: black-box observation on macOS 26.7.3.
 long sys_faccessat_rights(int fd, const char* filename, int rights, int flag)
 {
-	long error = sys_faccessat(fd, filename, posix_mode(rights & ~(POSIX_R_OK | POSIX_W_OK | POSIX_X_OK)), flag);
-
-	if (error == 0 && (rights & DELETE_OK))
-		error = check_delete(fd, filename);
-	return error;
+	return check_rights(fd, filename, rights & ~(POSIX_R_OK | POSIX_W_OK | POSIX_X_OK), flag);
 }
 
 // Errors that belong to one entry; anything else fails the whole call.
@@ -195,9 +264,7 @@ long sys_access_extended(const void* entries, size_t size, int* results, unsigne
 		if (path == NULL)
 			return -ENAMETOOLONG;
 
-		error = sys_faccessat(BSD_AT_FDCWD, path, posix_mode(table[i].flags), 0);
-		if (error == 0 && (table[i].flags & DELETE_OK))
-			error = check_delete(BSD_AT_FDCWD, path);
+		error = check_rights(BSD_AT_FDCWD, path, table[i].flags, 0);
 		if (error < 0 && !entry_error(error))
 			return error;
 		results[i] = (int) -error;
