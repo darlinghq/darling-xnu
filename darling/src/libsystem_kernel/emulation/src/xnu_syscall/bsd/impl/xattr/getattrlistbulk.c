@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/getattrlistbulk.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/getattrlistat.h>
 #include <darling/emulation/conversion/dirent/getdirentries.h>
@@ -94,7 +95,8 @@ read_next_batch:
 		if (name_length == 0 || name_length == name_size)
 			return -EIO;
 		cursor += entry->d_reclen;
-		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ||
+				appledouble_entry_hidden(fd, entry->d_name)) {
 			entry_offset = entry->d_off;
 			continue;
 		}

@@ -11,6 +11,7 @@
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <stdbool.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/link_copy.h>
@@ -134,6 +135,8 @@ long sys_linkat(int fd, const char* path, int fdlink, const char* link, int flag
 	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
+	else
+		appledouble_linked(vc.dfd, vc.path, vc2.dfd, vc2.path);
 
 	return ret;
 }

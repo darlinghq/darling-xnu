@@ -68,6 +68,12 @@ static int xs_is_rsrc(const char* name)
 	return *name == *rsrc;
 }
 
+// Darling's mark of a file with a sidecar (appledouble.h): the guest cannot read, set or remove it
+static int xs_is_reserved(const char* name)
+{
+	return name != NULL && !__builtin_strcmp(name, APPLEDOUBLE_MARK_DARWIN_NAME);
+}
+
 static void* xs_alloc(unsigned long size)
 {
 	void* p = sys_mmap(NULL, size ? size : 1, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
@@ -278,6 +284,8 @@ long xattr_store_get(const struct xattr_target* t, const char* name, void* value
 	// Test: tests/src/xattr_appledouble.c (a position on an attribute that is not the resource fork)
 	if (pos != 0 && !rsrc)
 		return -EINVAL;
+	if (xs_is_reserved(name))
+		return -ENOATTR;
 
 	r = xattr_name_to_linux(name, lname);
 	if (r < 0)
@@ -624,6 +632,8 @@ static long xs_set_rsrc(const struct xattr_target* t, const char* name, const vo
 long xattr_store_set(const struct xattr_target* t, const char* name, const void* value, unsigned long size,
 		unsigned int pos, int options)
 {
+	if (xs_is_reserved(name))
+		return -EPERM;
 	if (xs_is_rsrc(name))
 	{
 		struct xs_update u;
@@ -674,6 +684,8 @@ long xattr_store_remove(const struct xattr_target* t, const char* name, int opti
 	struct xs_update u;
 	long r;
 
+	if (xs_is_reserved(name))
+		return -ENOATTR;
 	if (!xs_is_rsrc(name))
 		return xs_remove(t, name);
 	r = xs_begin_update(t, &u, 0);

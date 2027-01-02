@@ -58,8 +58,10 @@ long sys_unlinkat(int fd, const char* path, int flag)
 		if (fork != RSRC_NOT_FORK)
 			return fork;
 	}
+	if (ret == -LINUX_ENOTEMPTY && (linux_flags & LINUX_AT_REMOVEDIR) && appledouble_remove_orphans(vc.dfd, vc.path))
+		ret = LINUX_SYSCALL(__NR_unlinkat, vc.dfd, vc.path, linux_flags);
 	if (ret >= 0 && sidecar)
-		appledouble_unlink_end(vc.dfd, vc.path);
+		appledouble_unlink_end(vc.dfd, vc.path, sidecar);
 	// Linux refuses unlink() of a directory with EISDIR; macOS reports EPERM (POSIX allows either), also on
 	// APFS (observed on macOS 26.7.3 with unlink(2) of a directory, the same program as tests/unlink-directory.c).
 	if (ret == -LINUX_EISDIR && !(linux_flags & LINUX_AT_REMOVEDIR))

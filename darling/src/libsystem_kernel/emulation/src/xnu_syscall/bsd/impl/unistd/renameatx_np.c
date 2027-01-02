@@ -162,10 +162,14 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 	if (darling_last_component_dots(to))
 		return darling_refuse_dot_name(vc2.dfd, vc2.path);
 
+	int sidecars = appledouble_rename_begin(vc.dfd, vc.path, vc2.dfd, vc2.path);
+
 	if (linux_flags == 0)
 	{
 		// Behave like renameat() on hosts without renameat2() support too.
 		ret = LINUX_SYSCALL(__NR_renameat, vc.dfd, vc.path, vc2.dfd, vc2.path);
+		if (ret == -LINUX_ENOTEMPTY && appledouble_remove_orphans(vc2.dfd, vc2.path))
+			ret = LINUX_SYSCALL(__NR_renameat, vc.dfd, vc.path, vc2.dfd, vc2.path);
 	}
 	else
 	{
@@ -181,12 +185,9 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
-	// The AppleDouble file with the extended attributes of the file is renamed with it. Not for a swap of two
-	// names: there the sidecars would have to be swapped too (not done).
+	// the sidecars go with their files (of a swap only Darling's own change places; "._" files stay)
+	appledouble_rename_end(vc.dfd, vc.path, vc2.dfd, vc2.path, sidecars, !!(flags & DARWIN_RENAME_SWAP));
 	if (!(flags & DARWIN_RENAME_SWAP))
-	{
-		appledouble_rename(vc.dfd, vc.path, vc2.dfd, vc2.path);
 		darling_id_paths_renamed(vc.path, vc2.path);
-	}
 	return 0;
 }

@@ -2,6 +2,7 @@
 #ifdef TEST
 #	define _GNU_SOURCE
 #endif
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include "name_equivalence.h"
 #ifdef TEST
@@ -1178,6 +1179,12 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	else
 		strcpy(args->path, "/");
 	args->start_len = ctxt.start_len;
+
+#ifndef TEST
+	// Darling's own sidecar of extended attributes is not a file of the guest (see appledouble.h)
+	if (rv == 0 && appledouble_hidden(args->dfd, args->path))
+		return -LINUX_ENOENT;
+#endif
 
 	return rv;
 }
