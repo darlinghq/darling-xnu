@@ -59,6 +59,7 @@ static sysctl_handler(handle_proc);
 static sysctl_handler(handle_procargs32);
 static sysctl_handler(handle_argmax);
 static sysctl_handler(handle_boottime);
+static sysctl_handler(handle_clockrate);
 static sysctl_handler(handle_ostype);
 static sysctl_handler(handle_hostname);
 static sysctl_handler(handle_domainname);
@@ -120,6 +121,7 @@ const struct known_sysctl sysctls_kern[] = {
 	{ .oid = KERN_NETBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "netboot", .handler = handle_netboot },
 	{ .oid = KERN_SAFEBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "safeboot", .handler = handle_safeboot },
 	{ .oid = KERN_BOOTTIME, .type = CTLTYPE_STRUCT, .exttype = "S,timeval", .name = "boottime", .handler = handle_boottime },
+	{ .oid = KERN_CLOCKRATE, .type = CTLTYPE_STRUCT, .exttype = "S,clockinfo", .name = "clockrate", .handler = handle_clockrate },
 	{ .oid = KERN_OSTYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "ostype", .handler = handle_ostype },
 	{ .oid = KERN_HOSTNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "hostname", .handler = handle_hostname },
 	{ .oid = KERN_DOMAINNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "domainname", .handler = handle_domainname },
@@ -227,6 +229,34 @@ sysctl_handler(handle_boottime)
 	value->tv_sec = seconds;
 	value->tv_usec = 0;
 	*oldlen = sizeof(*value);
+	return 0;
+}
+
+// the clock rates of <sys/time.h>'s struct clockinfo, with the values macOS reports
+sysctl_handler(handle_clockrate)
+{
+	static const struct
+	{
+		int hz, tick, tickadj, stathz, profhz;
+	} clockrate = { .hz = 100, .tick = 10000, .tickadj = 0, .stathz = 100, .profhz = 100 };
+
+	if (_new != NULL || newlen != 0)
+		return -EPERM;
+	if (old == NULL)
+	{
+		*oldlen = sizeof(clockrate);
+		return 0;
+	}
+	// QUIRK: a buffer that is too small gives success and a length of zero instead of ENOMEM. Evidence:
+	// black-box observation on macOS 10.14.4 (tier 2); macOS 26.7.3 fails with ENOMEM.
+	// Test: tests/sysctl-kern-clockrate.c
+	if (*oldlen < sizeof(clockrate))
+	{
+		*oldlen = 0;
+		return 0;
+	}
+	memcpy(old, &clockrate, sizeof(clockrate));
+	*oldlen = sizeof(clockrate);
 	return 0;
 }
 

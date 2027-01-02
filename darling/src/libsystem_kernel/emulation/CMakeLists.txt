@@ -382,6 +382,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/unistd/read.c
 	src/xnu_syscall/bsd/impl/unistd/readlink.c
 	src/xnu_syscall/bsd/impl/unistd/readlinkat.c
+	src/xnu_syscall/bsd/impl/unistd/freadlink.c
 	src/xnu_syscall/bsd/impl/unistd/readv.c
 	src/xnu_syscall/bsd/impl/unistd/rename.c
 	src/xnu_syscall/bsd/impl/unistd/renameat.c

@@ -549,6 +549,9 @@ static char* volume_pack(uint32_t packed, const struct volume_attrs* volume, cha
 	return next;
 }
 
+// appledouble.h
+int appledouble_entry_hidden(int dirfd, const char* name);
+
 static int count_directory_entries(int fd, const char* path, uint32_t* count) {
 	int rv = 0;
 	char buf[1024];
@@ -574,6 +577,8 @@ static int count_directory_entries(int fd, const char* path, uint32_t* count) {
 			struct linux_dirent64* entry = (struct linux_dirent64*)iter;
 			if (entry->d_name[0] == '.' && (entry->d_name[1] == '\0' ||
 				(entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
+				continue;
+			if (appledouble_entry_hidden(tmp_fd, entry->d_name))
 				continue;
 			if (*count == UINT32_MAX) {
 				rv = -EOVERFLOW;

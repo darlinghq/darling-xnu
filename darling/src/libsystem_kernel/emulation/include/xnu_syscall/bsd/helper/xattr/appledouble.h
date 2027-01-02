@@ -44,13 +44,50 @@ long appledouble_remove(int dfd, const char* path, const char* name);
 // Writes the NUL-separated names into `buf` (as far as it goes) and returns their total length, 0 without a sidecar.
 long appledouble_list(int dfd, const char* path, char* buf, unsigned long bufsize);
 
+/*
+ * On a file system with user attributes the sidecar is Darling's own storage, not a file of the guest. It is named
+ * ".~da.<name>" (".~dn.<name>" while it is being replaced), so that the guest can have a "._<name>" of its own, and
+ * it is Darling's only if the file it belongs to has the host attribute APPLEDOUBLE_MARK and it has Darling's filler.
+ * Such a file does not exist for the guest: it is not found by any name and not listed. Any other file with such a
+ * name is an ordinary file.
+ */
+#define APPLEDOUBLE_MARK "user.darling.overflow"
+// the Darwin name of that attribute, which the guest can neither read, set nor remove
+#define APPLEDOUBLE_MARK_DARWIN_NAME "darling.overflow"
+
+static inline int appledouble_store_name(const char* name)
+{
+	return name[0] == '.' && name[1] == '~' && name[2] == 'd' && (name[3] == 'a' || name[3] == 'n') && name[4] == '.';
+}
+
+// Whether the host path (relative to `dfd` if not absolute) names such a file
+int appledouble_hidden(int dfd, const char* path);
+// The same for the entry `name` of the open directory `dirfd`
+int appledouble_entry_hidden(int dirfd, const char* name);
+// Removes the sidecars of files that are gone, if the directory has nothing else. Whether it removed anything.
+int appledouble_remove_orphans(int dfd, const char* path);
+
 // The sidecar of a file that is being unlinked or renamed. On a volume without native extended attributes the
 // VFS of macOS removes the "._" file together with its file and renames it together with it.
-// appledouble_unlink_begin is called before the file is unlinked and tells whether the sidecar goes with it (a file
-// that keeps another hard link keeps its sidecar); appledouble_unlink_end is called after the unlink succeeded.
-int appledouble_unlink_begin(int dfd, const char* path);
-void appledouble_unlink_end(int dfd, const char* path);
-// Called after a successful rename.
-void appledouble_rename(int olddfd, const char* oldpath, int newdfd, const char* newpath);
+// The locks of the directories of files whose sidecar a call moves or removes, which the writers of sidecars take.
+// Released at the end of the scope.
+struct appledouble_locks
+{
+	long fd[2];
+};
+void appledouble_unlock(struct appledouble_locks* locks);
+#define APPLEDOUBLE_LOCKS(var) \
+	__attribute__((cleanup(appledouble_unlock))) struct appledouble_locks var = { { -1, -1 } }
+
+// The _begin functions are called before the system call, and what they return is given to the _end function after it
+// succeeded. A "._" file of a file that keeps another hard link stays; every link has its own name of Darling's sidecar.
+int appledouble_unlink_begin(int dfd, const char* path, struct appledouble_locks* locks);
+void appledouble_unlink_end(int dfd, const char* path, int sidecars);
+int appledouble_rename_begin(int olddfd, const char* oldpath, int newdfd, const char* newpath,
+		struct appledouble_locks* locks);
+void appledouble_rename_end(int olddfd, const char* oldpath, int newdfd, const char* newpath, int sidecars,
+		int exchange, const struct appledouble_locks* locks);
+// Called after a successful link.
+void appledouble_linked(int olddfd, const char* oldpath, int newdfd, const char* newpath);
 
 #endif

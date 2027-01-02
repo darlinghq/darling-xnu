@@ -24,6 +24,9 @@ long sys_sem_open(const char* name, int oflag, int mode, int value)
 	if (ret != 0)
 		return -ret;
 
+	// XNU lets a user open a semaphore that the user may read, but the host's sem_open() has to write to it too: whoever may read gets to write
+	mode |= (mode & 0444) >> 1;
+
 	ptr = elfcalls()->sem_open(host_name, oflags_bsd_to_linux(oflag), mode, value);
 	//__simple_printf("sem_open -> %p\n", ptr);
 	

@@ -2,6 +2,7 @@
 #ifdef TEST
 #	define _GNU_SOURCE
 #endif
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include "name_equivalence.h"
 #ifdef TEST
@@ -99,17 +100,11 @@ static int prefix_path_len = -1;
 static const char EXIT_PATH[] = "/Volumes/SystemRoot";
 
 #ifndef TEST
-#ifdef VARIANT_DYLD
-#define icase_enabled false
-#else
 #define icase_enabled true
-#endif
-
 #else
 static bool icase_enabled = true;
 #endif
 
-#if defined(TEST) || !defined(VARIANT_DYLD)
 #ifndef TEST
 #include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 #else
@@ -659,7 +654,6 @@ out:
 	LINUX_SYSCALL(__NR_close, dfd);
 	return matched;
 }
-#endif
 
 // Symbolic links followed in one lookup, counted over the whole path (nested or not, the links in the directories
 // leading to it included). macOS follows 32 (MAXSYMLINKS in <sys/param.h>) and fails the 33rd with ELOOP: black-box
@@ -1054,7 +1048,6 @@ static bool vchroot_fast_missing(struct context* ctxt, const char* input_path)
 	out[len + 1 + comp_len] = '\0';
 	if (vch_lstat(out, &st) != -LINUX_ENOENT)
 		return false;
-#if defined(TEST) || !defined(VARIANT_DYLD)
 	if (icase_enabled)
 	{
 		bool found = false;
@@ -1072,7 +1065,6 @@ static bool vchroot_fast_missing(struct context* ctxt, const char* input_path)
 			return false;
 		out[len] = '/';
 	}
-#endif
 
 	int n = len;
 	const char* next;
@@ -1188,6 +1180,12 @@ static int vchroot_expand_ex(struct vchroot_expand_args* args, bool allow_fast, 
 	else
 		strcpy(args->path, "/");
 	args->start_len = ctxt.start_len;
+
+#ifndef TEST
+	// Darling's own sidecar of extended attributes is not a file of the guest (see appledouble.h)
+	if (rv == 0 && appledouble_hidden(args->dfd, args->path))
+		return -LINUX_ENOENT;
+#endif
 
 	return rv;
 }
@@ -1316,7 +1314,6 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
 					{
 						// Look for a name that is the same to a case- and normalization-insensitive file system, as
 						// APFS is (see name_equivalence.c)
-#if defined(TEST) || !defined(VARIANT_DYLD)
 						// Examine the directory above
 						ctxt->current_path[prevlen-1] = '\0';
 						const char* parent_dir = (prevlen > 1) ? ctxt->current_path : "/";
@@ -1373,7 +1370,6 @@ after_icase:
 						// the kernel, which knows nothing of the guest's root.
 						if (!ctxt->unknown_component)
 							status = vch_lstat(ctxt->current_path, &st);
-#endif
 					}
 					if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
 					{
@@ -1593,6 +1589,9 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	}
 	else
 	{
+		// the host's root is /Volumes/SystemRoot, without a slash at its end
+		if (rv == 1)
+			link[--rv] = '\0';
 		if (args->maxlen < sizeof(EXIT_PATH) + rv)
 			return -LINUX_ENAMETOOLONG;
 
@@ -1667,6 +1666,9 @@ int vchroot_unexpand(struct vchroot_unexpand_args* args)
 		;
 	else
 	{
+		// as in vchroot_fdpath
+		if (strcmp(args->path, "/") == 0)
+			args->path[0] = '\0';
 		int bytes = strlen(args->path) + 1;
 		memmove(args->path + sizeof(EXIT_PATH) - 1, args->path, bytes);
 		memcpy(args->path, EXIT_PATH, sizeof(EXIT_PATH) - 1);

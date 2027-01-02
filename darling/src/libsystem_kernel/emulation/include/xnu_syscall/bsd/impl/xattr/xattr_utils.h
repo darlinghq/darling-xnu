@@ -17,6 +17,8 @@
 #define DARWIN_XATTR_REPLACE    0x0004
 #define DARWIN_XATTR_MAXNAMELEN 127
 
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
+
 #define LINUX_XATTR_CREATE      0x1
 #define LINUX_XATTR_REPLACE     0x2
 #define LINUX_XATTR_LIST_MAX    65536
@@ -78,7 +80,11 @@ static inline int xattr_options_to_linux_flags(int options)
 
 static inline int xattr_is_darwin_visible(const char* name, unsigned long len)
 {
+	static const char mark[] = APPLEDOUBLE_MARK;
 	unsigned long i;
+
+	if (len == sizeof(mark) - 1 && !__builtin_memcmp(name, mark, len))
+		return 0;
 
 	if (len <= XATTR_LINUX_NAMESPACE_LEN)
 		return 0;
