@@ -136,6 +136,15 @@ bool darling_id_paths_get(uint32_t dev, uint64_t ino, char* out)
 	return false;
 }
 
+// Whether the slot's path is `from` or lies below it. from_len is less than DARLING_ID_PATH_MAX.
+static bool id_path_below(const struct id_path* e, const char* from, __SIZE_TYPE__ from_len)
+{
+	__SIZE_TYPE__ len = e->len;
+
+	return len >= from_len && len < DARLING_ID_PATH_MAX && memcmp(e->path, from, from_len) == 0
+		&& (e->path[from_len] == 0 || e->path[from_len] == '/');
+}
+
 void darling_id_paths_renamed(const char* from, const char* to)
 {
 	__SIZE_TYPE__ from_len = strlen(from), to_len = strlen(to);
@@ -152,9 +161,14 @@ void darling_id_paths_renamed(const char* from, const char* to)
 			uint32_t seq;
 			__SIZE_TYPE__ rest;
 
-			if (e->len < from_len || memcmp(e->path, from, from_len) != 0
-				|| (e->path[from_len] != 0 && e->path[from_len] != '/') || !id_path_lock(e, &seq))
+			if (!id_path_below(e, from, from_len) || !id_path_lock(e, &seq))
 				continue;
+			// another thread may have written the slot between the look above and the lock
+			if (!id_path_below(e, from, from_len))
+			{
+				id_path_unlock(e, seq);
+				continue;
+			}
 			rest = e->len - from_len;
 			if (to_len + rest >= DARLING_ID_PATH_MAX)
 				e->len = 0;
