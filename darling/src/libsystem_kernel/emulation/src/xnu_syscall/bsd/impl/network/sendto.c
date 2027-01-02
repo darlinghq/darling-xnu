@@ -13,6 +13,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/route_socket.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/writev.h>
 
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 

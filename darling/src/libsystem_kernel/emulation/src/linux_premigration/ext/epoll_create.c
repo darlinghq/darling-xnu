@@ -4,6 +4,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 extern long cerror(int __err);
+extern int epoll_create1(int flags);
 
 VISIBLE
 int epoll_create (int __size)
