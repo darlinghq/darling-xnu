@@ -71,7 +71,7 @@ typedef const struct _libkernel_functions {
 	/* Subsequent versions must only add pointers! */
 } *_libkernel_functions_t;
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 // Apple and Darling initialize their own libSystem against the same libkernel.
 // Keep Darling-only callbacks outside the versioned Apple initializer table.
 typedef const struct _darling_libkernel_functions {
@@ -134,7 +134,7 @@ struct ProgramVars; /* forward reference */
 
 void __libkernel_init(_libkernel_functions_t fns, const char *envp[],
     const char *apple[], const struct ProgramVars *vars);
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 void __darling_libkernel_init(_libkernel_functions_t fns,
     _darling_libkernel_functions_t darling_fns, const char *envp[],
     const char *apple[], const struct ProgramVars *vars);

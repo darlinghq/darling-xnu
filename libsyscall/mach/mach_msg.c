@@ -60,7 +60,9 @@
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 #include <TargetConditionals.h>
+#ifndef DARLING_HOST_XNU
 #include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
+#endif
 
 extern int proc_importance_assertion_begin_with_msg(mach_msg_header_t * msg, mach_msg_trailer_t * trailer, uint64_t * assertion_handlep);
 extern int proc_importance_assertion_complete(uint64_t assertion_handle);
@@ -69,6 +71,192 @@ extern int proc_importance_assertion_complete(uint64_t assertion_handle);
 	 mach_msg_trap((msg), (opt), (ssize), (rsize), (rname), (to), (not))
 
 #define LIBMACH_OPTIONS (MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT)
+
+#ifdef DARLING_HOST_XNU
+
+/*
+ * A current XNU kills a send through the legacy traps in native programs, so every send of this library goes
+ * through mach_msg2_trap (trap -47, macOS 13 and newer). The other architectures have no stub for it.
+ */
+#if !defined(__LP64__) && !defined(__arm64__)
+#error "DARLING_HOST_XNU needs mach_msg2_trap"
+#endif
+
+/* the packed words hold the first value of their name in the low half */
+#define MSG2_WORD(lo, hi) ((uint64_t)(uint32_t)(hi) << 32 | (uint32_t)(lo))
+#define MSG2_LOW_HALF 0xffffffffull
+
+extern mach_msg_return_t mach_msg2_trap(
+	void *data,
+	mach_msg_option64_t option64,
+	uint64_t msgh_bits_and_send_size,
+	uint64_t msgh_remote_and_local_port,
+	uint64_t msgh_voucher_and_id,
+	uint64_t desc_count_and_rcv_name,
+	uint64_t rcv_size_and_priority,
+	uint64_t timeout);
+
+/*
+ * Calls the trap and restarts it after an interruption that the caller did not ask to see. A finite timeout starts
+ * again, as in Apple's library. Static, like mach_msg2_classic below, so that the flat namespace cannot bind these
+ * calls to another library's function.
+ */
+static mach_msg_return_t
+mach_msg2_restart(
+	void *data,
+	mach_msg_option64_t option64,
+	uint64_t msgh_bits_and_send_size,
+	uint64_t msgh_remote_and_local_port,
+	uint64_t msgh_voucher_and_id,
+	uint64_t desc_count_and_rcv_name,
+	uint64_t rcv_size_and_priority,
+	uint64_t timeout)
+{
+	mach_msg_option_t option = (mach_msg_option_t)(uint32_t)option64;
+	mach_msg_return_t mr;
+
+	option64 &= ~(mach_msg_option64_t)LIBMACH_OPTIONS;
+	mr = mach_msg2_trap(data, option64, msgh_bits_and_send_size, msgh_remote_and_local_port, msgh_voucher_and_id,
+	    desc_count_and_rcv_name, rcv_size_and_priority, timeout);
+
+	/*
+	 * QUIRK: an interrupted send leaves the message pseudo-received in the send buffer: the header dispositions
+	 * changed and the rights are back in this task. Repeating with the same registers, as the published
+	 * mach_msg2_internal does, copies the rights once more each time: 6 interruptions took the send references from
+	 * 1 to 7 and left 6 send-once rights (black-box observation on macOS 26.1, tier 2). So the header words are read
+	 * from the buffer again. A header-only mach_msg2_internal send with NULL data has no buffer to read and still
+	 * leaks like that; no caller in Darling makes one. Test: darling tests/host-xnu/msg-smoke.c, case e.
+	 */
+	if ((option & MACH_SEND_INTERRUPT) == 0) {
+		while (mr == MACH_SEND_INTERRUPTED) {
+			const mach_msg_header_t *msg = data;
+
+			if (option64 & MACH64_MSG_VECTOR) {
+				msg = (const mach_msg_header_t *)(uintptr_t)((const mach_msg_vector_t *)data)->msgv_data;
+			}
+			if (msg != NULL) {
+				msgh_bits_and_send_size = MSG2_WORD(msg->msgh_bits, msgh_bits_and_send_size >> 32);
+				msgh_remote_and_local_port = MSG2_WORD(msg->msgh_remote_port, msg->msgh_local_port);
+				msgh_voucher_and_id = MSG2_WORD(msg->msgh_voucher_port, msg->msgh_id);
+			}
+			mr = mach_msg2_trap(data, option64, msgh_bits_and_send_size, msgh_remote_and_local_port,
+			    msgh_voucher_and_id, desc_count_and_rcv_name, rcv_size_and_priority, timeout);
+		}
+	}
+
+	if ((option & MACH_RCV_INTERRUPT) == 0) {
+		while (mr == MACH_RCV_INTERRUPTED) {
+			/* the message is out: only the receive is left */
+			if (option64 & MACH_SEND_MSG) {
+				option64 &= ~(mach_msg_option64_t)(MACH_SEND_MSG | MACH_RCV_SYNC_WAIT);
+			}
+			msgh_bits_and_send_size &= MSG2_LOW_HALF;
+			mr = mach_msg2_trap(data, option64, msgh_bits_and_send_size, msgh_remote_and_local_port,
+			    msgh_voucher_and_id, desc_count_and_rcv_name, rcv_size_and_priority, timeout);
+		}
+	}
+
+	return mr;
+}
+
+/*
+ * mach_msg and mach_msg_overwrite over mach_msg2_trap, packing the words as Apple's published libsyscall does; unlike
+ * it, no auxiliary data is sent or received.
+ */
+static mach_msg_return_t
+mach_msg2_classic(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size,
+	mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout,
+	mach_port_name_t notify, mach_msg_header_t *rcv_msg)
+{
+	/*
+	 * QUIRK: the trap kills a send that does not name one class of destination. MACH64_SEND_ANY is accepted for every
+	 * destination, so there is no need to ask what the port is; it also gives up the kernel's check that the
+	 * destination is of the expected kind. Apple's published libsyscall/mach/mach_msg.c (xnu-12377.1.9,
+	 * mach_msg_overwrite) uses it for old simulators. That it passes for every destination: XNU osfmk/ipc/ipc_policy.c,
+	 * and black-box observation on macOS 26.1, tier 2. Test: darling tests/host-xnu/msg-smoke.c, cases a and b.
+	 * The cast through uint32_t keeps bit 31 of the options from spreading into the 64-bit flags (case l).
+	 */
+	mach_msg_option64_t option64 = (uint32_t)option | MACH64_SEND_ANY;
+	mach_msg_bits_t bits = 0;
+	mach_port_t remote = MACH_PORT_NULL, local = MACH_PORT_NULL;
+	mach_port_name_t voucher = MACH_PORT_NULL;
+	mach_msg_id_t id = 0;
+	mach_msg_size_t desc_count = 0;
+	mach_msg_priority_t priority = 0;
+	mach_msg_vector_t vector;
+	void *data = msg;
+
+	if (option & MACH_SEND_MSG) {
+		bits = msg->msgh_bits;
+		remote = msg->msgh_remote_port;
+		local = msg->msgh_local_port;
+		voucher = msg->msgh_voucher_port;
+		id = msg->msgh_id;
+		if ((bits & MACH_MSGH_BITS_COMPLEX) && send_size >= sizeof(mach_msg_base_t)) {
+			desc_count = ((mach_msg_base_t *)msg)->body.msgh_descriptor_count;
+		}
+		priority = notify;
+	} else if (option & MACH_RCV_SYNC_WAIT) {
+		/* a receive only call passes the sync-send port in the remote port's place */
+		remote = notify;
+	}
+
+	/* a separate receive buffer needs the vector form, which takes counts where the sizes were */
+	if (rcv_msg != NULL && (option & MACH_RCV_MSG)) {
+		vector.msgv_data = (option & MACH_SEND_MSG) ? (mach_vm_address_t)(uintptr_t)msg : 0;
+		vector.msgv_rcv_addr = (mach_vm_address_t)(uintptr_t)rcv_msg;
+		vector.msgv_send_size = send_size;
+		vector.msgv_rcv_size = rcv_size;
+		option64 |= MACH64_MSG_VECTOR;
+		data = &vector;
+		send_size = 1;
+		rcv_size = 1;
+	}
+
+	/*
+	 * QUIRK: for MACH_RCV_SYNC_WAIT on a port that is not a special reply port, mach_msg2_trap returns
+	 * MACH_RCV_INVALID_NOTIFY in these cases where the legacy trap does not: a send and receive, after its message has
+	 * gone out, and a receive only with MACH_SEND_SYNC_OVERRIDE or MACH_SEND_OVERRIDE and a notify port. Apple's
+	 * library packs the same words, so it is kept (black-box observation on macOS 26.1, tier 2). Test: darling
+	 * tests/host-xnu/msg-smoke.c, case j.
+	 */
+	return mach_msg2_restart(data, option64, MSG2_WORD(bits, send_size), MSG2_WORD(remote, local),
+	    MSG2_WORD(voucher, id), MSG2_WORD(desc_count, rcv_name), MSG2_WORD(rcv_size, priority), timeout);
+}
+
+mach_msg_return_t
+mach_msg(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size, mach_msg_size_t rcv_size,
+	mach_port_t rcv_name, mach_msg_timeout_t timeout, mach_port_t notify)
+{
+	return mach_msg2_classic(msg, option, send_size, rcv_size, rcv_name, timeout, notify, NULL);
+}
+
+/* The scatter list in rcv_msg is not supported: rcv_scatter_size is ignored */
+mach_msg_return_t
+mach_msg_overwrite(mach_msg_header_t *msg, mach_msg_option_t option, mach_msg_size_t send_size,
+	mach_msg_size_t rcv_limit, mach_port_t rcv_name, mach_msg_timeout_t timeout, mach_port_t notify,
+	mach_msg_header_t *rcv_msg, __unused mach_msg_size_t rcv_scatter_size)
+{
+	return mach_msg2_classic(msg, option, send_size, rcv_limit, rcv_name, timeout, notify, rcv_msg);
+}
+
+/* The caller's words and destination class go to the kernel as they are: a second class would be fatal */
+mach_msg_return_t
+mach_msg2_internal(
+	void *data,
+	mach_msg_option64_t option64,
+	uint64_t msgh_bits_and_send_size,
+	uint64_t msgh_remote_and_local_port,
+	uint64_t msgh_voucher_and_id,
+	uint64_t desc_count_and_rcv_name,
+	uint64_t rcv_size_and_priority,
+	uint64_t timeout)
+{
+	return mach_msg2_restart(data, option64, msgh_bits_and_send_size, msgh_remote_and_local_port,
+	    msgh_voucher_and_id, desc_count_and_rcv_name, rcv_size_and_priority, timeout);
+}
+
+#else /* DARLING_HOST_XNU */
 
 /*
  *	Routine:	mach_msg
@@ -463,6 +651,7 @@ mach_msg2_internal(
 	return mach_msg2_overwrite(rcv_buf, option, 0, rcv_size, rcv_name, timeout32,
 	           (option & MACH_RCV_SYNC_WAIT) ? remote : MACH_PORT_NULL, rcv_buf, auxiliary);
 }
+#endif /* DARLING_HOST_XNU */
 
 mach_msg_return_t
 mach_msg_send(mach_msg_header_t *msg)

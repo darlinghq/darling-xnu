@@ -107,7 +107,7 @@
 
 #include <mach/machine/vm_param.h>
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 /* Route Mach traps through Darling's dispatcher. We need to save/restore LR
  * because the bl clobbers it and our caller will `ret` on the success path. */
 #define kernel_trap(trap_name, trap_number, num_args) \

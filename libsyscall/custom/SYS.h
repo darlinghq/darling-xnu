@@ -197,7 +197,7 @@ LEAF(pseudo, 0)						;\
 #include <architecture/i386/asm_help.h>
 #include <mach/i386/syscall_sw.h>
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	#define UNIX_SYSCALL(name, nargs)						 \
 		.globl	cerror								;\
 	LEAF(_#name, 0)								;\
@@ -271,7 +271,7 @@ LEAF(pseudo, 0)					;\
 	ret							;\
 	UNWIND_EPILOGUE
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	#define ULOCK_RAW_SYSCALL(name)				\
 		movl	$ SYS_##name, %eax			;\
 		call	__darling_bsd_syscall
@@ -577,7 +577,7 @@ pseudo:									;\
  * TBD
  */
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 /* See identical comment in darling/.../bsdsyscalls/SYS.h: bl clobbers LR. */
 #define DO_SYSCALL(num, cerror)                 \
 	mov   x16, #(num)                     %%\
@@ -640,7 +640,7 @@ name:
   PSEUDO(pseudo, name, nargs, cerror)		%% \
   ret
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 #define ULOCK_RAW_SYSCALL(num)                  \
 	mov   x16, #(num)                     %%\
 	stp   x29, x30, [sp, #-16]!           %%\
