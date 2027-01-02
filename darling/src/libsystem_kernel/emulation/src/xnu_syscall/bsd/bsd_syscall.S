@@ -175,9 +175,19 @@ __darling_bsd_syscall_exit:
 #include <darling/emulation/xnu_syscall/ppc_dispatch.h>
 
 __darling_bsd_syscall:
-	PPC_DISPATCH(___bsd_syscall_table, BSD_SYSCALL_TABLE_SIZE, ___unknown_syscall)
+	PPC_DISPATCH_HOOKED(___bsd_syscall_table, BSD_SYSCALL_TABLE_SIZE, ___unknown_syscall,
+		PPC_DISPATCH_HOOK(Lentry_hook), PPC_DISPATCH_HOOK(Lexit_hook))
 
 	PPC_DISPATCH_TABLE_POINTER(___bsd_syscall_table)
+
+// Where libxtrace writes its hooks
+.section        __DATA,__data
+.globl __darling_bsd_syscall_entry
+.globl __darling_bsd_syscall_exit
+__darling_bsd_syscall_entry:
+	.long Lentry_hook
+__darling_bsd_syscall_exit:
+	.long Lexit_hook
 
 #else
 #	error Missing assembly
