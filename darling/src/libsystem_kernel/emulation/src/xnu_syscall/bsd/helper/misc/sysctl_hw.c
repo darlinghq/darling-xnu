@@ -43,6 +43,7 @@ enum {
 	_HW_AVAILCPU_COMPAT,
 	_HW_PACKAGES,
 	_HW_CPUFAMILY,
+	_HW_TARGETTYPE,
 };
 
 static sysctl_handler(handle_ncpu);
@@ -73,6 +74,10 @@ sysctl_handler(handle_model)
 }
 
 sysctl_handler(handle_cachelinesize);
+static sysctl_handler(handle_target);
+#if defined(__i386__) || defined(__x86_64__)
+static sysctl_handler(handle_targettype);
+#endif
 static sysctl_handler(handle_cacheconfig);
 static sysctl_handler(handle_cachesize);
 static sysctl_handler(handle_l1icachesize);
@@ -465,6 +470,12 @@ const struct known_sysctl sysctls_hw[] = {
 	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
 	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "S", .name = "machine", .handler = handle_machine },
 	{ .oid = HW_MODEL, .type = CTLTYPE_STRING, .exttype = "S", .name = "model", .handler = handle_model },
+	// the product identifier is the model identifier
+	{ .oid = HW_PRODUCT, .type = CTLTYPE_STRING, .exttype = "A", .name = "product", .handler = handle_model },
+	{ .oid = HW_TARGET, .type = CTLTYPE_STRING, .exttype = "A", .name = "target", .handler = handle_target },
+#if defined(__i386__) || defined(__x86_64__)
+	{ .oid = _HW_TARGETTYPE, .type = CTLTYPE_STRING, .exttype = "A", .name = "targettype", .handler = handle_targettype },
+#endif
 	{ .oid = _HW_CPUFREQUENCY, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "cpufrequency", .handler = handle_cpufrequency },
 	{ .oid = HW_CPU_FREQ, .type = CTLTYPE_INT, .exttype = "I", .name = "cpufrequency_compat", .handler = handle_cpufrequency_compat },
 	{ .oid = HW_CACHELINE, .type = CTLTYPE_QUAD, .exttype = "U", .name = "cachelinesize", .handler = handle_cachelinesize },
@@ -703,6 +714,20 @@ sysctl_handler(handle_machine)
 	return copyout_string(need_uname()->machine, (char*) old, oldlen);
 #endif
 }
+
+// The board. An Intel Mac has the sysctl, with an empty string (macOS 26.7.3).
+sysctl_handler(handle_target)
+{
+	return copyout_string("", (char*) old, oldlen);
+}
+
+#if defined(__i386__) || defined(__x86_64__)
+// The kind of board: "Mac" on an Intel Mac (macOS 26.7.3).
+sysctl_handler(handle_targettype)
+{
+	return copyout_string("Mac", (char*) old, oldlen);
+}
+#endif
 
 sysctl_handler(handle_cachelinesize)
 {

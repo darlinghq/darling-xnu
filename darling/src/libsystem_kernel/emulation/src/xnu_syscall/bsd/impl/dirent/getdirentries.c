@@ -1,3 +1,4 @@
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
 
 #include <sys/dirent.h>
@@ -118,6 +119,8 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
 			return errno_linux_to_bsd(start);
 	}
 
+read_more:
+	bpos = 0;
 	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, getdirentries_host_len(len));
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
@@ -130,6 +133,13 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
 
 		l64 = (struct linux_dirent64*) (buf + bpos);
 		bsd = (struct bsd_dirent*) (ibuf + opos);
+		// Darling's sidecars are not files of the guest
+		if (appledouble_entry_hidden(fd, l64->d_name))
+		{
+			bpos += l64->d_reclen;
+			resume = l64->d_off;
+			continue;
+		}
 		slen = strlen(l64->d_name);
 
 		if (len-opos < ALIGN(sizeof(struct bsd_dirent) + slen + 1, 4))
@@ -151,6 +161,9 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
 
 	if (bpos < ret)
 		return getdirentries_unread(fd, opos, resume, start);
+	// nothing but sidecars: 0 would mean the end of the directory
+	if (opos == 0 && ret > 0)
+		goto read_more;
 
 	return opos;
 }
@@ -177,6 +190,8 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 			return errno_linux_to_bsd(start);
 	}
 
+read_more:
+	bpos = 0;
 	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, getdirentries_host_len(len));
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
@@ -190,6 +205,13 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 
 		l64 = (struct linux_dirent64*) (buf + bpos);
 		bsd = (struct bsd_dirent64*) (ibuf + opos);
+		// Darling's sidecars are not files of the guest
+		if (appledouble_entry_hidden(fd, l64->d_name))
+		{
+			bpos += l64->d_reclen;
+			resume = l64->d_off;
+			continue;
+		}
 		slen = strlen(l64->d_name);
 
 		reclen = ALIGN(__builtin_offsetof(struct bsd_dirent64, d_name) + slen + 1, 8);
@@ -210,6 +232,9 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 
 	if (bpos < ret)
 		return getdirentries_unread(fd, opos, resume, start);
+	// nothing but sidecars: 0 would mean the end of the directory
+	if (opos == 0 && ret > 0)
+		goto read_more;
 
 	return opos;
 }

@@ -3,14 +3,15 @@
 // __ulock_wait with ULF_NO_ERRNO returns, once the wait is over, the number of other threads that still wait
 // on the address (open-source XNU bsd/sys/ulock.h and bsd/kern/sys_ulock.c; libpthread's
 // pthread_dependency_wait_np relies on getting 0 when it was the only waiter and crashes the process on any
-// other positive value). Operations on memory shared between processes cannot know the waiters of other
-// processes and may report more.
+// other positive value). Operations on memory shared between processes count the waiters of all processes.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <errno.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 
 #define UL_COMPARE_AND_WAIT        1
 #define UL_COMPARE_AND_WAIT_SHARED 3
@@ -113,7 +114,7 @@ int main(void)
 	// a timed-out wait reports the timeout
 	CHECK(__ulock_wait(UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, (void *) &g_word, 0, 20 * 1000) == -ETIMEDOUT);
 
-	// a wait on shared memory reports a non-negative count (other processes' waiters are not visible)
+	// on shared memory too, a lone waiter and a wait whose value differs see nobody else
 	g_ret[0] = -999;
 	g_ready[0] = 0;
 	pthread_create(&t[0], NULL, shared_waiter, NULL);
@@ -121,7 +122,32 @@ int main(void)
 	usleep(100 * 1000);
 	CHECK(__ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, (void *) &g_word, 0) == 0);
 	pthread_join(t[0], NULL);
-	CHECK(g_ret[0] >= 0);
+	CHECK(g_ret[0] == 0);
+	g_word = 1;
+	CHECK(__ulock_wait(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, (void *) &g_word, 0, 0) == 0);
+	g_word = 0;
+
+	// waiters in two other processes are counted: woken one by one, the first sees the other and the second nobody
+	uint32_t *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
+	CHECK(shared != MAP_FAILED);
+	pid_t children[2];
+	for (int i = 0; i < 2; ++i) {
+		children[i] = fork();
+		if (children[i] == 0) {
+			int ret = __ulock_wait(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, shared, 0, 5 * 1000 * 1000);
+			_exit(ret >= 0 && ret < 100 ? ret : 100);
+		}
+	}
+	usleep(500 * 1000);
+	CHECK(__ulock_wait(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, shared, 1, 0) == 2);
+	int status, counts[2] = { -1, -1 };
+	for (int i = 0; i < 2; ++i) {
+		CHECK(__ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, shared, 0) == 0);
+		if (wait(&status) > 0 && WIFEXITED(status))
+			counts[i] = WEXITSTATUS(status);
+	}
+	printf("waiters in other processes: %d then %d\n", counts[0], counts[1]);
+	CHECK(counts[0] == 1 && counts[1] == 0);
 
 	// pthread_dependency_wait_np, which crashes the process when the wait reports other waiters
 	// the owner of a dependency is the thread that fulfills it

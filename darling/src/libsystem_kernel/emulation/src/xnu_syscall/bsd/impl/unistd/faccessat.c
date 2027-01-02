@@ -1,5 +1,6 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/rsrc_fork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/faccessat.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/access_extended.h>
 
 #include <sys/errno.h>
 
@@ -11,6 +12,9 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 
 extern char* strcpy(char* dst, const char* src);
+
+// every right of <sys/unistd.h>'s _ACCESS_EXTENDED_MASK, _READ_OK (1 << 9) to _CHOWN_OK (1 << 21)
+#define BSD_ACCESS_EXTENDED_MASK 0x3ffe00
 
 long sys_faccessat(int fd, const char* filename, int amode, int flag)
 {
@@ -26,6 +30,11 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
 	// XNU reports a bad path pointer as EFAULT (Darwin's libsystem calls access(NULL, 0))
 	if (filename == 0)
 		return -EFAULT;
+
+	if (amode & BSD_ACCESS_EXTENDED_MASK)
+		return sys_faccessat_rights(fd, filename, amode, flag);
+	// XNU ignores other bits, Linux refuses them
+	amode &= 7;
 
 	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
 	vc.flags |= atflags_bsd_to_vchroot(flag);

@@ -406,6 +406,38 @@ static long guest_mount_list_common(void* buf, int legacy, int capacity)
 	return state.count;
 }
 
+struct find_state
+{
+	const struct guest_root* root;
+	unsigned long long fsid;
+	char* name;
+	size_t name_size;
+};
+
+static long find_unlisted_visit(void* context, const char* mnton, const char* fstype, const char* mntfrom,
+	const char* options)
+{
+	struct find_state* state = context;
+	unsigned long long fsid;
+	char name[1024];
+	int listed;
+
+	guest_mount_name(state->root, mnton, name, sizeof(name), &listed);
+	if (listed || guest_mount_path_fsid(mnton, &fsid) < 0 || fsid != state->fsid)
+		return 0;
+
+	strlcpy(state->name, name, state->name_size);
+	return 1;
+}
+
+int guest_mount_find_unlisted(unsigned long long fsid, char* name, size_t name_size)
+{
+	struct guest_root root;
+	struct find_state state = { .root = &root, .fsid = fsid, .name = name, .name_size = name_size };
+
+	return guest_root_find(&root) >= 0 && mount_table_enumerate(find_unlisted_visit, &state) == 1;
+}
+
 long guest_mount_list(struct bsd_statfs64* buf, int bufsize)
 {
 	return guest_mount_list_common(buf, 0, bufsize / (int) sizeof(struct bsd_statfs64));

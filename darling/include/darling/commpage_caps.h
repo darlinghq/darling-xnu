@@ -35,4 +35,19 @@
 
 #endif // __x86_64__ || __i386__
 
+// Apple's arm64 capability word has no bit to spare, so what Darling says about an arm64 comm page is a byte of its
+// own, at this offset from _COMM_PAGE64_BASE_ADDRESS. It is zero unless mldr sets bits in it.
+#define DARLING_COMMPAGE_ARM64_GUESTS_OFFSET 0xff8
+// where that byte is, for readers; 0xFFFFFC000 is the arm64 _COMM_PAGE64_BASE_ADDRESS
+#define DARLING_COMMPAGE_ARM64_GUESTS_ADDRESS (0x0000000FFFFFC000ULL + DARLING_COMMPAGE_ARM64_GUESTS_OFFSET)
+
+// x86_64 programs cannot run here: the build has no emulator for them, or the kernel's address space is too small
+#define DARLING_COMMPAGE_ARM64_NO_X86_64 0x01
+// i386 programs cannot run here: the build has no emulator for them
+#define DARLING_COMMPAGE_ARM64_NO_I386 0x02
+// mldr runs PowerPC programs
+#define DARLING_COMMPAGE_ARM64_PPC_GUEST 0x04
+// with NO_X86_64: the cause is the host kernel's address space
+#define DARLING_COMMPAGE_ARM64_SMALL_ADDRESS_SPACE 0x08
+
 #endif // _DARLING_COMMPAGE_CAPS_H

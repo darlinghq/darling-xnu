@@ -470,8 +470,19 @@ kern_return_t _kernelrpc_mach_vm_allocate_trap_impl(
 	}
 	else
 	{
-		return _kernelrpc_mach_vm_map_trap_impl(target, addr,
+		// mach_vm_allocate(), unlike mach_vm_map(), succeeds for an empty size, and for ANYWHERE
+		// it does not read *addr.
+		if (size == 0) {
+			*addr = 0;
+			return KERN_SUCCESS;
+		}
+
+		mach_vm_offset_t map_addr = (flags & VM_FLAGS_ANYWHERE) ? 0 : *addr;
+		kern_return_t kr = _kernelrpc_mach_vm_map_trap_impl(target, &map_addr,
 				size, 0, flags, VM_PROT_READ | VM_PROT_WRITE);
+		if (kr == KERN_SUCCESS)
+			*addr = map_addr;
+		return kr;
 	}
 }
 
@@ -678,42 +689,64 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
 		// mapping check below would munmap the grown region and report KERN_NO_SPACE.
 		return KERN_SUCCESS;
 	}
-	else {
-		addr = mmap((void*)*address, size, prot, posix_flags, -1, 0);
+
+	// XNU's size, mask and bounds rules (vm_map.c), all checked before anything is mapped.
+	const uintptr_t page_mask = vm_page_size - 1;
+	if (size == 0 || size > UINT64_MAX - page_mask)
+		return KERN_INVALID_ARGUMENT;
+	if (size > SIZE_MAX - page_mask)
+		return KERN_NO_SPACE;
+	const size_t map_size = (size + page_mask) & ~(uint64_t)page_mask;
+	// like XNU, everything below uses the start of the page that holds *address
+	const mach_vm_offset_t start = *address & ~(mach_vm_offset_t)page_mask;
+	if (!(flags & VM_FLAGS_ANYWHERE)) {
+		if ((start & mask) != 0)
+			return KERN_NO_SPACE;
+		// the range must not wrap, nor be cut to 32 bits in a 32-bit process
+		if (start > SIZE_MAX - map_size)
+			return KERN_INVALID_ADDRESS;
 	}
+
+	addr = mmap((void*)(uintptr_t)start, map_size, prot, posix_flags, -1, 0);
 
 	if (addr == MAP_FAILED)
 	{
-		return (fixed_no_overwrite && errno == EEXIST) ? KERN_NO_SPACE : KERN_FAILURE;
+		if ((flags & VM_FLAGS_ANYWHERE) || (fixed_no_overwrite && errno == EEXIST))
+			return KERN_NO_SPACE;
+		return KERN_FAILURE;
 	}
-	if (fixed_no_overwrite && (uintptr_t)addr != (uintptr_t)*address)
+	if (fixed_no_overwrite && (uintptr_t)addr != (uintptr_t)start)
 	{
 		// Kernels without MAP_FIXED_NOREPLACE treat it as a hint.
-		munmap(addr, size);
+		munmap(addr, map_size);
 		return KERN_NO_SPACE;
 	}
 	
 	if (mask && ( ((uintptr_t)addr) & mask) != 0)
 	{
-		uintptr_t boundary, q, diff, iaddr;
+		uintptr_t q, diff, iaddr;
 		
 		// Alignment was requested, but we couldn't get it the easy way
-		munmap(addr, size);
+		munmap(addr, map_size);
 		
-		// This may not work for some crazy masks. Consider using __builtin_clz().
-		boundary = mask + 1;
+		// The mask need not be 2^n - 1. An address with none of the bits of alignment_mask set is
+		// at most `slack` above any page aligned one.
+		const uint64_t alignment_mask = mask | page_mask;
+		const uint64_t slack = alignment_mask - page_mask;
+		if (slack > SIZE_MAX - map_size)
+			return KERN_NO_SPACE;
 		
-		iaddr = (uintptr_t)mmap((void*)*address, size + boundary, prot, posix_flags, -1, 0);
+		iaddr = (uintptr_t)mmap((void*)(uintptr_t)start, map_size + slack, prot, posix_flags, -1, 0);
 		if (iaddr == (uintptr_t) MAP_FAILED)
-			return KERN_FAILURE;
+			return KERN_NO_SPACE;
 		
-		q = (iaddr + (boundary-1)) / boundary * boundary;
+		q = (iaddr + (uintptr_t)alignment_mask) & ~(uintptr_t)alignment_mask;
 		diff = q - iaddr;
 		
 		if (diff > 0)
 			munmap((void*)iaddr, diff);
-		if (boundary - diff > 0)
-			munmap((void*) (q + size), boundary - diff);
+		if (slack - diff > 0)
+			munmap((void*) (q + map_size), slack - diff);
 		
 		addr = (void*) q;
 	}

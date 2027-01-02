@@ -32,6 +32,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/stat.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
 #include <sys/signal.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
@@ -45,6 +46,12 @@
 #include <darling/emulation/conversion/duct_errno.h>
 
 #include <darlingserver/rpc.h>
+
+// __proc_info() call numbers of the audit token signals, which <sys/proc_info.h> here does not have yet
+#ifndef PROC_INFO_CALL_SIGNAL_AUDITTOKEN
+#define PROC_INFO_CALL_SIGNAL_AUDITTOKEN    0x11
+#define PROC_INFO_CALL_TERMINATE_AUDITTOKEN 0x12
+#endif
 
 #define LINUX_PR_SET_NAME 15
 
@@ -61,6 +68,8 @@ static long _proc_pidinfo_vnodepathinfo(int32_t pid, void* buffer, int32_t bufsi
 static long _proc_pidfdinfo(int32_t pid, uint32_t flavor, int fd, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_listfds(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_listpids(uint32_t type, uint32_t typeinfo, void* buffer, int32_t bufsize);
+static long _proc_signal_audittoken(const audit_token_t* token, int32_t size, int sig);
+static long _proc_terminate_audittoken(const audit_token_t* token, int32_t size);
 
 extern __SIZE_TYPE__ strlen(const char *s);
 extern void *memset(void *s, int c, __SIZE_TYPE__ n);
@@ -136,6 +145,10 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
 				return r;
 			return sig;
 		}
+		case PROC_INFO_CALL_SIGNAL_AUDITTOKEN: // `flavor` is the signal
+			return _proc_signal_audittoken(buffer, bufsize, (int) flavor);
+		case PROC_INFO_CALL_TERMINATE_AUDITTOKEN:
+			return _proc_terminate_audittoken(buffer, bufsize);
 		case 3: // proc_pidfdinfo
 			return _proc_pidfdinfo(pid, flavor, (int) arg, buffer, bufsize);
 		default:
@@ -143,6 +156,65 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
 					callnum);
 			return -ENOTSUP;
 	}
+}
+
+// 0 when `pid` is a live process whose pid version is `version`, which changes when
+// a pid is reused; -ESRCH otherwise.
+static long _check_pid_version(int pid, uint32_t version)
+{
+	dserver_cs_state_t state;
+
+	// darlingserver takes 0 for the calling process
+	if (pid <= 0 || version == 0 || cs_get_state(pid == (int)sys_getpid() ? 0 : pid, &state) != 0)
+		return -ESRCH;
+
+	return state.audit_pidversion == version ? 0 : -ESRCH;
+}
+
+// Sends `sig` to the process the token names. The pidfd is taken before the version
+// is checked, so a pid that is reused in between is never signalled.
+static long _signal_token_process(const audit_token_t* token, int sig)
+{
+	int pid = (int) token->val[5];
+	long ret;
+
+	if (pid <= 0)
+		return -ESRCH;
+
+	int pidfd = LINUX_SYSCALL(__NR_pidfd_open, pid, 0);
+	if (pidfd < 0 && errno_linux_to_bsd(pidfd) != -ENOSYS)
+		return -ESRCH;
+
+	ret = _check_pid_version(pid, token->val[7]);
+	if (ret == 0)
+		ret = pidfd < 0 ? sys_kill(pid, sig, 1) : sys_pidfd_kill(pidfd, pid, sig);
+
+	if (pidfd >= 0)
+		close_internal(pidfd);
+	return ret;
+}
+
+static long _proc_signal_audittoken(const audit_token_t* token, int32_t size, int sig)
+{
+	if (token == NULL || size != sizeof(*token))
+		return -EINVAL;
+	// unlike kill(), no signal 0
+	if (sig <= 0 || sig >= NSIG)
+		return -EINVAL;
+
+	return _signal_token_process(token, sig);
+}
+
+static long _proc_terminate_audittoken(const audit_token_t* token, int32_t size)
+{
+	if (token == NULL || size != sizeof(*token))
+		return -EINVAL;
+	if ((int) token->val[5] == (int)sys_getpid())
+		return -EPERM;
+
+	// SIGTERM, as for proc_terminate() above
+	long ret = _signal_token_process(token, SIGTERM);
+	return ret < 0 ? ret : SIGTERM;
 }
 
 // XNU's proc_listpids() (bsd/kern/proc_info.c), built on the /proc walk that
@@ -1721,71 +1793,36 @@ static long _proc_pidinfo_taskallinfo(int32_t pid, void* buffer, int32_t bufsize
 	return sizeof(struct proc_taskallinfo);
 }
 
-#ifndef isdigit
-#	define isdigit(c) (c >= '0' && c <= '9')
-#endif
-#ifndef DT_DIR
-#	define DT_DIR	4
-#endif
-
+// The list holds thread handles (what pthread_self() is made of), which PROC_PIDTHREADINFO
+// takes; only the server knows them.
 static long _proc_pidinfo_listthreads(int32_t pid, void* buffer, int32_t bufsize)
 {
+	uint64_t count = 0;
+	int ret;
+
 	if (!buffer)
 		return -EFAULT;
-	
-	uint64_t* threads = (uint64_t*)buffer;
-	int32_t maxCount = bufsize / sizeof(uint64_t);
-	int32_t count = 0;
-	int fd, ret;
-	long basep = 0;
-	char dents[256];
-	char path[64];
+	if (bufsize < 0)
+		return -EINVAL;
 
-	__simple_sprintf(path, "/proc/%d/task", pid);
+	ret = dserver_rpc_proc_list_threads(pid, (uint64_t*) buffer, bufsize / sizeof(uint64_t), &count);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
 
-	fd = sys_open_nocancel(path, BSD_O_RDONLY | BSD_O_DIRECTORY, 0);
-	if (fd < 0)
-		return -ESRCH;
-
-	while ((ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep)) > 0)
-	{
-		int pos = 0;
-		
-		while (pos < ret)
-		{
-			struct bsd_dirent* dent = (struct bsd_dirent*) &dents[pos];
-
-			if (dent->d_type != DT_DIR || !isdigit(dent->d_name[0]))
-			{
-				pos += dent->d_reclen;
-				continue;
-			}
-
-			threads[count] = __simple_atoi(dent->d_name, NULL);
-			++count;
-
-			if (count >= maxCount)
-			{
-				goto bail;
-				return -ENOSPC;
-			}
-
-			pos += dent->d_reclen;
-		}
-	}
-
-bail:
-	close_internal(fd);
 	return count * sizeof(uint64_t);
 }
 
 long sys_proc_info_extended_id(uint32_t callnum, int32_t pid, uint32_t flavor,
 		uint32_t flags, uint64_t ext_id, uint64_t arg, void* buffer, int32_t bufsize)
 {
-	// NOTE: flags and ext_id (Mach identity token filtering) not yet implemented.
-	// Falling back to standard proc_info is safe for most use cases.
-	(void)flags;
-	(void)ext_id;
+	// proc_pidpath_audittoken() asks for the pid of one pid version only.
+	// PIF_COMPARE_UNIQUEID is not implemented.
+	if (flags & PIF_COMPARE_IDVERSION)
+	{
+		long ret = _check_pid_version(pid, (uint32_t) ext_id);
+		if (ret != 0)
+			return ret;
+	}
 	return sys_proc_info(callnum, pid, flavor, arg, buffer, bufsize);
 }
 

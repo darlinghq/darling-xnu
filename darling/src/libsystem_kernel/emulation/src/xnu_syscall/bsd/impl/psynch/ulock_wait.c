@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/psynch/ulock_wait.h>
 
 #include <sys/errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -85,8 +86,8 @@ static long ulock_wait64(void* addr, uint64_t value, uint64_t timeout_ns, uint32
 // of ULF_NO_ERRNO that wait for a single wake-up (pthread_dependency_wait_np) accept only 0 for
 // their own completed wait, while lock slow paths treat a positive value as "keep the waiters flag
 // set". A futex wait does not return that number, so it is counted here. Waits on shared memory
-// can have waiters in other processes, which this table cannot see, so they keep reporting that
-// someone may be waiting.
+// can have waiters in other processes, which this table cannot see: the kernel is asked for those
+// (ulock_shared_waiters()).
 #define ULOCK_WAITER_BUCKETS 64
 #define ULOCK_WAITER_ENTRIES 8
 #define ULOCK_WAITER_UNTRACKED (-1)
@@ -165,6 +166,16 @@ static int ulock_waiter_leave(void* addr, int entry)
 	return others;
 }
 
+// The threads of any process that wait on an address of shared memory. Requeueing the waiters of
+// a futex onto the address they already wait on neither wakes nor moves them, and the call returns
+// how many it went through. It reads nothing from the address. When it fails (the memory was
+// unmapped after the wake-up), report that someone may be waiting.
+static int ulock_shared_waiters(void* addr)
+{
+	long count = LINUX_SYSCALL(__NR_futex, addr, FUTEX_REQUEUE, 0, INT_MAX, addr);
+	return count >= 0 ? (int) count : 1;
+}
+
 // timeout_ns is in ns
 long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t timeout_ns, uint64_t value2)
 {
@@ -213,7 +224,7 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 			// (Also the fallback of 64-bit waits on hosts older than Linux 5.16, which lack
 			// futex_waitv: they wait on the low half only, after checking the high half.)
 			if (xnu_ulock_op_is_64bit(op) && *(volatile uint32_t*) ((char*) addr + 4) != (uint32_t) (value >> 32))
-				return counted ? ulock_waiter_leave(addr, waiter_entry) : 1;
+				return counted ? ulock_waiter_leave(addr, waiter_entry) : ulock_shared_waiters(addr);
 
 			// like xnu's ulock_wait, a cancellation point wait acts on a pending cancel first,
 			// and is interrupted (with EINTR) when the thread is marked for cancellation while it waits
@@ -227,12 +238,10 @@ long sys_ulock_wait2(uint32_t operation, void* addr, uint64_t value, uint64_t ti
 
 		// Unlike ulock_wait(), futex(FUTEX_WAIT) does not return how many other threads are
 		// now (still) waiting on the address, so the waiters of this process are counted
-		// (see ulock_waiter_enter()). Waits on shared memory cannot be counted and report
-		// that there may be other waiters, which makes lock slow paths keep their waiters
-		// flag set, the safe answer when unsure.
-		int others = counted ? ulock_waiter_leave(addr, waiter_entry) : 1;
+		// (see ulock_waiter_enter()), except on shared memory, where the kernel counts them.
+		int others = counted ? ulock_waiter_leave(addr, waiter_entry) : 0;
 		if (ret >= 0 || ret == -LINUX_EAGAIN)
-			ret = others;
+			ret = counted ? others : ulock_shared_waiters(addr);
 	}
 	else
 		return -EINVAL;
