@@ -17,6 +17,7 @@
  * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
 
 #include <stdint.h>
@@ -167,7 +168,8 @@ static bool fsgetpath_from_id_paths(struct fsgetpath_query* q)
 			const char* name = de->d_name;
 
 			pos += de->d_reclen;
-			if (de->d_ino == q->objid && !(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))))
+			if (de->d_ino == q->objid && !(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) &&
+					!appledouble_entry_hidden(fd, name))
 				found = fsgetpath_try_host_path(q, path, name);
 		}
 	}
